@@ -5,7 +5,7 @@
     "": {
       "name": "conducord",
       "dependencies": {
-        "effecord": "github:Darkiee12/effecord#feature/initial-discord-api",
+        "effecord": "github:Darkiee12/effecord#main",
       },
       "devDependencies": {
         "@effect/tsgo": "0.67.4",
@@ -176,7 +176,7 @@
 
     "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
 
-    "effecord": ["effecord@github:Darkiee12/effecord#63ec5ef", { "peerDependencies": { "effect": "^4.1.7" }, "hasInstallScript": true }, "Darkiee12-effecord-63ec5ef", "sha512-uGeXcXatmdklF/xW2L+zfh0wsbr5VysBXkpPfFpY6fOZHMcgypjG5uR4NmXXWkMFliwuytSeEj9n5ERXBip+zA=="],
+    "effecord": ["effecord@github:Darkiee12/effecord#d4bca53", { "peerDependencies": { "effect": "^4.1.7" }, "hasInstallScript": true }, "Darkiee12-effecord-d4bca53", "sha512-osAb7qJ1Aryk1wvlDW+No3K7ASIKgDEezcOqGITesZDm3Ijb27NhronKngWHCigeBAgaqjWo/Q+lTgQugaxgig=="],
 
     "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 

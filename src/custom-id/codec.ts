@@ -1,0 +1,289 @@
+import { Effect, Exit, Schema, SchemaGetter } from "effect";
+import { CustomIdDecodeError, CustomIdOverflowError } from "../errors";
+
+export const CUSTOM_ID_VERSION = "c1" as const;
+export const CUSTOM_ID_MAX_LENGTH = 100 as const;
+
+const BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const BASE62_RADIX = 62n;
+const MAX_UINT64 = 18446744073709551615n;
+const ROUTE_HASH_LENGTH = 6;
+const SNOWFLAKE_PATTERN = /^\d{1,20}$/;
+
+export interface DecodedCustomId {
+  readonly version: typeof CUSTOM_ID_VERSION;
+  readonly routeKey: string;
+  readonly params: ReadonlyArray<string>;
+}
+
+export const encodeBase62 = (value: bigint): string => {
+  if (value === 0n) {
+    return "0";
+  }
+
+  let current = value;
+  const digits: Array<string> = [];
+
+  while (current > 0n) {
+    const remainder = Number(current % BASE62_RADIX);
+    const char = BASE62_ALPHABET[remainder];
+
+    if (char !== undefined) {
+      digits.push(char);
+    }
+
+    current /= BASE62_RADIX;
+  }
+
+  return digits.reverse().join("");
+};
+
+export const decodeBase62 = (encoded: string): Effect.Effect<bigint, CustomIdDecodeError> =>
+  Effect.suspend(() => {
+    if (encoded.length === 0) {
+      return Effect.fail(
+        new CustomIdDecodeError({
+          raw: encoded,
+          reason: "Empty base62 string",
+        }),
+      );
+    }
+
+    let result = 0n;
+
+    for (let index = 0; index < encoded.length; index += 1) {
+      const char = encoded[index];
+
+      if (char === undefined) {
+        return Effect.fail(
+          new CustomIdDecodeError({
+            raw: encoded,
+            reason: "Unexpected end of base62 string",
+          }),
+        );
+      }
+
+      const digit = BASE62_ALPHABET.indexOf(char);
+
+      if (digit < 0) {
+        return Effect.fail(
+          new CustomIdDecodeError({
+            raw: encoded,
+            reason: `Invalid base62 character: ${char}`,
+          }),
+        );
+      }
+
+      result = result * BASE62_RADIX + BigInt(digit);
+    }
+
+    return Effect.succeed(result);
+  });
+
+export const encodeSnowflakeBase62 = (
+  snowflake: string,
+): Effect.Effect<string, CustomIdDecodeError> =>
+  Effect.suspend(() => {
+    if (!SNOWFLAKE_PATTERN.test(snowflake)) {
+      return Effect.fail(
+        new CustomIdDecodeError({
+          raw: snowflake,
+          reason: "Invalid decimal snowflake",
+        }),
+      );
+    }
+
+    const parsed = BigInt(snowflake);
+
+    if (parsed > MAX_UINT64) {
+      return Effect.fail(
+        new CustomIdDecodeError({
+          raw: snowflake,
+          reason: "Snowflake exceeds uint64 maximum",
+        }),
+      );
+    }
+
+    return Effect.succeed(encodeBase62(parsed));
+  });
+
+export const decodeSnowflakeBase62 = (
+  encoded: string,
+): Effect.Effect<string, CustomIdDecodeError> =>
+  decodeBase62(encoded).pipe(
+    Effect.flatMap((value) =>
+      value > MAX_UINT64
+        ? Effect.fail(
+            new CustomIdDecodeError({
+              raw: encoded,
+              reason: "Decoded base62 value exceeds uint64 maximum",
+            }),
+          )
+        : Effect.succeed(value.toString(10)),
+    ),
+  );
+
+export const SnowflakeBase62: Schema.Codec<string, string> = Schema.String.pipe(
+  Schema.decodeTo(Schema.String, {
+    decode: SchemaGetter.transform((encoded: string) => {
+      const decoded = Effect.runSyncExit(decodeSnowflakeBase62(encoded));
+
+      return Exit.isSuccess(decoded) ? decoded.value : encoded;
+    }),
+    encode: SchemaGetter.transform((snowflake: string) => {
+      const encoded = Effect.runSyncExit(encodeSnowflakeBase62(snowflake));
+
+      return Exit.isSuccess(encoded) ? encoded.value : snowflake;
+    }),
+  }),
+);
+
+export const hashRoutePath = (normalizedPath: string): Effect.Effect<string> =>
+  Effect.promise(async () => {
+    const data = new TextEncoder().encode(normalizedPath);
+    const digestBuffer = await crypto.subtle.digest("SHA-256", data);
+    const bytes = new Uint8Array(digestBuffer);
+    const b0 = BigInt(bytes[0] ?? 0);
+    const b1 = BigInt(bytes[1] ?? 0);
+    const b2 = BigInt(bytes[2] ?? 0);
+    const b3 = BigInt(bytes[3] ?? 0);
+    const b4 = BigInt(bytes[4] ?? 0);
+    const bits36 = (b0 << 28n) | (b1 << 20n) | (b2 << 12n) | (b3 << 4n) | (b4 >> 4n);
+
+    return encodeBase62(bits36).padStart(ROUTE_HASH_LENGTH, "0").slice(-ROUTE_HASH_LENGTH);
+  });
+
+export const escapeCustomIdSegment = (value: string): string =>
+  value.replaceAll("\\", "\\\\").replaceAll(":", "\\:");
+
+export const unescapeCustomIdSegment = (
+  value: string,
+): Effect.Effect<string, CustomIdDecodeError> =>
+  Effect.suspend(() => {
+    let output = "";
+    let index = 0;
+
+    while (index < value.length) {
+      const char = value[index];
+
+      if (char === "\\") {
+        const next = value[index + 1];
+
+        if (next === undefined) {
+          return Effect.fail(
+            new CustomIdDecodeError({
+              raw: value,
+              reason: "Trailing escape character in custom_id segment",
+            }),
+          );
+        }
+
+        output += next;
+        index += 2;
+      } else {
+        output += char ?? "";
+        index += 1;
+      }
+    }
+
+    return Effect.succeed(output);
+  });
+
+const splitEscapedSegments = (
+  raw: string,
+): Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError> =>
+  Effect.suspend(() => {
+    const segments: Array<string> = [];
+    let current = "";
+    let index = 0;
+
+    while (index < raw.length) {
+      const char = raw[index];
+
+      if (char === "\\") {
+        const next = raw[index + 1];
+
+        if (next === undefined) {
+          return Effect.fail(
+            new CustomIdDecodeError({
+              raw,
+              reason: "Trailing escape character in custom_id",
+            }),
+          );
+        }
+
+        current += next;
+        index += 2;
+      } else if (char === ":") {
+        segments.push(current);
+        current = "";
+        index += 1;
+      } else {
+        current += char ?? "";
+        index += 1;
+      }
+    }
+
+    segments.push(current);
+
+    return Effect.succeed(segments);
+  });
+
+export const encodeCustomId = (
+  routeKey: string,
+  params: ReadonlyArray<string> = [],
+): Effect.Effect<string, CustomIdOverflowError> =>
+  Effect.suspend(() => {
+    const escapedKey = escapeCustomIdSegment(routeKey);
+    const parts = [CUSTOM_ID_VERSION, escapedKey];
+
+    for (const param of params) {
+      parts.push(escapeCustomIdSegment(param));
+    }
+
+    const encoded = parts.join(":");
+
+    if (encoded.length > CUSTOM_ID_MAX_LENGTH) {
+      return Effect.fail(
+        new CustomIdOverflowError({
+          routeKey,
+          actualLength: encoded.length,
+          maxLength: CUSTOM_ID_MAX_LENGTH,
+        }),
+      );
+    }
+
+    return Effect.succeed(encoded);
+  });
+
+export const decodeCustomId = (raw: string): Effect.Effect<DecodedCustomId, CustomIdDecodeError> =>
+  splitEscapedSegments(raw).pipe(
+    Effect.flatMap((segments) => {
+      const version = segments[0];
+      const routeKey = segments[1];
+
+      if (version !== CUSTOM_ID_VERSION) {
+        return Effect.fail(
+          new CustomIdDecodeError({
+            raw,
+            reason: `Unsupported custom_id version: ${version ?? ""}`,
+          }),
+        );
+      }
+
+      if (routeKey === undefined || routeKey.length === 0) {
+        return Effect.fail(
+          new CustomIdDecodeError({
+            raw,
+            reason: "Missing routeKey in custom_id",
+          }),
+        );
+      }
+
+      return Effect.succeed({
+        version: CUSTOM_ID_VERSION,
+        routeKey,
+        params: segments.slice(2),
+      });
+    }),
+  );

@@ -96,7 +96,7 @@
   },
   "overrides": [
     {
-      "files": ["test/**/*.test.ts"],
+      "files": ["test/**/*.test.ts", "test/**/*.test.tsx"],
       "rules": {
         "effecttsgo/strict-effect-provide": "off"
       }
