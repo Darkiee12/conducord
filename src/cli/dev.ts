@@ -33,7 +33,7 @@ export interface DevRunnerOptions {
 }
 
 const DEFAULT_VPS_ENTRY = "./src/index.ts";
-const WRANGLER_CONFIG_FILES = ["wrangler.jsonc", "wrangler.toml"] as const;
+const WRANGLER_CONFIG_FILES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"] as const;
 
 const fileExists = (filePath: string): Effect.Effect<boolean> =>
   Effect.promise(() =>

@@ -1,0 +1,162 @@
+# conducord v0.2.0
+
+Effect v4 Discord framework built on Effecord with typed file-based routes, strict Discord JSX (`conducord/ui`), static JSX linting (`conducord/lint`), composable plugins (`Plugin.make`), VPS Gateway (`BotRunner`), and Cloudflare Workers HTTP interactions (`WorkerHandler`).
+
+## Subpath Exports
+
+- `conducord`: `Conducord`, `BotRunner`, `WorkerHandler`, `Command`, `CommandOption`, `Action`, `Event`, `Page`, `Middleware`, `Plugin`, `RouteRegistry`, `InitialResponder`, `UpdateResponder`, `DeferredResponder`, `FollowupResponder`, `RuntimeBindings`, `GatewayCapability`, `CustomId`, errors (`RouteCollisionError`, `PluginCollisionError`, `UiValidationError`, `AckPolicyViolationError`, `ResponderError`, `CustomIdDecodeError`, `CustomIdOverflowError`, `RouteNotFoundError`).
+  - Note: `WorkerHandler` and `RuntimeBindings` are exported directly from `conducord` (tree-shakeable and workerd/edge-safe; there is no separate `conducord/worker` subpath).
+- `conducord/ui`: JSX components (`Message`, `ActionRow`, `Button`, `StringSelect`, `UserSelect`, `RoleSelect`, `ChannelSelect`, `MentionableSelect`, `TextInput`, `Modal`, `Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File`, `Thumbnail`, `Fragment`) and `Ui.serialize`, `serializeUi`, `serializeModal`. Configure `"jsx": "react-jsx"` and `"jsxImportSource": "conducord/ui"` in `tsconfig.json`.
+- `conducord/lint`: Zero-dependency `oxlint` JS plugin (`default` export, `conducordLintPlugin`, `recommendedRules`).
+- `conducord/lint/recommended.json`: Static JSON preset for `.oxlintrc.json` `"extends"`.
+- `conducord/http`: `HttpEdge.layer`, `HttpEdge.toWebHandler`, `RpcContractEntry`, and `effect/http` + `effect/rpc` re-exports.
+- `conducord/client`: Browser-safe typed JSON-RPC client `Client.make<RpcContract>({ url })` (zero `effect`, `effecord`, or `node:*` runtime code).
+- `conducord/observability`: `Observability.layer({ mode: "dev" | "prod", verbosity?, colors?, service?, redactKeys? })`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`.
+
+## Core APIs (Effect v4)
+
+### Commands, Actions, Events, Middleware
+
+- `Command.make({ name, description, triggers?, options?, ackPolicy?, middleware?, handler })`
+  - Default `triggers`: `["slash"]` (also supports `"user-menu"`, `"message-menu"`).
+  - Default `ackPolicy`: `"Immediate"`.
+  - Options use `CommandOption.string`, `CommandOption.integer`, `CommandOption.number`, `CommandOption.boolean`, `CommandOption.user`, `CommandOption.channel`, `CommandOption.role`, `CommandOption.mentionable`, `CommandOption.attachment`.
+- `Action.make({ id?, routePath?, params?, ackPolicy?, middleware?, handler })`
+  - Default `ackPolicy`: `"DeferUpdate"`.
+  - Always set an explicit `id` (e.g. `id: "hello"`) for stable `customId` routing across file renames.
+  - Generate typed `customId` strings via `yield* myAction.link(paramsTuple)` (use `[]` when `params` is omitted).
+- `Event.make({ event, handler })`
+  - Subscribes to a typed Effecord Gateway event (e.g. `"Ready"`, `"MessageCreate"`). Requires `GatewayCapability` (provided automatically by `BotRunner`).
+- `Middleware.make({ name, run })`
+  - Wraps route execution with typed context provision, errors, and requirements.
+
+### AckPolicy & Responder Mapping
+
+Responders are enforced statically by Effect requirements (`R`):
+
+- `ackPolicy: "Immediate"` -> yields `InitialResponder` (`reply`, `modal`) or `UpdateResponder` (`update`).
+- `ackPolicy: "Defer" | "DeferEphemeral" | "DeferUpdate"` -> yields `DeferredResponder` (`editReply`) or `FollowupResponder` (`followup`).
+
+### Plugins & App Composition
+
+- `Plugin.make({ name, routes?, layer?, middleware? })`
+  - Composes reusable routes, `Layer`s (use `Layer.scoped` + `Effect.acquireRelease` for lifecycle), and interaction-scoped global middleware (applies to `Command` and `Action` routes, never `Event` routes).
+- `Conducord.make({ routes, plugins?, appLayer, onError? })`
+  - Returns `Effect.Effect<ConducordApp<...>, RouteCollisionError | PluginCollisionError>`.
+
+### Runtimes: VPS vs Cloudflare Workers
+
+- **VPS (Gateway via `BotRunner` + Effecord `DiscordClient.run`):**
+  ```ts
+  import { Effect } from "effect";
+  import { DiscordClient } from "effecord";
+  import { BotRunner, Conducord } from "conducord";
+  import { Observability } from "conducord/observability";
+  import { botRoutes } from "./conducord.bot.gen";
+
+  export const app = Conducord.make({
+    routes: botRoutes,
+    appLayer: Observability.layer({ mode: "dev" }),
+  });
+
+  const main = Effect.gen(function* () {
+    const built = yield* app;
+    const runner = BotRunner.make(built);
+    yield* Effect.promise(() =>
+      DiscordClient.run(runner.start, {
+        eventTypes: runner.requiredGatewayEvents,
+      }),
+    );
+  });
+
+  void Effect.runPromise(main);
+  ```
+- **Cloudflare Workers (HTTP Interactions via `WorkerHandler` + `RuntimeBindings`):**
+  ```ts
+  import { Effect, Layer } from "effect";
+  import { Conducord, RuntimeBindings, WorkerHandler } from "conducord";
+  import { Observability } from "conducord/observability";
+  import { botRoutes } from "./conducord.bot.gen";
+
+  export interface Env {
+    readonly DISCORD_PUBLIC_KEY: string;
+  }
+
+  export const EnvBindings = RuntimeBindings.tag<Env, "app/Env">("app/Env");
+
+  export const app = Conducord.make({
+    routes: botRoutes,
+    appLayer: Observability.layer({ mode: "prod" }),
+  });
+
+  const builtApp = Effect.runSync(app);
+
+  export default WorkerHandler.make(builtApp, {
+    publicKey: (env: Env) => env.DISCORD_PUBLIC_KEY,
+    requestLayer: (_request, env: Env) => Layer.succeed(EnvBindings, env),
+  });
+  ```
+
+## `conducord/ui` Components & Discord Limits
+
+Serialize JSX trees with `const payload = yield* Ui.serialize(<Message>...</Message>)` (or `serializeModal(<Modal>...</Modal>)`).
+
+- **Root & Grouping:**
+  - `<Message content? embeds? ephemeral? tts? allowedMentions? flags?>{children}</Message>`
+  - `<>...</>` (`Fragment`): transparent sibling grouping. Never wrap `<Message>` inside a `Fragment` or another component.
+- **Interactive Components (v1 / ActionRow):**
+  - `<ActionRow>{children}</ActionRow>`
+  - `<Button>` (discriminated union — invalid combinations fail at compile time):
+    - Interactive: `customId` + (`label` and/or `emoji`), optional `style?: "primary" | "secondary" | "success" | "danger"`, `disabled?`.
+    - Link: `url` + (`label` and/or `emoji`), optional `style?: "link"`, `disabled?`.
+    - Premium: `style="premium"` + `skuId` (forbids `customId`, `url`, `label`, `emoji`).
+  - Selects: `<StringSelect customId options placeholder? minValues? maxValues? required? disabled? />`, `<UserSelect />`, `<RoleSelect />`, `<ChannelSelect channelTypes? />`, `<MentionableSelect />` (all 4 entity selects support `defaultValues?` and `required?`).
+  - Emoji shorthand: `emoji="🔥"` or `{ id, name?, animated? }`.
+- **Components v2 (sets `IsComponentsV2` flag automatically):**
+  - `<TextDisplay>Hello {name}</TextDisplay>` (accepts `string | number` children OR `content` prop, mutually exclusive).
+  - `<Container accentColor? spoiler?>{children}</Container>`
+  - `<Section accessory={Button | Thumbnail}>{TextDisplay children}</Section>`
+  - `<Thumbnail url description? spoiler? />`
+  - `<Separator divider? spacing?: "small" | "large" />`
+  - `<MediaGallery items={[{ url, description?, spoiler? }]} />`
+  - `<File url="attachment://report.pdf" spoiler? />`
+- **Modals:**
+  - `<Modal customId title><ActionRow><TextInput customId label style?: "short" | "paragraph" ... /></ActionRow></Modal>`
+- **Discord Limits (validated statically by `conducord/lint` and at runtime by `Ui.serialize`):**
+  - Max 5 `<Button>`s per `<ActionRow>`.
+  - Max 1 select menu per `<ActionRow>`; never mix buttons and selects in the same `<ActionRow>`.
+  - Max 5 top-level `<ActionRow>`s in classic messages.
+  - Max 40 total components per message; `customId` max 100 chars; no duplicate `customId`s in a tree.
+  - Never combine `<Message content={...}>` or `embeds` with any v2 component (`Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File`).
+
+## `conducord/lint` Setup & Rules
+
+Enable in `.oxlintrc.json`:
+```json
+{
+  "jsPlugins": ["conducord/lint"],
+  "extends": ["./node_modules/conducord/dist/lint/recommended.json"]
+}
+```
+
+Rules:
+- `conducord/no-invalid-child`: Rejects invalid `conducord/ui` parent-child nesting (e.g. `<Container>` in `<ActionRow>`, nested `<Message>`).
+- `conducord/max-action-row-children`: Enforces <=5 buttons, <=1 select, and no mixing buttons with selects in `<ActionRow>`.
+- `conducord/max-top-level-rows`: Enforces <=5 top-level `<ActionRow>`s in classic messages.
+- `conducord/no-v2-with-content`: Rejects `<Message content/embeds>` combined with v2 components.
+- `conducord/no-duplicate-static-custom-id`: Rejects duplicate static `customId` literals in the same JSX tree.
+
+## CLI Commands
+
+- `conducord init [dir] [--template vps|worker] [--yes] [--force]`: Scaffold a VPS or Cloudflare Worker project and emit initial manifests.
+- `conducord dev [--routes ./src/routes] [--out ./src] [--entry <path>] [--target vps|worker]`: Run debounced write-if-changed route codegen alongside `bun --watch` or `wrangler dev`.
+- `conducord generate [--routes ./src/routes] [--out ./src] [--watch]`: Generate `src/conducord.bot.gen.ts` and `src/conducord.api.gen.ts`.
+- `conducord sync [--manifest ./src/conducord.bot.gen.ts | --app ./src/app.ts] [--dry-run] [--global | --guild <id>] [--allow-empty]`: Sync Discord application commands (use `--app` when plugins contribute commands).
+
+## Hard Invariants
+
+1. **Default exports for file-based routes:** Every route under `src/routes/bot/` or `src/routes/api/` MUST `export default` its `Command.make`, `Action.make`, `Event.make`, or RPC definition. Files or directories prefixed with `_` or `.` are ignored.
+2. **Never edit `*.gen.ts`:** `src/conducord.bot.gen.ts` and `src/conducord.api.gen.ts` are generated by `conducord generate` / `conducord dev`.
+3. **Zero `console.*`:** Use `Effect.logInfo`, `Effect.logWarn`, `Effect.logError`, or `Console.log` from `"effect"`.
+4. **No HTML tags in TSX:** `jsxImportSource` is `conducord/ui`. Only render `conducord/ui` components or user-defined wrapper components returning `UiChild`.
+5. **Explicit `Action.make({ id })`:** Always provide a stable `id` for actions linked from buttons, selects, or modals.

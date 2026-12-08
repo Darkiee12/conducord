@@ -1,10 +1,11 @@
 {
   "name": "conducord",
-  "version": "0.1.0-alpha.0",
+  "version": "0.2.0",
   "license": "MIT",
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "llms.txt"
   ],
   "type": "module",
   "sideEffects": false,

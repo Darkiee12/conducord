@@ -13,11 +13,49 @@ import {
   Stdio,
   Terminal,
 } from "effect";
-import { Command, Flag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
 import { DevRunner } from "./dev";
 import { RouteCodegen } from "./generate";
+import { runInit } from "./init";
 import { CommandSync, CommandSyncCliError } from "./sync";
+
+const dirArgument = Argument.String("dir").pipe(
+  Argument.withDescription("Target directory for the new Conducord project (default: .)"),
+  Argument.withDefault("."),
+);
+
+const templateFlag = Flag.String("template").pipe(
+  Flag.withDescription("Project template to scaffold (vps or worker)"),
+  Flag.optional,
+);
+
+const yesFlag = Flag.Boolean("yes").pipe(
+  Flag.withDescription("Skip interactive prompts and use defaults"),
+  Flag.withDefault(false),
+);
+
+const forceFlag = Flag.Boolean("force").pipe(
+  Flag.withDescription("Allow scaffolding into a non-empty directory"),
+  Flag.withDefault(false),
+);
+
+const initCommand = Command.make(
+  "init",
+  {
+    dir: dirArgument,
+    template: templateFlag,
+    yes: yesFlag,
+    force: forceFlag,
+  },
+  ({ dir, template, yes, force }) =>
+    runInit({
+      dir,
+      template,
+      yes,
+      force,
+    }).pipe(Effect.asVoid),
+).pipe(Command.withDescription("Scaffold a new Conducord project (vps or worker)"));
 
 const routesFlag = Flag.String("routes").pipe(
   Flag.withDescription("Path to the routes directory containing bot/ and api/"),
@@ -182,7 +220,7 @@ const syncCommand = Command.make(
 
 export const conducordCli = Command.make("conducord").pipe(
   Command.withDescription("Conducord framework CLI"),
-  Command.withSubcommands([generateCommand, syncCommand, devCommand]),
+  Command.withSubcommands([initCommand, generateCommand, syncCommand, devCommand]),
 );
 
 const cliEnvironmentLayer = Layer.mergeAll(
