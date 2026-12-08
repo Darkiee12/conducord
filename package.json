@@ -106,7 +106,7 @@
     "fmt:check": "oxfmt --check src test",
     "check": "bun run typecheck && bun run lint && bun run fmt:check",
     "prepare": "[ -x ./node_modules/.bin/effect-tsgo ] && ./node_modules/.bin/effect-tsgo patch --typescript --oxlint || true",
-    "validate": "bun run check && bun test"
+    "validate": "bun run build && bun run check && bun test"
   },
   "dependencies": {
     "effecord": "github:Darkiee12/effecord#main"

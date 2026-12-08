@@ -10,14 +10,29 @@ Effect v4-native, full-stack Discord framework built on [`effecord`](https://git
 
 | Subpath | Contents | Runtime Notes |
 | --- | --- | --- |
-| `conducord` | `Conducord`, `WorkerHandler`, `BotRunner`, `Command`, `Action`, `Page`, `Event`, `Middleware`, `CommandOption`, `CustomId`, `SnowflakeBase62`, `RuntimeBindings`, `GatewayCapability`, responders, typed errors | Edge Workers, Bun, Node (`BotRunner` tree-shakes out of Worker bundles) |
-| `conducord/ui` | `jsxImportSource` TSX runtime, classic + Components v2 elements, `Ui.serialize` / `Ui.serializeModal`, `UiValidationError` | Edge Workers, Bun, Node |
+| `conducord` | `Conducord`, `Plugin`, `WorkerHandler`, `BotRunner`, `Command`, `Action`, `Page`, `Event`, `Middleware`, `CommandOption`, `CustomId`, `SnowflakeBase62`, `RuntimeBindings`, `GatewayCapability`, responders, typed errors (`RouteCollisionError`, `PluginCollisionError`, ...) | Edge Workers, Bun, Node (`BotRunner` tree-shakes out of Worker bundles) |
+| `conducord/ui` | `jsxImportSource` TSX runtime, `<Message>` root, discriminated `<Button>`, entity selects (`UserSelect`, `RoleSelect`, `ChannelSelect`, `MentionableSelect`), Components v2 (`Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File`), `<Modal>`, `Ui.serialize` / `Ui.serializeModal`, `UiValidationError` | Edge Workers, Bun, Node |
+| `conducord/lint` | Zero-dependency `oxlint` JS plugin (`conducordLintPlugin`, `recommendedRules`) with 5 import-aware Discord JSX rules | Dev / CI (`oxlint`) |
+| `conducord/lint/recommended.json` | Static `oxlint` preset for `.oxlintrc.json` `"extends"` | Dev / CI (`oxlint`) |
 | `conducord/http` | `HttpEdge.layer`, `HttpEdge.toWebHandler`, `RpcContractEntry`, re-exports of `effect/http` & `effect/rpc` | Edge Workers, Bun, Node |
 | `conducord/client` | `Client.make<RpcContract>` typed JSON-RPC 2.0 `fetch` proxy | **Zero runtime dependencies** (browser, SSR, Bun, Node) |
 | `conducord/observability` | `Observability.layer`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Edge Workers, Bun, Node |
-| `conducord` (CLI bin) | `conducord generate` and `conducord sync` | Dev / CI (`bun`) |
+| `conducord` (CLI bin) | `conducord init`, `conducord dev`, `conducord generate`, `conducord sync` | Dev / CI (`bun` / Node) |
 
 ## Quick Start
+
+### 0. Scaffold a New Project (`bunx conducord init`)
+
+```bash
+# Interactive (prompts for VPS vs Cloudflare Worker template)
+bunx conducord init my-bot
+
+# Non-interactive for CI or coding agents
+bunx conducord init my-bot --template vps --yes
+bunx conducord init my-worker-bot --template worker --yes
+```
+
+`conducord init` scaffolds `package.json`, `tsconfig.json`, `.oxlintrc.json` (with `conducord/lint`), `.vscode/settings.json`, starter `ping` command + `hello` action, template-specific `AGENTS.md`, `.agents/skills/conducord/SKILL.md`, `.env.example`, and runs initial route codegen immediately.
 
 ### 1. Define a Command, Action, and TSX UI
 
@@ -56,7 +71,7 @@ export default Action.make({
 ```tsx
 import { Effect } from "effect";
 import { Command, CommandOption, InitialResponder } from "conducord";
-import { ActionRow, Button, Ui } from "conducord/ui";
+import { ActionRow, Button, Message, Ui } from "conducord/ui";
 import confirmAction from "../actions/confirm";
 
 export default Command.make({
@@ -70,20 +85,52 @@ export default Command.make({
       const responder = yield* InitialResponder;
       const customId = yield* confirmAction.link(["123456789012345678", 1]);
       const payload = yield* Ui.serialize(
-        <ActionRow>
-          <Button label="Confirm" customId={customId} />
-        </ActionRow>,
+        <Message content={options.note ?? "Pong!"} ephemeral>
+          <ActionRow>
+            <Button label="Confirm" customId={customId} />
+          </ActionRow>
+        </Message>,
       );
 
-      yield* responder.reply({
-        ...payload,
-        content: options.note ?? "Pong!",
-      });
+      yield* responder.reply(payload);
     }),
 });
 ```
 
-### 2. Run on Cloudflare Workers (HTTP-Only Edge)
+### 2. Compose Reusable Plugins (`Plugin.make`)
+
+Bundle routes, `Layer.scoped` lifecycle services, and interaction-scoped global middleware:
+
+```ts
+import { Effect, Layer } from "effect";
+import { Conducord, Plugin } from "conducord";
+import { botRoutes } from "./conducord.bot.gen";
+
+const metricsPlugin = Plugin.make({
+  name: "metrics",
+  routes: [],
+  layer: Layer.empty,
+});
+
+const app = Conducord.make({
+  routes: botRoutes,
+  plugins: [metricsPlugin],
+  appLayer: Layer.empty,
+});
+```
+
+### 3. Static Discord JSX Linting (`conducord/lint`)
+
+Enable the zero-dependency `oxlint` plugin in `.oxlintrc.json`:
+
+```json
+{
+  "jsPlugins": ["conducord/lint"],
+  "extends": ["./node_modules/conducord/dist/lint/recommended.json"]
+}
+```
+
+### 4. Run on Cloudflare Workers (HTTP-Only Edge)
 
 Routes can require both long-lived `AppLayer` services and per-request `RequestLayer` services (such as a typed `RuntimeBindings.tag<Env>(...)` or per-request `DiscordRest`):
 
@@ -113,7 +160,7 @@ export default WorkerHandler.make<Env>(app, {
 });
 ```
 
-### 3. Run on Bun / Node VPS (Gateway + HTTP/RPC Dashboard)
+### 5. Run on Bun / Node VPS (Gateway + HTTP/RPC Dashboard)
 
 ```ts
 import { Effect } from "effect";
@@ -132,9 +179,9 @@ const program = Effect.gen(function* () {
 });
 ```
 
-`BotRunner.make` consumes `app.appLayer`, tracks deferred Phase 2 followups inside a scoped `FiberSet` for clean shutdown, and computes `runner.requiredGatewayEvents` from registered routes.
+`BotRunner.make` consumes `app.appLayer`, tracks deferred Phase 2 followups inside a scoped `FiberSet` for clean shutdown, computes `runner.requiredGatewayEvents` from registered routes, and emits a structured startup log with registered `commands`, `actions`, `events`, and `shards`.
 
-### 4. Colocated RPC Edge & Zero-Dep Browser Client
+### 6. Colocated RPC Edge & Zero-Dep Browser Client
 
 Server (`conducord/http`):
 
@@ -165,30 +212,34 @@ const result = await api.healthCheck();
 ## CLI
 
 ```bash
+# Scaffold a new VPS or Cloudflare Worker project
+bunx conducord init [dir] [--template vps|worker] [--yes] [--force]
+
+# Run debounced route codegen + dev server (auto-detects wrangler.jsonc/json/toml vs VPS)
+conducord dev [--routes ./src/routes] [--out ./src] [--entry ./src/index.ts] [--target vps|worker]
+
 # Generate split static manifests (conducord.bot.gen.ts & conducord.api.gen.ts)
-conducord generate --routes ./src/routes --out ./src
+conducord generate --routes ./src/routes --out ./src [--watch]
 
-# Watch for route changes
-conducord generate --routes ./src/routes --out ./src --watch
-
-# Preview command sync against Discord
+# Preview command sync against Discord (manifest or full ConducordApp with plugins)
 conducord sync --manifest ./src/conducord.bot.gen.ts --guild <GUILD_ID> --dry-run
+conducord sync --app ./src/app.ts --guild <GUILD_ID> --dry-run
 
-# Sync commands to a guild or globally (requires DISCORD_BOT_TOKEN & DISCORD_APPLICATION_ID)
+# Sync commands to a guild or globally (requires DISCORD_TOKEN or DISCORD_BOT_TOKEN, plus DISCORD_APPLICATION_ID)
 conducord sync --manifest ./src/conducord.bot.gen.ts --guild <GUILD_ID>
-conducord sync --manifest ./src/conducord.bot.gen.ts --global
+conducord sync --app ./src/app.ts --global
 ```
+
+## AI-Friendly Documentation
+
+`conducord` ships a canonical [`llms.txt`](./llms.txt) directly in the npm package (`node_modules/conducord/llms.txt`), referenced by scaffolded `AGENTS.md` and `.agents/skills/conducord/SKILL.md` files so coding agents stay aligned with the installed framework version.
 
 ## Architecture & Development
 
-See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md) for the full v0.1.0 architecture specification.
+See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md) and [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md) for the full design specifications.
 
 ```bash
-bun run build
-bun run typecheck
-bun run lint
-bun run fmt:check
-bun test
+bun run validate
 ```
 
 ## License

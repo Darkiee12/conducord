@@ -1,9 +1,14 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import defaultPlugin, { conducordLintPlugin, recommendedRules } from "../src/lint/index";
+
+class OxlintProcessError extends Data.TaggedError("OxlintProcessError")<{
+  readonly reason: string;
+}> {}
 
 const OxlintDiagnosticSchema = Schema.Struct({
   code: Schema.String,
@@ -29,7 +34,16 @@ const OXLINT_BIN = resolve(process.cwd(), "node_modules/.bin/oxlint");
 const PLUGIN_DIST_PATH = resolve(process.cwd(), "dist/lint/index.js");
 const RECOMMENDED_DIST_PATH = resolve(process.cwd(), "dist/lint/recommended.json");
 
-const runOxlintProcess = (configPath: string, fixturePath: string): Promise<LintRunResult> =>
+interface RawOxlintProcessResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+const runOxlintProcess = (
+  configPath: string,
+  fixturePath: string,
+): Promise<RawOxlintProcessResult> =>
   new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(OXLINT_BIN, ["-c", configPath, "--format", "json", fixturePath], {
       cwd: process.cwd(),
@@ -53,25 +67,10 @@ const runOxlintProcess = (configPath: string, fixturePath: string): Promise<Lint
     child.on("error", rejectPromise);
 
     child.on("close", (code) => {
-      const stdout = stdoutChunks.join("").trim();
-      const stderr = stderrChunks.join("");
-
-      if (stdout.length === 0) {
-        resolvePromise({
-          exitCode: code ?? 1,
-          diagnostics: [],
-          stderr,
-        });
-
-        return;
-      }
-
-      const parsed = Schema.decodeSync(Schema.fromJsonString(OxlintJsonOutputSchema))(stdout);
-
       resolvePromise({
         exitCode: code ?? 1,
-        diagnostics: parsed.diagnostics,
-        stderr,
+        stdout: stdoutChunks.join("").trim(),
+        stderr: stderrChunks.join(""),
       });
     });
   });
@@ -79,7 +78,7 @@ const runOxlintProcess = (configPath: string, fixturePath: string): Promise<Lint
 const lintFixture = (source: string): Promise<LintRunResult> =>
   Effect.runPromise(
     Effect.acquireUseRelease(
-      Effect.promise(() => mkdtemp(join(process.cwd(), ".tmp-lint-"))),
+      Effect.promise(() => mkdtemp(join(tmpdir(), "conducord-lint-"))),
       (dir) =>
         Effect.gen(function* () {
           const configPath = join(dir, ".oxlintrc.json");
@@ -97,7 +96,29 @@ const lintFixture = (source: string): Promise<LintRunResult> =>
             ]),
           );
 
-          return yield* Effect.promise(() => runOxlintProcess(configPath, fixturePath));
+          const raw = yield* Effect.tryPromise({
+            try: () => runOxlintProcess(configPath, fixturePath),
+            catch: (cause) =>
+              new OxlintProcessError({ reason: `oxlint process failed: ${String(cause)}` }),
+          });
+
+          if (raw.stdout.length === 0) {
+            return {
+              exitCode: raw.exitCode,
+              diagnostics: [],
+              stderr: raw.stderr,
+            };
+          }
+
+          const parsed = yield* Schema.decodeEffect(Schema.fromJsonString(OxlintJsonOutputSchema))(
+            raw.stdout,
+          );
+
+          return {
+            exitCode: raw.exitCode,
+            diagnostics: parsed.diagnostics,
+            stderr: raw.stderr,
+          };
         }),
       (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
     ),

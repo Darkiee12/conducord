@@ -238,11 +238,12 @@ export const CommandSync = {
         });
       }
 
-      const token = yield* Config.Redacted("DISCORD_BOT_TOKEN").pipe(
+      const token = yield* Config.Redacted("DISCORD_TOKEN").pipe(
+        Config.orElse(() => Config.Redacted("DISCORD_BOT_TOKEN")),
         Effect.mapError(
           () =>
             new CommandSyncCliError({
-              reason: "Missing DISCORD_BOT_TOKEN environment variable.",
+              reason: "Missing DISCORD_TOKEN (or DISCORD_BOT_TOKEN) environment variable.",
             }),
         ),
       );
