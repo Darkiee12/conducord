@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { watch } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -16,6 +15,7 @@ import {
 } from "effect";
 import { Command, Flag } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
+import { DevRunner } from "./dev";
 import { RouteCodegen } from "./generate";
 import { CommandSync, CommandSyncCliError } from "./sync";
 
@@ -57,34 +57,51 @@ const generateCommand = Command.make(
       );
 
       if (shouldWatch) {
-        const context = yield* Effect.context<never>();
-        const runFork = Effect.runForkWith(context);
-
         yield* Console.log(`Watching ${resolve(routes)} for route changes...`);
 
-        yield* Effect.callback<void>(() => {
-          const watcher = watch(resolve(routes), { recursive: true }, () => {
-            runFork(
-              RouteCodegen.emit({ routesDir: routes, outDir: out }).pipe(
-                Effect.andThen((updated) =>
-                  Console.log(
+        return yield* Effect.scoped(
+          RouteCodegen.watch({
+            routesDir: routes,
+            outDir: out,
+            onGenerated: (updated) =>
+              updated.botChanged || updated.apiChanged
+                ? Console.log(
                     `Regenerated ${String(updated.botRoutes.length)} bot / ${String(updated.apiRoutes.length)} api route(s)`,
-                  ),
-                ),
-                Effect.catchCause((cause) =>
-                  Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
-                ),
-              ),
-            );
-          });
-
-          return Effect.sync(() => {
-            watcher.close();
-          });
-        });
+                  )
+                : Effect.void,
+            onError: (cause) => Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
+          }).pipe(Effect.andThen(Effect.never)),
+        );
       }
     }),
 ).pipe(Command.withDescription("Generate static bot and API route manifests"));
+
+const entryFlag = Flag.String("entry").pipe(
+  Flag.withDescription("Entrypoint file for dev server (default: ./src/index.ts for vps)"),
+  Flag.optional,
+);
+
+const targetFlag = Flag.String("target").pipe(
+  Flag.withDescription("Runtime target (vps or worker); auto-detected if omitted"),
+  Flag.optional,
+);
+
+const devCommand = Command.make(
+  "dev",
+  {
+    routes: routesFlag,
+    out: outFlag,
+    entry: entryFlag,
+    target: targetFlag,
+  },
+  ({ routes, out, entry, target }) =>
+    DevRunner.run({
+      routesDir: routes,
+      outDir: out,
+      entry,
+      target,
+    }),
+).pipe(Command.withDescription("Run debounced route codegen alongside the local dev server"));
 
 const manifestFlag = Flag.String("manifest").pipe(
   Flag.withDescription("Path to the generated conducord.bot.gen.ts manifest"),
@@ -165,7 +182,7 @@ const syncCommand = Command.make(
 
 export const conducordCli = Command.make("conducord").pipe(
   Command.withDescription("Conducord framework CLI"),
-  Command.withSubcommands([generateCommand, syncCommand]),
+  Command.withSubcommands([generateCommand, syncCommand, devCommand]),
 );
 
 const cliEnvironmentLayer = Layer.mergeAll(
@@ -207,7 +224,7 @@ const cliEnvironmentLayer = Layer.mergeAll(
 );
 
 export const runConducordCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(conducordCli, { version: "0.1.0" })(args).pipe(
+  Command.runWith(conducordCli, { version: "0.2.0" })(args).pipe(
     Effect.provide(cliEnvironmentLayer),
   );
 
