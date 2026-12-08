@@ -1,5 +1,17 @@
 import { describe, expect, it } from "bun:test";
-import { Context, Data, Effect, Exit, Layer, Logger, Option, Predicate, Schema } from "effect";
+import {
+  Cause,
+  Context,
+  Data,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  Match,
+  Option,
+  Predicate,
+  Schema,
+} from "effect";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
@@ -340,21 +352,51 @@ describe("Phase 2 bot lifecycle", () => {
       handler: () =>
         Effect.gen(function* () {
           const responder = yield* InitialResponder;
+          trace.push("handler:secret");
           yield* responder.reply("never");
         }),
     });
 
+    const deniedReasons: Array<string> = [];
     const registry = await Effect.runPromise(RouteRegistry.make([allowed, blocked]));
-    const dispatcher = InteractionDispatcher.make(registry);
+
+    const dispatcher = InteractionDispatcher.make(registry, {
+      onError: ({ cause }) => {
+        const failure = Cause.findErrorOption(cause);
+
+        Option.match(failure, {
+          onNone: () => {},
+          onSome: (err) => {
+            Match.value(err).pipe(
+              Match.tag("UnauthorizedError", (unauthorized) => {
+                deniedReasons.push(unauthorized.reason);
+              }),
+              Match.orElse(() => {}),
+            );
+          },
+        });
+
+        return "Access denied";
+      },
+    });
 
     await Effect.runPromise(dispatcher.dispatch(makeSlashInteraction("whoami")));
     expect(trace).toEqual(["before:enrich", "handler:admin", "after:enrich"]);
 
-    const deniedExit = await Effect.runPromiseExit(
-      dispatcher.dispatch(makeSlashInteraction("secret")),
-    );
+    const deniedBody = await Effect.runPromise(dispatcher.dispatch(makeSlashInteraction("secret")));
 
-    expect(Exit.isFailure(deniedExit)).toBe(true);
+    expect(trace).toEqual(["before:enrich", "handler:admin", "after:enrich"]);
+    expect(deniedReasons).toEqual(["forbidden"]);
+    expect(deniedBody.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+    if (deniedBody.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
+      expect(deniedBody.data.content).toBe("Access denied");
+      expect(
+        Option.exists(Option.fromUndefinedOr(deniedBody.data.flags), (flags) =>
+          flags.has("Ephemeral"),
+        ),
+      ).toBe(true);
+    }
   });
 
   it("round-trips Action.make link -> custom_id dispatch and merges GatewayEventBitSet", async () => {
@@ -375,7 +417,7 @@ describe("Phase 2 bot lifecycle", () => {
       handler: ({ params }) =>
         Effect.gen(function* () {
           const deferred = yield* DeferredResponder;
-          const ticketId = String(params[0] ?? "");
+          const ticketId = params[0];
 
           yield* deferred.editReply(`approved:${ticketId}`);
         }),
@@ -419,5 +461,123 @@ describe("Phase 2 bot lifecycle", () => {
     }
 
     expect(edits).toEqual(["approved:ticket:42"]);
+  });
+
+  it("returns ephemeral ChannelMessageWithSource formatted by onError when Immediate handler fails with typed error", async () => {
+    const logLines: Array<string> = [];
+    const jsonLogger = StructuredJsonLogger.make({ service: "conducord-test" });
+
+    const collector = Logger.make((options) => {
+      logLines.push(jsonLogger.log(options));
+    });
+
+    const failImmediate = Command.make({
+      name: "forbidden-action",
+      description: "Fails with typed error in Immediate mode",
+      ackPolicy: "Immediate",
+      handler: () => Effect.fail(new UnauthorizedError({ reason: "missing-role" })),
+    });
+
+    const registry = await Effect.runPromise(RouteRegistry.make([failImmediate]));
+
+    const dispatcher = InteractionDispatcher.make(registry, {
+      onError: ({ cause, traceId }) => {
+        const reason = Option.match(Cause.findErrorOption(cause), {
+          onNone: () => "unknown",
+          onSome: (err) =>
+            Match.value(err).pipe(
+              Match.tag("UnauthorizedError", (unauthorized) => unauthorized.reason),
+              Match.orElse((other) => other._tag),
+            ),
+        });
+
+        const suffix = Option.match(traceId, {
+          onNone: () => "",
+          onSome: (id) => ` (${id})`,
+        });
+
+        return {
+          content: `Denied: ${reason}${suffix}`,
+        };
+      },
+    });
+
+    const dispatchWithFollowup = Option.fromUndefinedOr(dispatcher.dispatchWithFollowup);
+    expect(Option.isSome(dispatchWithFollowup)).toBe(true);
+
+    if (Option.isSome(dispatchWithFollowup)) {
+      const result = await Effect.runPromise(
+        dispatchWithFollowup
+          .value(makeSlashInteraction("forbidden-action"))
+          .pipe(Effect.provide(Logger.layer([collector]))),
+      );
+
+      expect(Option.isNone(result.followup)).toBe(true);
+      expect(result.body.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+      if (result.body.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
+        expect(result.body.data.content).toContain("Denied: missing-role (");
+        expect(
+          Option.exists(Option.fromUndefinedOr(result.body.data.flags), (flags) =>
+            flags.has("Ephemeral"),
+          ),
+        ).toBe(true);
+      }
+    }
+
+    expect(logLines.some((line) => line.includes('"trace_id":'))).toBe(true);
+    expect(logLines.some((line) => line.includes("Immediate interaction handler failed"))).toBe(
+      true,
+    );
+  });
+
+  it("returns default ephemeral fallback with Reference ID when Immediate handler defects", async () => {
+    const logLines: Array<string> = [];
+    const jsonLogger = StructuredJsonLogger.make({ service: "conducord-test" });
+
+    const collector = Logger.make((options) => {
+      logLines.push(jsonLogger.log(options));
+    });
+
+    const crashImmediate = Command.make({
+      name: "crash-immediate",
+      description: "Defects in Immediate mode",
+      ackPolicy: "Immediate",
+      handler: () => Effect.die(new Error("immediate boom")),
+    });
+
+    const registry = await Effect.runPromise(RouteRegistry.make([crashImmediate]));
+    const dispatcher = InteractionDispatcher.make(registry);
+
+    const dispatchWithFollowup = Option.fromUndefinedOr(dispatcher.dispatchWithFollowup);
+    expect(Option.isSome(dispatchWithFollowup)).toBe(true);
+
+    if (Option.isSome(dispatchWithFollowup)) {
+      const result = await Effect.runPromise(
+        dispatchWithFollowup
+          .value(makeSlashInteraction("crash-immediate"))
+          .pipe(Effect.provide(Logger.layer([collector]))),
+      );
+
+      expect(Option.isNone(result.followup)).toBe(true);
+      expect(result.body.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+      if (result.body.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
+        expect(result.body.data.content).toContain(
+          "Something went wrong while handling this interaction.",
+        );
+        expect(result.body.data.content).toContain("Reference ID: `");
+        expect(
+          Option.exists(Option.fromUndefinedOr(result.body.data.flags), (flags) =>
+            flags.has("Ephemeral"),
+          ),
+        ).toBe(true);
+      }
+    }
+
+    expect(logLines.some((line) => line.includes('"trace_id":'))).toBe(true);
+    expect(logLines.some((line) => line.includes("Immediate interaction handler failed"))).toBe(
+      true,
+    );
   });
 });

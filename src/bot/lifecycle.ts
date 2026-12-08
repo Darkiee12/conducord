@@ -9,14 +9,18 @@ import {
   Predicate,
   Record,
   Ref,
+  type Struct,
 } from "effect";
+import { isMessageBuilder } from "effecord/builders";
 import {
   InteractionFollowup,
   InteractionResponse,
+  isMultipartInteractionResponse,
   type FollowupEditInput,
   type FollowupSendInput,
   type InteractionDispatcher as EffecordInteractionDispatcher,
   type InteractionDispatchResult,
+  type InteractionResponseMessageOptions,
 } from "effecord/interactions";
 import {
   ApplicationCommandOptionType,
@@ -105,6 +109,80 @@ const defaultErrorFormatter = (traceId: Option.Option<string>): FollowupEditInpu
     onSome: (id) =>
       `Something went wrong while handling this interaction.\n-# Reference ID: \`${id}\``,
   });
+
+const formatFallbackError = <E>(
+  onError: Option.Option<ErrorFormatter<E>>,
+  context: ErrorFormatterContext<E>,
+): FollowupEditInput =>
+  Option.match(onError, {
+    onNone: () => defaultErrorFormatter(context.traceId),
+    onSome: (formatter) => formatter(context),
+  });
+
+const toEphemeralResponseBody = (input: FollowupEditInput): CreateInteractionResponseBody => {
+  if (Predicate.isString(input)) {
+    return InteractionResponse.ephemeral(input);
+  }
+
+  if (isMessageBuilder(input)) {
+    const response = InteractionResponse.ephemeral(input);
+
+    return isMultipartInteractionResponse(response) ? response.body : response;
+  }
+
+  const options: Struct.Mutable<InteractionResponseMessageOptions> = {};
+
+  Option.match(Option.fromNullishOr(input.content), {
+    onNone: () => {},
+    onSome: (content) => {
+      options.content = content;
+    },
+  });
+
+  Option.match(Option.fromNullishOr(input.embeds), {
+    onNone: () => {},
+    onSome: (embeds) => {
+      options.embeds = embeds;
+    },
+  });
+
+  Option.match(Option.fromNullishOr(input.allowedMentions), {
+    onNone: () => {},
+    onSome: (allowedMentions) => {
+      options.allowedMentions = allowedMentions;
+    },
+  });
+
+  Option.match(Option.fromNullishOr(input.components), {
+    onNone: () => {},
+    onSome: (components) => {
+      options.components = components;
+    },
+  });
+
+  Option.match(Option.fromNullishOr(input.flags), {
+    onNone: () => {},
+    onSome: (flags) => {
+      options.flags = flags;
+    },
+  });
+
+  Option.match(Option.fromUndefinedOr(input.attachments), {
+    onNone: () => {},
+    onSome: (attachments) => {
+      options.attachments = attachments;
+    },
+  });
+
+  Option.match(Option.fromUndefinedOr(input.componentsV2), {
+    onNone: () => {},
+    onSome: (componentsV2) => {
+      options.componentsV2 = componentsV2;
+    },
+  });
+
+  return InteractionResponse.ephemeral(options);
+};
 
 const lookupResolved = <A>(
   entries: Option.Option<Record.ReadonlyRecord<string, A>>,
@@ -689,7 +767,23 @@ export const InteractionDispatcher = {
             ),
           );
 
-          yield* terminal().pipe(
+          const fallbackResponse = yield* terminal().pipe(
+            Effect.as<Option.Option<CreateInteractionResponseBody>>(Option.none()),
+            Effect.catchCause((cause) =>
+              Effect.gen(function* () {
+                const traceId = yield* currentTraceId;
+
+                yield* Effect.logError("Immediate interaction handler failed", cause);
+
+                const fallbackMessage = formatFallbackError(onError, {
+                  cause,
+                  traceId,
+                  interaction,
+                });
+
+                return Option.some(toEphemeralResponseBody(fallbackMessage));
+              }),
+            ),
             withCorrelation(correlation),
             Effect.withSpan("conducord.interaction", {
               attributes: {
@@ -699,6 +793,13 @@ export const InteractionDispatcher = {
             }),
             Effect.ensuring(recordImmediateMetrics),
           );
+
+          if (Option.isSome(fallbackResponse)) {
+            return {
+              body: fallbackResponse.value,
+              followup: Option.none(),
+            };
+          }
 
           const captured = yield* Ref.get(responseRef);
 
@@ -758,9 +859,10 @@ export const InteractionDispatcher = {
 
                 yield* Effect.logError("Deferred interaction handler failed", cause);
 
-                const fallbackMessage = Option.match(onError, {
-                  onNone: () => defaultErrorFormatter(traceId),
-                  onSome: (formatter) => formatter({ cause, traceId, interaction }),
+                const fallbackMessage = formatFallbackError(onError, {
+                  cause,
+                  traceId,
+                  interaction,
                 });
 
                 yield* deferredResponders.deferred

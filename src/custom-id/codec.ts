@@ -4,6 +4,8 @@ import { CustomIdDecodeError, CustomIdOverflowError } from "#errors";
 export const CUSTOM_ID_VERSION = "c1" as const;
 export const CUSTOM_ID_MAX_LENGTH = 100 as const;
 
+const CUSTOM_ID_SEPARATOR = ":";
+const CUSTOM_ID_ESCAPE = "\\";
 const BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const BASE62_RADIX = 62n;
 const MAX_UINT64 = 18446744073709551615n;
@@ -165,7 +167,9 @@ export const hashRoutePath = (normalizedPath: string): Effect.Effect<string> =>
   });
 
 export const escapeCustomIdSegment = (value: string): string =>
-  value.replaceAll("\\", "\\\\").replaceAll(":", "\\:");
+  value
+    .replaceAll(CUSTOM_ID_ESCAPE, `${CUSTOM_ID_ESCAPE}${CUSTOM_ID_ESCAPE}`)
+    .replaceAll(CUSTOM_ID_SEPARATOR, `${CUSTOM_ID_ESCAPE}${CUSTOM_ID_SEPARATOR}`);
 
 export const unescapeCustomIdSegment = (
   value: string,
@@ -177,7 +181,7 @@ export const unescapeCustomIdSegment = (
     while (index < value.length) {
       const char = value[index];
 
-      if (char === "\\") {
+      if (char === CUSTOM_ID_ESCAPE) {
         const nextOption = Option.fromUndefinedOr(value[index + 1]);
 
         if (Option.isNone(nextOption)) {
@@ -211,7 +215,7 @@ const splitEscapedSegments = (
     while (index < raw.length) {
       const char = raw[index];
 
-      if (char === "\\") {
+      if (char === CUSTOM_ID_ESCAPE) {
         const nextOption = Option.fromUndefinedOr(raw[index + 1]);
 
         if (Option.isNone(nextOption)) {
@@ -225,7 +229,7 @@ const splitEscapedSegments = (
 
         current += nextOption.value;
         index += 2;
-      } else if (char === ":") {
+      } else if (char === CUSTOM_ID_SEPARATOR) {
         segments.push(current);
         current = "";
         index += 1;
@@ -252,7 +256,7 @@ export const encodeCustomId = (
       parts.push(escapeCustomIdSegment(param));
     }
 
-    const encoded = parts.join(":");
+    const encoded = parts.join(CUSTOM_ID_SEPARATOR);
 
     if (encoded.length > CUSTOM_ID_MAX_LENGTH) {
       return Effect.fail(

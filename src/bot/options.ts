@@ -37,7 +37,6 @@ export interface StringOptionConfig<
   readonly minLength?: number;
   readonly maxLength?: number;
   readonly choices?: ReadonlyArray<StringOptionChoice>;
-  readonly autocomplete?: boolean;
 }
 
 export interface IntegerOptionConfig<
@@ -47,7 +46,6 @@ export interface IntegerOptionConfig<
   readonly minValue?: number;
   readonly maxValue?: number;
   readonly choices?: ReadonlyArray<NumericOptionChoice>;
-  readonly autocomplete?: boolean;
 }
 
 export interface NumberOptionConfig<
@@ -57,7 +55,6 @@ export interface NumberOptionConfig<
   readonly minValue?: number;
   readonly maxValue?: number;
   readonly choices?: ReadonlyArray<NumericOptionChoice>;
-  readonly autocomplete?: boolean;
 }
 
 export type BooleanOptionConfig<
@@ -104,7 +101,6 @@ export interface StringOptionDescriptor<
   readonly minLength: Option.Option<number>;
   readonly maxLength: Option.Option<number>;
   readonly choices: Option.Option<ReadonlyArray<StringOptionChoice>>;
-  readonly autocomplete: Option.Option<boolean>;
 }
 
 export interface IntegerOptionDescriptor<
@@ -114,7 +110,6 @@ export interface IntegerOptionDescriptor<
   readonly minValue: Option.Option<number>;
   readonly maxValue: Option.Option<number>;
   readonly choices: Option.Option<ReadonlyArray<NumericOptionChoice>>;
-  readonly autocomplete: Option.Option<boolean>;
 }
 
 export interface NumberOptionDescriptor<
@@ -124,7 +119,6 @@ export interface NumberOptionDescriptor<
   readonly minValue: Option.Option<number>;
   readonly maxValue: Option.Option<number>;
   readonly choices: Option.Option<ReadonlyArray<NumericOptionChoice>>;
-  readonly autocomplete: Option.Option<boolean>;
 }
 
 export interface BooleanOptionDescriptor<
@@ -222,7 +216,6 @@ function makeStringOption(config: {
   readonly minLength?: number;
   readonly maxLength?: number;
   readonly choices?: ReadonlyArray<StringOptionChoice>;
-  readonly autocomplete?: boolean;
 }): StringOptionDescriptor<boolean> {
   return {
     kind: "string",
@@ -231,7 +224,6 @@ function makeStringOption(config: {
     minLength: Option.fromUndefinedOr(config.minLength),
     maxLength: Option.fromUndefinedOr(config.maxLength),
     choices: Option.fromUndefinedOr(config.choices),
-    autocomplete: Option.fromUndefinedOr(config.autocomplete),
   };
 }
 
@@ -250,7 +242,6 @@ function makeIntegerOption(config: {
   readonly minValue?: number;
   readonly maxValue?: number;
   readonly choices?: ReadonlyArray<NumericOptionChoice>;
-  readonly autocomplete?: boolean;
 }): IntegerOptionDescriptor<boolean> {
   return {
     kind: "integer",
@@ -259,7 +250,6 @@ function makeIntegerOption(config: {
     minValue: Option.fromUndefinedOr(config.minValue),
     maxValue: Option.fromUndefinedOr(config.maxValue),
     choices: Option.fromUndefinedOr(config.choices),
-    autocomplete: Option.fromUndefinedOr(config.autocomplete),
   };
 }
 
@@ -278,7 +268,6 @@ function makeNumberOption(config: {
   readonly minValue?: number;
   readonly maxValue?: number;
   readonly choices?: ReadonlyArray<NumericOptionChoice>;
-  readonly autocomplete?: boolean;
 }): NumberOptionDescriptor<boolean> {
   return {
     kind: "number",
@@ -287,7 +276,6 @@ function makeNumberOption(config: {
     minValue: Option.fromUndefinedOr(config.minValue),
     maxValue: Option.fromUndefinedOr(config.maxValue),
     choices: Option.fromUndefinedOr(config.choices),
-    autocomplete: Option.fromUndefinedOr(config.autocomplete),
   };
 }
 
@@ -421,7 +409,6 @@ interface MutableStringCommandOption {
   minLength?: number;
   maxLength?: number;
   choices?: ReadonlyArray<StringOptionChoice>;
-  autocomplete?: boolean;
 }
 
 interface MutableNumericCommandOption {
@@ -434,7 +421,6 @@ interface MutableNumericCommandOption {
   minValue?: number;
   maxValue?: number;
   choices?: ReadonlyArray<NumericOptionChoice>;
-  autocomplete?: boolean;
 }
 
 interface MutableChannelCommandOption {
@@ -477,13 +463,6 @@ const compileStringOption = (
     },
   });
 
-  Option.match(descriptor.autocomplete, {
-    onNone: () => {},
-    onSome: (autocomplete) => {
-      option.autocomplete = autocomplete;
-    },
-  });
-
   return option;
 };
 
@@ -519,13 +498,6 @@ const compileNumericOption = (
     onNone: () => {},
     onSome: (choices) => {
       option.choices = choices;
-    },
-  });
-
-  Option.match(descriptor.autocomplete, {
-    onNone: () => {},
-    onSome: (autocomplete) => {
-      option.autocomplete = autocomplete;
     },
   });
 

@@ -9,23 +9,23 @@ import type { AnyBotRoute } from "#bot/primitives";
 import type { RouteCollisionError } from "#errors";
 import { RouteRegistry } from "#registry";
 
-export interface ConducordMakeOptions<E, AppR, AppE> {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, AppR>>;
+export interface ConducordMakeOptions<E, RouteR, AppR, AppE> {
+  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR>>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly onError?: ErrorFormatter<E>;
 }
 
-export interface ConducordApp<E = never, AppR = never, AppE = never> {
+export interface ConducordApp<E = never, RouteR = never, AppR = never, AppE = never> {
   readonly kind: "ConducordApp";
-  readonly registry: RouteRegistry<E, AppR>;
+  readonly registry: RouteRegistry<E, RouteR>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly onError: Option.Option<ErrorFormatter<E>>;
 }
 
 export const Conducord = {
-  make: <E = never, AppR = never, AppE = never>(
-    options: ConducordMakeOptions<E, AppR, AppE>,
-  ): Effect.Effect<ConducordApp<E, AppR, AppE>, RouteCollisionError> =>
+  make: <E = never, RouteR = never, AppR = never, AppE = never>(
+    options: ConducordMakeOptions<E, RouteR, AppR, AppE>,
+  ): Effect.Effect<ConducordApp<E, RouteR, AppR, AppE>, RouteCollisionError> =>
     RouteRegistry.make(options.routes).pipe(
       Effect.map((registry) => ({
         kind: "ConducordApp",
@@ -36,19 +36,94 @@ export const Conducord = {
     ),
 } as const;
 
-export const WorkerHandler = {
-  make: <Env, E = never, AppR = never, AppE = never, ReqR = never, ReqE = never>(
-    app: ConducordApp<E, AppR, AppE>,
-    options: {
-      readonly publicKey: string | ((env: Env) => string);
-      readonly requestLayer?: (
-        request: Request,
-        env: Env,
-        executionCtx?: WebFetchExecutionContext,
-      ) => Layer.Layer<ReqR, ReqE, AppR>;
-      readonly interactionsPath?: string;
-    },
-  ): WorkerFetchExport<Env> => {
+interface WorkerHandlerBaseOptions<Env> {
+  readonly publicKey: string | ((env: Env) => string);
+  readonly interactionsPath?: string;
+}
+
+type WorkerHandlerNoRequestLayerArgs<Env, E, AppR, AppE> = readonly [
+  app: ConducordApp<E, AppR, AppR, AppE>,
+  options: WorkerHandlerBaseOptions<Env> & {
+    readonly requestLayer?: undefined;
+  },
+];
+
+type WorkerHandlerWithRequestLayerArgs<Env, E, AppR, AppE, ReqR, ReqE> = readonly [
+  app: ConducordApp<E, AppR | ReqR, AppR, AppE>,
+  options: WorkerHandlerBaseOptions<Env> & {
+    readonly requestLayer: (
+      request: Request,
+      env: Env,
+      executionCtx?: WebFetchExecutionContext,
+    ) => Layer.Layer<ReqR, ReqE, AppR>;
+  },
+];
+
+const hasRequestLayer = <Env, E, AppR, AppE, ReqR, ReqE>(
+  args:
+    | WorkerHandlerNoRequestLayerArgs<Env, E, AppR, AppE>
+    | WorkerHandlerWithRequestLayerArgs<Env, E, AppR, AppE, ReqR, ReqE>,
+): args is WorkerHandlerWithRequestLayerArgs<Env, E, AppR, AppE, ReqR, ReqE> =>
+  Option.isSome(Option.fromUndefinedOr(args[1].requestLayer));
+
+const applyInteractionsPath = <Env>(
+  workerExport: WorkerFetchExport<Env>,
+  interactionsPath: Option.Option<string>,
+): WorkerFetchExport<Env> =>
+  Option.match(interactionsPath, {
+    onNone: () => workerExport,
+    onSome: (targetPath) => ({
+      fetch: (request, env, executionCtx) => {
+        const url = new URL(request.url);
+
+        if (url.pathname !== targetPath) {
+          return Promise.resolve(new Response("Not Found", { status: 404 }));
+        }
+
+        return workerExport.fetch(request, env, executionCtx);
+      },
+    }),
+  });
+
+function makeWorkerHandler<Env = unknown, E = never, AppR = never, AppE = never>(
+  app: ConducordApp<E, AppR, AppR, AppE>,
+  options: WorkerHandlerBaseOptions<Env> & {
+    readonly requestLayer?: undefined;
+  },
+): WorkerFetchExport<Env>;
+
+function makeWorkerHandler<
+  Env = unknown,
+  E = never,
+  AppR = never,
+  AppE = never,
+  ReqR = never,
+  ReqE = never,
+>(
+  app: ConducordApp<E, AppR | ReqR, AppR, AppE>,
+  options: WorkerHandlerBaseOptions<Env> & {
+    readonly requestLayer: (
+      request: Request,
+      env: Env,
+      executionCtx?: WebFetchExecutionContext,
+    ) => Layer.Layer<ReqR, ReqE, AppR>;
+  },
+): WorkerFetchExport<Env>;
+
+function makeWorkerHandler<
+  Env = unknown,
+  E = never,
+  AppR = never,
+  AppE = never,
+  ReqR = never,
+  ReqE = never,
+>(
+  ...args:
+    | WorkerHandlerNoRequestLayerArgs<Env, E, AppR, AppE>
+    | WorkerHandlerWithRequestLayerArgs<Env, E, AppR, AppE, ReqR, ReqE>
+): WorkerFetchExport<Env> {
+  if (hasRequestLayer(args)) {
+    const [app, options] = args;
     const runtime = ManagedRuntime.make(app.appLayer);
 
     const dispatcher = Option.match(app.onError, {
@@ -56,35 +131,33 @@ export const WorkerHandler = {
       onSome: (onError) => InteractionDispatcher.make(app.registry, { onError }),
     });
 
-    const workerExport = Option.match(Option.fromUndefinedOr(options.requestLayer), {
-      onSome: (requestLayer) =>
-        WebFetchHandler.worker({
-          publicKey: options.publicKey,
-          router: dispatcher,
-          runtime,
-          requestLayer,
-        }),
-      onNone: () =>
-        WebFetchHandler.worker({
-          publicKey: options.publicKey,
-          router: dispatcher,
-          runtime,
-        }),
+    const workerExport = WebFetchHandler.worker({
+      publicKey: options.publicKey,
+      router: dispatcher,
+      runtime,
+      requestLayer: options.requestLayer,
     });
 
-    return Option.match(Option.fromUndefinedOr(options.interactionsPath), {
-      onNone: () => workerExport,
-      onSome: (targetPath) => ({
-        fetch: (request, env, executionCtx) => {
-          const url = new URL(request.url);
+    return applyInteractionsPath(workerExport, Option.fromUndefinedOr(options.interactionsPath));
+  }
 
-          if (url.pathname !== targetPath) {
-            return Promise.resolve(new Response("Not Found", { status: 404 }));
-          }
+  const [app, options] = args;
+  const runtime = ManagedRuntime.make(app.appLayer);
 
-          return workerExport.fetch(request, env, executionCtx);
-        },
-      }),
-    });
-  },
+  const dispatcher = Option.match(app.onError, {
+    onNone: () => InteractionDispatcher.make(app.registry),
+    onSome: (onError) => InteractionDispatcher.make(app.registry, { onError }),
+  });
+
+  const workerExport = WebFetchHandler.worker({
+    publicKey: options.publicKey,
+    router: dispatcher,
+    runtime,
+  });
+
+  return applyInteractionsPath(workerExport, Option.fromUndefinedOr(options.interactionsPath));
+}
+
+export const WorkerHandler = {
+  make: makeWorkerHandler,
 } as const;

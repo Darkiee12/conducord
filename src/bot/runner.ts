@@ -1,4 +1,4 @@
-import { Effect, Fiber, Option, Stream } from "effect";
+import { Effect, Fiber, FiberSet, Layer, Option, Stream } from "effect";
 import { DiscordGateway } from "effecord/gateway";
 import { sendInteractionResponse } from "effecord/interactions";
 import type { GatewayEventBitSet } from "effecord/model/gateway";
@@ -7,16 +7,16 @@ import type { ConducordApp } from "#app";
 import { InteractionDispatcher, type DispatcherOptions } from "#bot/lifecycle";
 import { GatewayCapability } from "#runtime/context";
 
-export interface BotRunner<R> {
+export interface BotRunner<R = never, E = never> {
   readonly requiredGatewayEvents: GatewayEventBitSet;
-  readonly start: Effect.Effect<void, never, DiscordGateway | DiscordRest | R>;
+  readonly start: Effect.Effect<void, E, DiscordGateway | DiscordRest | R>;
 }
 
 export const BotRunner = {
-  make: <E = never, AppR = never, AppE = never>(
-    app: ConducordApp<E, AppR, AppE>,
+  make: <E = never, RouteR = never, AppR = never, AppE = never>(
+    app: ConducordApp<E, RouteR, AppR, AppE>,
     options: DispatcherOptions<E> = {},
-  ): BotRunner<Exclude<AppR, GatewayCapability>> => {
+  ): BotRunner<Exclude<RouteR, AppR | GatewayCapability>, AppE> => {
     const requiredGatewayEvents = app.registry.requiredGatewayEvents();
 
     const effectiveOnError = Option.orElse(
@@ -41,12 +41,13 @@ export const BotRunner = {
 
     const dispatcher = InteractionDispatcher.make(app.registry, dispatcherOptions);
 
-    const start: Effect.Effect<
+    const scopedStart: Effect.Effect<
       void,
       never,
-      DiscordGateway | DiscordRest | Exclude<AppR, GatewayCapability>
+      DiscordGateway | DiscordRest | GatewayCapability | RouteR
     > = Effect.gen(function* () {
       const gateway = yield* DiscordGateway;
+      const fiberSet = yield* FiberSet.make<void, never>();
 
       const interactionsStream = gateway.fromEvent("InteractionCreate").pipe(
         Stream.mapEffect(
@@ -61,7 +62,7 @@ export const BotRunner = {
                         Option.match(followup, {
                           onNone: () => Effect.void,
                           onSome: (phase2) =>
-                            Effect.forkDetach(
+                            FiberSet.run(fiberSet)(
                               phase2.pipe(
                                 Effect.catchCause((cause) =>
                                   Effect.logError("Gateway deferred followup failed", cause),
@@ -109,7 +110,15 @@ export const BotRunner = {
       const eventFiber = yield* Effect.forkChild(eventsStream);
 
       yield* Fiber.joinAll([interactionFiber, eventFiber]);
-    }).pipe(Effect.provideService(GatewayCapability, { enabled: true }));
+    }).pipe(Effect.scoped);
+
+    const runnerLayer = Layer.merge(app.appLayer, GatewayCapability.live);
+
+    const start: Effect.Effect<
+      void,
+      AppE,
+      DiscordGateway | DiscordRest | Exclude<RouteR, AppR | GatewayCapability>
+    > = scopedStart.pipe(Effect.provide(runnerLayer));
 
     return {
       requiredGatewayEvents,

@@ -117,7 +117,11 @@ export const RouteRegistry = {
       };
 
       const requiredGatewayEvents = (): GatewayEventBitSet => {
-        const tags = new Set<GatewayEventTag>(["InteractionCreate"]);
+        const tags = new Set<GatewayEventTag>();
+
+        if (commands.size > 0 || actions.size > 0) {
+          tags.add("InteractionCreate");
+        }
 
         for (const evt of events) {
           tags.add(evt.event);

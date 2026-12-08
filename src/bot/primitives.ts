@@ -88,19 +88,25 @@ export type ActionParamValue = string | number | boolean;
 
 export type ActionParamCodec<A extends ActionParamValue> = Schema.Codec<A, string, never, never>;
 
-export interface ActionHandlerContext {
+export type InferActionParams<Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>> = {
+  readonly [K in keyof Params]: Params[K] extends ActionParamCodec<infer A> ? A : never;
+};
+
+export interface ActionHandlerContext<
+  Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
+> {
   readonly invocation: Invocation;
-  readonly params: ReadonlyArray<ActionParamValue>;
+  readonly params: InferActionParams<Params>;
 }
 
-export interface ActionRouteDefinition<E = never, R = never> {
+export interface ActionRouteDefinition<E = never, R = never, Params = never> {
   readonly kind: "ActionRoute";
   readonly id: Option.Option<string>;
   readonly routePath: string;
   readonly ackPolicy: AckPolicy;
   readonly routeKey: Effect.Effect<string>;
   readonly link: (
-    params: ReadonlyArray<ActionParamValue>,
+    params: Params,
   ) => Effect.Effect<string, CustomIdOverflowError | CustomIdDecodeError>;
   readonly execute: (
     invocation: Invocation,
@@ -140,16 +146,33 @@ type ValidCommandNameForTriggers<
 
 type EmptyCommandOptions = { readonly [K in never]: never };
 
+type NonEmptyMiddlewareTuple<MwE = never, MwR = never> = readonly [
+  MiddlewareDefinition<Invocation, never, MwE, MwR>,
+  ...ReadonlyArray<MiddlewareDefinition<Invocation, never, MwE, MwR>>,
+];
+
 const DEFAULT_TRIGGERS: readonly [CommandTrigger] = ["slash"];
 
-const applyNonEmptyMiddleware = <Provides, MwE, MwR, E, R>(
-  middlewares: readonly [
-    MiddlewareDefinition<Invocation, Provides, MwE, MwR>,
-    ...ReadonlyArray<MiddlewareDefinition<Invocation, Provides, MwE, MwR>>,
-  ],
+function applyNonEmptyMiddleware<
+  MwE,
+  MwR,
+  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR>,
+  E,
+  R,
+>(
+  middlewares: Mws,
   invocation: Invocation,
   terminal: Effect.Effect<void, E, R>,
-): Effect.Effect<void, E | MwE, Exclude<R | MwR, Provides> | MwR> => {
+): Effect.Effect<
+  void,
+  E | MiddlewareError<Mws[number]>,
+  Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>
+>;
+function applyNonEmptyMiddleware<MwE, MwR, E, R>(
+  middlewares: NonEmptyMiddlewareTuple<MwE, MwR>,
+  invocation: Invocation,
+  terminal: Effect.Effect<void, E, R>,
+): Effect.Effect<void, E | MwE, R | MwR> {
   const [first, ...rest] = middlewares;
   let inner: Effect.Effect<void, E | MwE, R | MwR> = terminal;
 
@@ -177,7 +200,7 @@ const applyNonEmptyMiddleware = <Provides, MwE, MwR, E, R>(
       }),
     ),
   );
-};
+}
 
 const compileCommandBodies = (
   name: string,
@@ -238,16 +261,13 @@ interface CommandMakeWithMiddlewareOptions<
   Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
   Policy extends AckPolicy,
-  Provides,
   MwE,
   MwR,
+  Mws extends NonEmptyMiddlewareTuple<MwE, MwR>,
   E,
   R,
 > extends CommandMakeBaseOptions<Name, Desc, Triggers, Opts, Policy, E, R> {
-  readonly middleware: readonly [
-    MiddlewareDefinition<Invocation, Provides, MwE, MwR>,
-    ...ReadonlyArray<MiddlewareDefinition<Invocation, Provides, MwE, MwR>>,
-  ];
+  readonly middleware: Mws & NonEmptyMiddlewareTuple<MwE, MwR>;
 }
 
 function makeCommand<
@@ -269,36 +289,28 @@ function makeCommand<
   const Triggers extends TriggerTuple = readonly ["slash"],
   Opts extends CommandOptionsSchema = EmptyCommandOptions,
   Policy extends AckPolicy = "Immediate",
-  Provides = never,
   MwE = never,
   MwR = never,
+  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR> = NonEmptyMiddlewareTuple<MwE, MwR>,
   E = never,
   R = never,
 >(
-  config: CommandMakeWithMiddlewareOptions<
-    Name,
-    Desc,
-    Triggers,
-    Opts,
-    Policy,
-    Provides,
-    MwE,
-    MwR,
-    E,
-    R
-  >,
+  config: CommandMakeWithMiddlewareOptions<Name, Desc, Triggers, Opts, Policy, MwE, MwR, Mws, E, R>,
 ): CommandRouteDefinition<
-  E | MwE,
-  Exclude<Exclude<R | MwR, Provides> | MwR, ResponderRequirementsFor<Policy>>
+  E | MiddlewareError<Mws[number]>,
+  Exclude<
+    Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+    ResponderRequirementsFor<Policy>
+  >
 >;
 function makeCommand<
   const Name extends string,
   const Desc extends string,
   const Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
-  Provides = never,
   MwE = never,
   MwR = never,
+  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR> = NonEmptyMiddlewareTuple<MwE, MwR>,
   E = never,
   R = never,
 >(
@@ -306,18 +318,7 @@ function makeCommand<
     | (CommandMakeBaseOptions<Name, Desc, Triggers, Opts, AckPolicy, E, R> & {
         readonly middleware?: undefined;
       })
-    | CommandMakeWithMiddlewareOptions<
-        Name,
-        Desc,
-        Triggers,
-        Opts,
-        AckPolicy,
-        Provides,
-        MwE,
-        MwR,
-        E,
-        R
-      >,
+    | CommandMakeWithMiddlewareOptions<Name, Desc, Triggers, Opts, AckPolicy, MwE, MwR, Mws, E, R>,
 ): CommandRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>> {
   const triggers: TriggerTuple = Option.getOrElse(
     Option.fromUndefinedOr(config.triggers),
@@ -356,11 +357,13 @@ function makeCommand<
       onNone: () => Effect.provide(terminal, responders),
       onSome: (mws) =>
         Effect.provide(
-          applyNonEmptyMiddleware<Provides, MwE, MwR, E | SlashOptionError, R>(
-            mws,
-            invocation,
-            terminal,
-          ),
+          applyNonEmptyMiddleware<
+            MwE,
+            MwR,
+            NonEmptyMiddlewareTuple<MwE, MwR>,
+            E | SlashOptionError,
+            R
+          >(mws, invocation, terminal),
           responders,
         ),
     });
@@ -389,49 +392,153 @@ export const Page = {
   }),
 } as const;
 
-interface ActionMakeBaseOptions<Policy extends AckPolicy, E, R> {
+function encodeActionParams<const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>>(
+  paramCodecs: Option.Option<Params>,
+  params: InferActionParams<Params>,
+): Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError>;
+function encodeActionParams(
+  paramCodecs: Option.Option<ReadonlyArray<ActionParamCodec<ActionParamValue>>>,
+  params: ReadonlyArray<ActionParamValue>,
+): Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError> {
+  return Effect.gen(function* () {
+    const encodedParams: Array<string> = [];
+
+    if (Option.isSome(paramCodecs)) {
+      const codecs = paramCodecs.value;
+
+      for (let index = 0; index < codecs.length; index += 1) {
+        const codecOption = Arr.get(codecs, index);
+        const valueOption = Arr.get(params, index);
+
+        if (Option.isSome(codecOption) && Option.isSome(valueOption)) {
+          const value = valueOption.value;
+
+          const encoded = yield* Schema.encodeEffect(codecOption.value)(value).pipe(
+            Effect.mapError(
+              (err) =>
+                new CustomIdDecodeError({
+                  raw: String(value),
+                  reason: String(err),
+                }),
+            ),
+          );
+
+          encodedParams.push(encoded);
+        } else {
+          encodedParams.push("");
+        }
+      }
+    }
+
+    return encodedParams;
+  });
+}
+
+function decodeActionParams<const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>>(
+  paramCodecs: Option.Option<Params>,
+  rawParams: ReadonlyArray<string>,
+): Effect.Effect<InferActionParams<Params>, CustomIdDecodeError>;
+function decodeActionParams(
+  paramCodecs: Option.Option<ReadonlyArray<ActionParamCodec<ActionParamValue>>>,
+  rawParams: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<ActionParamValue>, CustomIdDecodeError> {
+  return Effect.gen(function* () {
+    const decoded: Array<ActionParamValue> = [];
+
+    if (Option.isSome(paramCodecs)) {
+      const codecs = paramCodecs.value;
+
+      for (let index = 0; index < codecs.length; index += 1) {
+        const codecOption = Arr.get(codecs, index);
+        const raw = Option.getOrElse(Arr.get(rawParams, index), () => "");
+
+        if (Option.isSome(codecOption)) {
+          const value = yield* Schema.decodeEffect(codecOption.value)(raw).pipe(
+            Effect.mapError(
+              (err) =>
+                new CustomIdDecodeError({
+                  raw,
+                  reason: String(err),
+                }),
+            ),
+          );
+
+          decoded.push(value);
+        }
+      }
+    }
+
+    return decoded;
+  });
+}
+
+interface ActionMakeBaseOptions<
+  Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
+  Policy extends AckPolicy,
+  E,
+  R,
+> {
   readonly id?: string;
   readonly routePath?: string;
-  readonly params?: ReadonlyArray<ActionParamCodec<ActionParamValue>>;
+  readonly params?: Params;
   readonly ackPolicy?: Policy;
-  readonly handler: (context: ActionHandlerContext) => Effect.Effect<void, E, R>;
+  readonly handler: (context: ActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
 }
 
 interface ActionMakeWithMiddlewareOptions<
+  Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
   Policy extends AckPolicy,
-  Provides,
   MwE,
   MwR,
+  Mws extends NonEmptyMiddlewareTuple<MwE, MwR>,
   E,
   R,
-> extends ActionMakeBaseOptions<Policy, E, R> {
-  readonly middleware: readonly [
-    MiddlewareDefinition<Invocation, Provides, MwE, MwR>,
-    ...ReadonlyArray<MiddlewareDefinition<Invocation, Provides, MwE, MwR>>,
-  ];
+> extends ActionMakeBaseOptions<Params, Policy, E, R> {
+  readonly middleware: Mws & NonEmptyMiddlewareTuple<MwE, MwR>;
 }
 
-function makeAction<Policy extends AckPolicy = "DeferUpdate", E = never, R = never>(
-  config: ActionMakeBaseOptions<Policy, E, R> & { readonly middleware?: undefined },
-): ActionRouteDefinition<E, Exclude<R, ResponderRequirementsFor<Policy>>>;
 function makeAction<
+  const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
   Policy extends AckPolicy = "DeferUpdate",
-  Provides = never,
-  MwE = never,
-  MwR = never,
   E = never,
   R = never,
 >(
-  config: ActionMakeWithMiddlewareOptions<Policy, Provides, MwE, MwR, E, R>,
+  config: ActionMakeBaseOptions<Params, Policy, E, R> & { readonly middleware?: undefined },
 ): ActionRouteDefinition<
-  E | MwE,
-  Exclude<Exclude<R | MwR, Provides> | MwR, ResponderRequirementsFor<Policy>>
+  E,
+  Exclude<R, ResponderRequirementsFor<Policy>>,
+  InferActionParams<Params>
 >;
-function makeAction<Provides = never, MwE = never, MwR = never, E = never, R = never>(
+function makeAction<
+  const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
+  Policy extends AckPolicy = "DeferUpdate",
+  MwE = never,
+  MwR = never,
+  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR> = NonEmptyMiddlewareTuple<MwE, MwR>,
+  E = never,
+  R = never,
+>(
+  config: ActionMakeWithMiddlewareOptions<Params, Policy, MwE, MwR, Mws, E, R>,
+): ActionRouteDefinition<
+  E | MiddlewareError<Mws[number]>,
+  Exclude<
+    Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+    ResponderRequirementsFor<Policy>
+  >,
+  InferActionParams<Params>
+>;
+function makeAction<
+  const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
+  MwE = never,
+  MwR = never,
+  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR> = NonEmptyMiddlewareTuple<MwE, MwR>,
+  E = never,
+  R = never,
+>(
   config:
-    | (ActionMakeBaseOptions<AckPolicy, E, R> & { readonly middleware?: undefined })
-    | ActionMakeWithMiddlewareOptions<AckPolicy, Provides, MwE, MwR, E, R>,
-): ActionRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>> {
+    | (ActionMakeBaseOptions<Params, AckPolicy, E, R> & { readonly middleware?: undefined })
+    | ActionMakeWithMiddlewareOptions<Params, AckPolicy, MwE, MwR, Mws, E, R>,
+): ActionRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>, InferActionParams<Params>> {
   const id = Option.fromUndefinedOr(config.id);
 
   const routePath = Option.getOrElse(
@@ -453,38 +560,11 @@ function makeAction<Provides = never, MwE = never, MwR = never, E = never, R = n
   });
 
   const link = (
-    params: ReadonlyArray<ActionParamValue>,
+    params: InferActionParams<Params>,
   ): Effect.Effect<string, CustomIdOverflowError | CustomIdDecodeError> =>
     Effect.gen(function* () {
       const resolvedKey = yield* routeKey;
-      const encodedParams: Array<string> = [];
-
-      if (Option.isSome(paramCodecs)) {
-        const codecs = paramCodecs.value;
-
-        for (let index = 0; index < codecs.length; index += 1) {
-          const codecOption = Arr.get(codecs, index);
-          const valueOption = Arr.get(params, index);
-
-          if (Option.isSome(codecOption) && Option.isSome(valueOption)) {
-            const value = valueOption.value;
-
-            const encoded = yield* Schema.encodeEffect(codecOption.value)(value).pipe(
-              Effect.mapError(
-                (err) =>
-                  new CustomIdDecodeError({
-                    raw: String(value),
-                    reason: String(err),
-                  }),
-              ),
-            );
-
-            encodedParams.push(encoded);
-          } else {
-            encodedParams.push("");
-          }
-        }
-      }
+      const encodedParams = yield* encodeActionParams<Params>(paramCodecs, params);
 
       return yield* encodeCustomId(resolvedKey, encodedParams);
     });
@@ -495,30 +575,7 @@ function makeAction<Provides = never, MwE = never, MwR = never, E = never, R = n
     responders: Layer.Layer<AllResponders>,
   ): Effect.Effect<void, E | MwE | CustomIdDecodeError, Exclude<R | MwR, AllResponders>> => {
     const terminal = Effect.gen(function* () {
-      const decoded: Array<ActionParamValue> = [];
-
-      if (Option.isSome(paramCodecs)) {
-        const codecs = paramCodecs.value;
-
-        for (let index = 0; index < codecs.length; index += 1) {
-          const codecOption = Arr.get(codecs, index);
-          const raw = Option.getOrElse(Arr.get(rawParams, index), () => "");
-
-          if (Option.isSome(codecOption)) {
-            const value = yield* Schema.decodeEffect(codecOption.value)(raw).pipe(
-              Effect.mapError(
-                (err) =>
-                  new CustomIdDecodeError({
-                    raw,
-                    reason: String(err),
-                  }),
-              ),
-            );
-
-            decoded.push(value);
-          }
-        }
-      }
+      const decoded = yield* decodeActionParams<Params>(paramCodecs, rawParams);
 
       return yield* config.handler({
         invocation,
@@ -530,11 +587,13 @@ function makeAction<Provides = never, MwE = never, MwR = never, E = never, R = n
       onNone: () => Effect.provide(terminal, responders),
       onSome: (mws) =>
         Effect.provide(
-          applyNonEmptyMiddleware<Provides, MwE, MwR, E | CustomIdDecodeError, R>(
-            mws,
-            invocation,
-            terminal,
-          ),
+          applyNonEmptyMiddleware<
+            MwE,
+            MwR,
+            NonEmptyMiddlewareTuple<MwE, MwR>,
+            E | CustomIdDecodeError,
+            R
+          >(mws, invocation, terminal),
           responders,
         ),
     });
