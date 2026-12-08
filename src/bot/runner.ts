@@ -1,6 +1,6 @@
 import { Effect, Fiber, FiberSet, Layer, Option, Stream } from "effect";
 import { DiscordGateway } from "effecord/gateway";
-import { sendInteractionResponse } from "effecord/interactions";
+import { InteractionResponse, sendInteractionResponse } from "effecord/interactions";
 import type { GatewayEventBitSet } from "effecord/model/gateway";
 import type { DiscordRest } from "effecord/rest";
 import type { ConducordApp } from "#app";
@@ -56,8 +56,16 @@ export const BotRunner = {
               onNone: () => Effect.void,
               onSome: (dispatchWithFollowup) =>
                 dispatchWithFollowup(event.data).pipe(
-                  Effect.flatMap(({ body, followup }) =>
-                    sendInteractionResponse(event.data, body).pipe(
+                  Effect.flatMap(({ body, files, followup }) => {
+                    const responsePayload = Option.match(Option.fromUndefinedOr(files), {
+                      onNone: () => body,
+                      onSome: (uploadFiles) =>
+                        uploadFiles.length > 0
+                          ? InteractionResponse.withFiles(body, uploadFiles)
+                          : body,
+                    });
+
+                    return sendInteractionResponse(event.data, responsePayload).pipe(
                       Effect.andThen(
                         Option.match(followup, {
                           onNone: () => Effect.void,
@@ -71,8 +79,8 @@ export const BotRunner = {
                             ).pipe(Effect.asVoid),
                         }),
                       ),
-                    ),
-                  ),
+                    );
+                  }),
                   Effect.catchCause((cause) =>
                     Effect.logError("Gateway interaction dispatch failed", cause),
                   ),

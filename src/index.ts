@@ -15,6 +15,7 @@ export {
   type ErrorFormatter,
   type ErrorFormatterContext,
   type FollowupAdapter,
+  type InitialResponsePayload,
   type LifecycleError,
 } from "#bot/lifecycle";
 
@@ -116,6 +117,7 @@ export {
   type DeferredResponderService,
   type FollowupResponderService,
   type InitialResponderService,
+  type RenderableMessageOptions,
   type RenderableMessagePayload,
   type UpdateResponderService,
 } from "#bot/responders";

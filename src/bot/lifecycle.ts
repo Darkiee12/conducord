@@ -17,10 +17,13 @@ import {
   InteractionResponse,
   isMultipartInteractionResponse,
   type FollowupEditInput,
+  type FollowupEditOptions,
   type FollowupSendInput,
+  type FollowupSendOptions,
   type InteractionDispatcher as EffecordInteractionDispatcher,
   type InteractionDispatchResult,
   type InteractionResponseMessageOptions,
+  type MultipartInteractionResponse,
 } from "effecord/interactions";
 import {
   ApplicationCommandOptionType,
@@ -34,7 +37,7 @@ import {
   type ModalSubmitInteraction,
   type ResolvedData,
 } from "effecord/model/interaction";
-import { DiscordRest, type CreateInteractionResponseBody } from "effecord/rest";
+import { DiscordRest, type CreateInteractionResponseBody, type UploadFile } from "effecord/rest";
 import { Invocation, SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
 import type { SlashOptionError } from "#bot/options";
 import type { AckPolicy, AllResponders, CommandTrigger } from "#bot/primitives";
@@ -46,6 +49,7 @@ import {
   type DeferredResponderService,
   type FollowupResponderService,
   type InitialResponderService,
+  type RenderableMessagePayload,
   type UpdateResponderService,
 } from "#bot/responders";
 import { decodeCustomId } from "#custom-id/codec";
@@ -73,9 +77,17 @@ export interface ErrorFormatterContext<E = never> {
 
 export type ErrorFormatter<E = never> = (context: ErrorFormatterContext<E>) => FollowupEditInput;
 
+export type InitialResponsePayload = CreateInteractionResponseBody | MultipartInteractionResponse;
+
 export interface FollowupAdapter {
-  readonly editReply: (payload: FollowupEditInput) => Effect.Effect<void, ResponderError>;
-  readonly followup: (payload: FollowupSendInput) => Effect.Effect<void, ResponderError>;
+  readonly editReply: (
+    payload: FollowupEditInput,
+    options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
+  ) => Effect.Effect<void, ResponderError>;
+  readonly followup: (
+    payload: FollowupSendInput,
+    options?: FollowupSendOptions,
+  ) => Effect.Effect<void, ResponderError>;
 }
 
 export interface DispatcherOptions<E = never> {
@@ -119,15 +131,13 @@ const formatFallbackError = <E>(
     onSome: (formatter) => formatter(context),
   });
 
-const toEphemeralResponseBody = (input: FollowupEditInput): CreateInteractionResponseBody => {
+const toEphemeralResponsePayload = (input: FollowupEditInput): InitialResponsePayload => {
   if (Predicate.isString(input)) {
     return InteractionResponse.ephemeral(input);
   }
 
   if (isMessageBuilder(input)) {
-    const response = InteractionResponse.ephemeral(input);
-
-    return isMultipartInteractionResponse(response) ? response.body : response;
+    return InteractionResponse.ephemeral(input);
   }
 
   const options: Struct.Mutable<InteractionResponseMessageOptions> = {};
@@ -373,16 +383,66 @@ const buildCommandInvocation = (interaction: ApplicationCommandInteraction): Inv
   });
 };
 
+const toInitialReplyPayload = (payload: RenderableMessagePayload): InitialResponsePayload => {
+  if (Predicate.isString(payload)) {
+    return InteractionResponse.reply(payload);
+  }
+
+  if (isMessageBuilder(payload)) {
+    return InteractionResponse.reply(payload);
+  }
+
+  const { files, ...messageOptions } = payload;
+  const body = InteractionResponse.reply(messageOptions);
+
+  return Option.match(Option.fromUndefinedOr(files), {
+    onNone: () => body,
+    onSome: (uploadFiles) =>
+      uploadFiles.length > 0 ? InteractionResponse.withFiles(body, uploadFiles) : body,
+  });
+};
+
+const toInitialUpdatePayload = (payload: RenderableMessagePayload): InitialResponsePayload => {
+  if (Predicate.isString(payload)) {
+    return InteractionResponse.update(payload);
+  }
+
+  if (isMessageBuilder(payload)) {
+    return InteractionResponse.update(payload);
+  }
+
+  const { files, ...messageOptions } = payload;
+  const body = InteractionResponse.update(messageOptions);
+
+  return Option.match(Option.fromUndefinedOr(files), {
+    onNone: () => body,
+    onSome: (uploadFiles) =>
+      uploadFiles.length > 0 ? InteractionResponse.withFiles(body, uploadFiles) : body,
+  });
+};
+
+const toImmediateDispatchResult = (
+  payload: InitialResponsePayload,
+): InteractionDispatchResult<never, never> =>
+  isMultipartInteractionResponse(payload)
+    ? {
+        body: payload.body,
+        files: payload.files,
+        followup: Option.none(),
+      }
+    : {
+        body: payload,
+        followup: Option.none(),
+      };
+
 const makeInitialResponders = (
-  responseRef: Ref.Ref<Option.Option<CreateInteractionResponseBody>>,
+  responseRef: Ref.Ref<Option.Option<InitialResponsePayload>>,
   trigger: string,
   allowUpdate: boolean,
 ): InitialResponderPair => {
-  const setOnce = (
-    body: CreateInteractionResponseBody,
-  ): Effect.Effect<void, AckPolicyViolationError> =>
+  const setOnce = (payload: InitialResponsePayload): Effect.Effect<void, AckPolicyViolationError> =>
     Ref.modify(responseRef, (current) =>
-      Option.isSome(current) ? [false, current] : [true, Option.some(body)],
+      Option.isSome(current) ? [false, current] : [true, Option.some(payload)],
     ).pipe(
       Effect.flatMap((written) =>
         written
@@ -399,13 +459,13 @@ const makeInitialResponders = (
 
   return {
     initial: {
-      reply: (payload) => setOnce(InteractionResponse.reply(payload)),
+      reply: (payload) => setOnce(toInitialReplyPayload(payload)),
       modal: (payload) => setOnce(InteractionResponse.modal(payload)),
     },
     update: {
       update: (payload) =>
         allowUpdate
-          ? setOnce(InteractionResponse.update(payload))
+          ? setOnce(toInitialUpdatePayload(payload))
           : Effect.fail(
               new AckPolicyViolationError({
                 trigger,
@@ -466,8 +526,8 @@ const makeRestFollowupAdapter = (
   });
 
   return {
-    editReply: (payload) =>
-      client.editOriginal(payload).pipe(
+    editReply: (payload, options) =>
+      client.editOriginal(payload, options).pipe(
         Effect.provideService(DiscordRest, rest),
         Effect.asVoid,
         Effect.mapError(
@@ -478,8 +538,8 @@ const makeRestFollowupAdapter = (
             }),
         ),
       ),
-    followup: (payload) =>
-      client.send(payload).pipe(
+    followup: (payload, options) =>
+      client.send(payload, options).pipe(
         Effect.provideService(DiscordRest, rest),
         Effect.asVoid,
         Effect.mapError(
@@ -698,7 +758,7 @@ const resolveInteractionRoute = <E, R>(
           return Effect.succeed({
             routeKey: decoded.routeKey,
             trigger: "modal",
-            allowUpdate: true,
+            allowUpdate: Option.isSome(Option.fromUndefinedOr(modalInteraction.message)),
             ackPolicy: route.ackPolicy,
             invocation,
             execute: (responders) => route.execute(invocation, decoded.params, responders),
@@ -732,9 +792,7 @@ export const InteractionDispatcher = {
         const correlation = correlationFieldsFor(interaction, resolved.routeKey);
 
         if (resolved.ackPolicy === "Immediate") {
-          const responseRef = yield* Ref.make<Option.Option<CreateInteractionResponseBody>>(
-            Option.none(),
-          );
+          const responseRef = yield* Ref.make<Option.Option<InitialResponsePayload>>(Option.none());
 
           const initialResponders = makeInitialResponders(
             responseRef,
@@ -768,7 +826,7 @@ export const InteractionDispatcher = {
           );
 
           const fallbackResponse = yield* terminal().pipe(
-            Effect.as<Option.Option<CreateInteractionResponseBody>>(Option.none()),
+            Effect.as<Option.Option<InitialResponsePayload>>(Option.none()),
             Effect.catchCause((cause) =>
               Effect.gen(function* () {
                 const traceId = yield* currentTraceId;
@@ -781,7 +839,7 @@ export const InteractionDispatcher = {
                   interaction,
                 });
 
-                return Option.some(toEphemeralResponseBody(fallbackMessage));
+                return Option.some(toEphemeralResponsePayload(fallbackMessage));
               }),
             ),
             withCorrelation(correlation),
@@ -795,10 +853,7 @@ export const InteractionDispatcher = {
           );
 
           if (Option.isSome(fallbackResponse)) {
-            return {
-              body: fallbackResponse.value,
-              followup: Option.none(),
-            };
+            return toImmediateDispatchResult(fallbackResponse.value);
           }
 
           const captured = yield* Ref.get(responseRef);
@@ -811,10 +866,7 @@ export const InteractionDispatcher = {
             });
           }
 
-          return {
-            body: captured.value,
-            followup: Option.none(),
-          };
+          return toImmediateDispatchResult(captured.value);
         }
 
         const ackBody = yield* ackBodyForPolicy(

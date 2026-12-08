@@ -1,13 +1,21 @@
 import { Context, type Effect } from "effect";
+import type { MessageBuilder } from "effecord/builders";
 import type {
   FollowupEditInput,
+  FollowupEditOptions,
   FollowupSendInput,
-  InteractionResponseInput,
+  FollowupSendOptions,
+  InteractionResponseMessageOptions,
   ModalInput,
 } from "effecord/interactions";
+import type { UploadFile } from "effecord/rest";
 import type { AckPolicyViolationError, ResponderError } from "#errors";
 
-export type RenderableMessagePayload = InteractionResponseInput;
+export interface RenderableMessageOptions extends InteractionResponseMessageOptions {
+  readonly files?: ReadonlyArray<UploadFile>;
+}
+
+export type RenderableMessagePayload = string | RenderableMessageOptions | MessageBuilder;
 
 export interface InitialResponderService {
   readonly reply: (
@@ -17,7 +25,10 @@ export interface InitialResponderService {
 }
 
 export interface DeferredResponderService {
-  readonly editReply: (payload: FollowupEditInput) => Effect.Effect<void, ResponderError>;
+  readonly editReply: (
+    payload: FollowupEditInput,
+    options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
+  ) => Effect.Effect<void, ResponderError>;
 }
 
 export interface UpdateResponderService {
@@ -27,7 +38,10 @@ export interface UpdateResponderService {
 }
 
 export interface FollowupResponderService {
-  readonly followup: (payload: FollowupSendInput) => Effect.Effect<void, ResponderError>;
+  readonly followup: (
+    payload: FollowupSendInput,
+    options?: FollowupSendOptions,
+  ) => Effect.Effect<void, ResponderError>;
 }
 
 export class InitialResponder extends Context.Service<InitialResponder, InitialResponderService>()(
