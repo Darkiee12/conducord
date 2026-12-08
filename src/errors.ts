@@ -31,13 +31,18 @@ export class RouteCollisionError extends Data.TaggedError("RouteCollisionError")
 export class UiValidationError extends Data.TaggedError("UiValidationError")<{
   readonly code: UiValidationErrorCode;
   readonly path: string;
-  readonly message: string;
   readonly limit?: number;
   readonly actual?: number;
+  readonly message: string;
 }> {}
 
 export class AckPolicyViolationError extends Data.TaggedError("AckPolicyViolationError")<{
   readonly trigger: string;
   readonly policy: string;
+  readonly reason: string;
+}> {}
+
+export class ResponderError extends Data.TaggedError("ResponderError")<{
+  readonly operation: "reply" | "modal" | "update" | "editReply" | "followup";
   readonly reason: string;
 }> {}
