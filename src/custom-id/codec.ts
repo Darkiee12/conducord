@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Exit, Option, Schema, SchemaGetter } from "effect";
+import { Array as Arr, Effect, Option, Schema, SchemaIssue, SchemaTransformation } from "effect";
 import { CustomIdDecodeError, CustomIdOverflowError } from "#errors";
 
 export const CUSTOM_ID_VERSION = "c1" as const;
@@ -9,12 +9,16 @@ const BASE62_RADIX = 62n;
 const MAX_UINT64 = 18446744073709551615n;
 const ROUTE_HASH_LENGTH = 6;
 const SNOWFLAKE_PATTERN = /^\d{1,20}$/;
+const textEncoder = new TextEncoder();
 
 export interface DecodedCustomId {
   readonly version: typeof CUSTOM_ID_VERSION;
   readonly routeKey: string;
   readonly params: ReadonlyArray<string>;
 }
+
+const byteAt = (bytes: Uint8Array, index: number): bigint =>
+  BigInt(Option.getOrElse(Option.fromUndefinedOr(bytes[index]), () => 0));
 
 export const encodeBase62 = (value: bigint): string => {
   if (value === 0n) {
@@ -126,30 +130,35 @@ export const decodeSnowflakeBase62 = (
   );
 
 export const SnowflakeBase62: Schema.Codec<string, string> = Schema.String.pipe(
-  Schema.decodeTo(Schema.String, {
-    decode: SchemaGetter.transform((encoded: string) => {
-      const decoded = Effect.runSyncExit(decodeSnowflakeBase62(encoded));
-
-      return Exit.isSuccess(decoded) ? decoded.value : encoded;
+  Schema.decodeTo(
+    Schema.String,
+    SchemaTransformation.transformEffect({
+      decode: (encoded, options) =>
+        decodeSnowflakeBase62(encoded).pipe(
+          Effect.mapError(
+            (err) => new SchemaIssue.InvalidValue({ message: err.reason }, encoded, options),
+          ),
+        ),
+      encode: (snowflake, options) =>
+        encodeSnowflakeBase62(snowflake).pipe(
+          Effect.mapError(
+            (err) => new SchemaIssue.InvalidValue({ message: err.reason }, snowflake, options),
+          ),
+        ),
     }),
-    encode: SchemaGetter.transform((snowflake: string) => {
-      const encoded = Effect.runSyncExit(encodeSnowflakeBase62(snowflake));
-
-      return Exit.isSuccess(encoded) ? encoded.value : snowflake;
-    }),
-  }),
+  ),
 );
 
 export const hashRoutePath = (normalizedPath: string): Effect.Effect<string> =>
   Effect.promise(async () => {
-    const data = new TextEncoder().encode(normalizedPath);
+    const data = textEncoder.encode(normalizedPath);
     const digestBuffer = await crypto.subtle.digest("SHA-256", data);
     const bytes = new Uint8Array(digestBuffer);
-    const b0 = BigInt(bytes[0] ?? 0);
-    const b1 = BigInt(bytes[1] ?? 0);
-    const b2 = BigInt(bytes[2] ?? 0);
-    const b3 = BigInt(bytes[3] ?? 0);
-    const b4 = BigInt(bytes[4] ?? 0);
+    const b0 = byteAt(bytes, 0);
+    const b1 = byteAt(bytes, 1);
+    const b2 = byteAt(bytes, 2);
+    const b3 = byteAt(bytes, 3);
+    const b4 = byteAt(bytes, 4);
     const bits36 = (b0 << 28n) | (b1 << 20n) | (b2 << 12n) | (b3 << 4n) | (b4 >> 4n);
 
     return encodeBase62(bits36).padStart(ROUTE_HASH_LENGTH, "0").slice(-ROUTE_HASH_LENGTH);
@@ -183,7 +192,7 @@ export const unescapeCustomIdSegment = (
         output += nextOption.value;
         index += 2;
       } else {
-        output += char ?? "";
+        output += Option.getOrElse(Option.fromUndefinedOr(char), () => "");
         index += 1;
       }
     }
@@ -221,7 +230,7 @@ const splitEscapedSegments = (
         current = "";
         index += 1;
       } else {
-        current += char ?? "";
+        current += Option.getOrElse(Option.fromUndefinedOr(char), () => "");
         index += 1;
       }
     }
@@ -289,3 +298,16 @@ export const decodeCustomId = (raw: string): Effect.Effect<DecodedCustomId, Cust
       });
     }),
   );
+
+export const Base62 = {
+  encode: encodeBase62,
+  decode: decodeBase62,
+} as const;
+
+export const CustomId = {
+  encode: encodeCustomId,
+  decode: decodeCustomId,
+  hashRoutePath,
+  escape: escapeCustomIdSegment,
+  unescape: unescapeCustomIdSegment,
+} as const;

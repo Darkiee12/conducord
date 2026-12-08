@@ -35,6 +35,7 @@ export {
 
 export {
   CommandOption,
+  SlashOptionError,
   compileCommandOptions,
   extractSlashOptions,
   type AnyCommandOptionDescriptor,
@@ -100,14 +101,18 @@ export {
 export { BotRunner } from "#bot/runner";
 
 export {
+  Base62,
   CUSTOM_ID_MAX_LENGTH,
   CUSTOM_ID_VERSION,
+  CustomId,
   SnowflakeBase62,
   decodeBase62,
   decodeCustomId,
   encodeBase62,
   encodeCustomId,
+  escapeCustomIdSegment,
   hashRoutePath,
+  unescapeCustomIdSegment,
   type DecodedCustomId,
 } from "#custom-id/codec";
 

@@ -9,6 +9,7 @@ export {
   StringSelect,
   TextDisplay,
   TextInput,
+  Thumbnail,
   UserSelect,
   type ActionRowProps,
   type ButtonProps,
@@ -21,6 +22,7 @@ export {
   type StringSelectProps,
   type TextDisplayProps,
   type TextInputProps,
+  type ThumbnailProps,
   type UserSelectProps,
 } from "#ui/components";
 
@@ -56,4 +58,4 @@ export {
   type UserSelectNode,
 } from "#ui/nodes";
 
-export { serializeModal, serializeUi, type SerializedUiMessage } from "#ui/serialize";
+export { Ui, serializeModal, serializeUi, type SerializedUiMessage } from "#ui/serialize";

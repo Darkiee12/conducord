@@ -41,16 +41,6 @@ export interface MiddlewareMakeOptions<ContextInput, Provides, E, R> {
   ) => Effect.Effect<void, E | NextE, Exclude<NextR, Provides> | R>;
 }
 
-export const Middleware = {
-  make: <Provides = never, E = never, R = never, ContextInput = Invocation>(
-    options: MiddlewareMakeOptions<ContextInput, Provides, E, R>,
-  ): MiddlewareDefinition<ContextInput, Provides, E, R> => ({
-    kind: "Middleware",
-    name: options.name,
-    run: options.run,
-  }),
-} as const;
-
 export const runMiddlewareChain = <ContextInput, E, R>(
   middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>,
   context: ContextInput,
@@ -77,3 +67,14 @@ export const runMiddlewareChain = <ContextInput, E, R>(
 
   return current;
 };
+
+export const Middleware = {
+  make: <Provides = never, E = never, R = never, ContextInput = Invocation>(
+    options: MiddlewareMakeOptions<ContextInput, Provides, E, R>,
+  ): MiddlewareDefinition<ContextInput, Provides, E, R> => ({
+    kind: "Middleware",
+    name: options.name,
+    run: options.run,
+  }),
+  runChain: runMiddlewareChain,
+} as const;

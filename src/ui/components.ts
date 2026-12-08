@@ -16,6 +16,7 @@ import {
   type TextDisplayNode,
   type TextInputNode,
   type TextInputVariant,
+  type ThumbnailAccessory,
   type UiChild,
   type UserSelectNode,
 } from "#ui/nodes";
@@ -175,6 +176,19 @@ const normalizeMediaGalleryItem = (item: MediaGalleryItemProps): MediaGalleryEnt
 export const MediaGallery = (props: MediaGalleryProps): MediaGalleryNode => ({
   kind: "MediaGallery",
   items: props.items.map(normalizeMediaGalleryItem),
+});
+
+export interface ThumbnailProps {
+  readonly url: string;
+  readonly description?: string;
+  readonly spoiler?: boolean;
+}
+
+export const Thumbnail = (props: ThumbnailProps): ThumbnailAccessory => ({
+  kind: "Thumbnail",
+  url: props.url,
+  description: Option.fromUndefinedOr(props.description),
+  spoiler: Option.fromUndefinedOr(props.spoiler),
 });
 
 export interface SectionProps {

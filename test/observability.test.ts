@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Effect, HashMap, Logger, Option } from "effect";
+import { Cause, Effect, HashMap, Logger, Option } from "effect";
 import {
   ConsoleLogger,
   Observability,
@@ -123,6 +123,39 @@ describe("observability", () => {
     expect(verboseLines[0]).toContain("trace=");
     expect(verboseLines[0]).toContain("secret=[REDACTED]");
     expect(verboseLines[0]).not.toContain("abc");
+  });
+
+  it("emits cause details on logError and formats object messages cleanly", async () => {
+    const jsonLines: Array<string> = [];
+    const consoleLines: Array<string> = [];
+
+    const jsonLogger = StructuredJsonLogger.make({ service: "conducord-test" });
+
+    const consoleLogger = ConsoleLogger.make({
+      service: "conducord-dev",
+      verbosity: "concise",
+      colors: false,
+    });
+
+    const program = Effect.logError({ event: "crash", code: 500 }, Cause.fail("boom-reason")).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make((options) => {
+            jsonLines.push(jsonLogger.log(options));
+          }),
+          Logger.make((options) => {
+            consoleLines.push(consoleLogger.log(options));
+          }),
+        ]),
+      ),
+    );
+
+    await Effect.runPromise(program);
+
+    expect(jsonLines[0]).toContain("boom-reason");
+    expect(jsonLines[0]).not.toContain("[object Object]");
+    expect(consoleLines[0]).toContain("boom-reason");
+    expect(consoleLines[0]).not.toContain("[object Object]");
   });
 
   it("reads the active span traceId via currentTraceId and returns None outside a span", async () => {

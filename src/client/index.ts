@@ -84,6 +84,19 @@ interface JsonRpcWireResponse<A, E> {
   readonly error?: JsonRpcWireError<E>;
 }
 
+const RESERVED_PROXY_KEYS: ReadonlySet<string> = new Set([
+  "then",
+  "catch",
+  "finally",
+  "toJSON",
+  "toString",
+  "valueOf",
+  "constructor",
+  "$$typeof",
+]);
+
+const isPlainObject = <T>(v: T): boolean => Object.prototype.toString.call(v) === "[object Object]";
+
 const isCallable = (
   value: ClientOptions["headers"],
 ): value is () => ClientHeaderMap | Promise<ClientHeaderMap> =>
@@ -104,7 +117,12 @@ const extractFailFromReasons = <E>(
   reasons: ReadonlyArray<CauseReasonEntry<E>>,
 ): { readonly found: true; readonly error: E } | { readonly found: false } => {
   for (const reason of reasons) {
-    if (readTagProperty(reason) === "Fail" && "error" in reason && reason.error !== undefined) {
+    if (
+      isPlainObject(reason) &&
+      readTagProperty(reason) === "Fail" &&
+      "error" in reason &&
+      reason.error !== undefined
+    ) {
       return { found: true, error: reason.error };
     }
   }
@@ -115,7 +133,7 @@ const extractFailFromReasons = <E>(
 const extractTypedRpcError = <E>(
   wireError: JsonRpcWireError<E>,
 ): { readonly found: true; readonly error: E } | { readonly found: false } => {
-  if (readTagProperty(wireError) !== "Cause" || !wireError.data) {
+  if (!isPlainObject(wireError) || readTagProperty(wireError) !== "Cause" || !wireError.data) {
     return { found: false };
   }
 
@@ -123,7 +141,11 @@ const extractTypedRpcError = <E>(
     return extractFailFromReasons(wireError.data);
   }
 
-  if ("reasons" in wireError.data && Array.isArray(wireError.data.reasons)) {
+  if (
+    isPlainObject(wireError.data) &&
+    "reasons" in wireError.data &&
+    Array.isArray(wireError.data.reasons)
+  ) {
     return extractFailFromReasons(wireError.data.reasons);
   }
 
@@ -162,6 +184,7 @@ const resolveHeaders = async (options: ClientOptions): Promise<Headers> => {
 
 const parseWireResponse = async <A, E>(
   response: Response,
+  requestId: string,
 ): Promise<
   | { readonly ok: true; readonly payload: JsonRpcWireResponse<A, E> }
   | { readonly ok: false; readonly message: string }
@@ -171,7 +194,9 @@ const parseWireResponse = async <A, E>(
     const raw = parseJson(await response.text());
 
     if (
-      Object.prototype.toString.call(raw) === "[object Object]" &&
+      isPlainObject(raw) &&
+      raw.jsonrpc === "2.0" &&
+      (raw.id === requestId || (raw.id === null && Object.hasOwn(raw, "error"))) &&
       (Object.hasOwn(raw, "result") || Object.hasOwn(raw, "error"))
     ) {
       return { ok: true, payload: raw };
@@ -189,17 +214,19 @@ const invokeRpcMethod = async <P, A, E>(
   method: string,
   params?: P,
 ): Promise<RpcResult<A, E>> => {
-  const fetchFn = options.fetch ?? globalThis.fetch;
-  const headers = await resolveHeaders(options);
+  const fetchFn: FetchFn = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const requestId = nextId();
 
   const body: JsonRpcRequestBody<P> =
     params === undefined
-      ? { jsonrpc: "2.0", id: nextId(), method }
-      : { jsonrpc: "2.0", id: nextId(), method, params };
+      ? { jsonrpc: "2.0", id: requestId, method }
+      : { jsonrpc: "2.0", id: requestId, method, params };
 
   let response: Response;
 
   try {
+    const headers = await resolveHeaders(options);
+
     response = await fetchFn(options.url, {
       method: "POST",
       headers,
@@ -229,7 +256,7 @@ const invokeRpcMethod = async <P, A, E>(
     };
   }
 
-  const parsedResult = await parseWireResponse<A, E>(response);
+  const parsedResult = await parseWireResponse<A, E>(response, requestId);
 
   if (!parsedResult.ok) {
     return {
@@ -253,6 +280,17 @@ const invokeRpcMethod = async <P, A, E>(
         error: {
           kind: "RpcError",
           error: extracted.error,
+        },
+      };
+    }
+
+    if (isPlainObject(parsed.error) && readTagProperty(parsed.error) === "Cause") {
+      return {
+        ok: false,
+        error: {
+          kind: "RpcProtocolError",
+          code: -32603,
+          message: "Internal error",
         },
       };
     }
@@ -299,16 +337,41 @@ function makeNamespaceProxy(
   segments: ReadonlyArray<string>,
 ): ProxyTarget {
   const target: ProxyTarget = () => {};
+  const children = new Map<string, ProxyTarget>();
 
   return new Proxy(target, {
     get(_target, prop) {
-      if (!isStringValue(prop) || prop === "then") {
+      if (prop === Symbol.toStringTag) {
+        return "ConducordClient";
+      }
+
+      if (!isStringValue(prop) || RESERVED_PROXY_KEYS.has(prop)) {
         return undefined;
       }
 
-      return makeNamespaceProxy<ProxyTarget>(options, nextId, [...segments, prop]);
+      const cached = children.get(prop);
+
+      if (cached !== undefined) {
+        return cached;
+      }
+
+      const child = makeNamespaceProxy<ProxyTarget>(options, nextId, [...segments, prop]);
+      children.set(prop, child);
+
+      return child;
     },
     apply(_target, _thisArg, argList) {
+      if (segments.length === 0) {
+        return Promise.resolve({
+          ok: false,
+          error: {
+            kind: "RpcProtocolError",
+            code: -32600,
+            message: "Cannot invoke root RPC client directly",
+          },
+        });
+      }
+
       const method = segments.join(".");
       const hasPayload = argList.length > 0;
 

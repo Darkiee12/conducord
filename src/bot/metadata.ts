@@ -5,6 +5,7 @@ const SLASH_NAME_PATTERN = /^[-_\p{L}\p{N}\p{sc=Deva}\p{sc=Thai}]{1,32}$/u;
 export const SlashCommandName = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(32),
+  Schema.isLowercased(),
   Schema.isPattern(SLASH_NAME_PATTERN),
 ).pipe(Schema.brand("SlashCommandName"));
 
@@ -20,6 +21,7 @@ export type ContextMenuCommandName = typeof ContextMenuCommandName.Type;
 export const OptionName = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(32),
+  Schema.isLowercased(),
   Schema.isPattern(SLASH_NAME_PATTERN),
 ).pipe(Schema.brand("OptionName"));
 
@@ -36,9 +38,44 @@ export type CommandName = SlashCommandName | ContextMenuCommandName;
 
 type WhitespaceChar = " " | "\t" | "\n" | "\r";
 
+type InvalidAsciiPunctuation =
+  | "!"
+  | '"'
+  | "#"
+  | "$"
+  | "%"
+  | "&"
+  | "'"
+  | "("
+  | ")"
+  | "*"
+  | "+"
+  | ","
+  | "."
+  | "/"
+  | ":"
+  | ";"
+  | "<"
+  | "="
+  | ">"
+  | "?"
+  | "@"
+  | "["
+  | "\\"
+  | "]"
+  | "^"
+  | "`"
+  | "{"
+  | "|"
+  | "}"
+  | "~";
+
 type ContainsWhitespace<S extends string> = S extends `${string}${WhitespaceChar}${string}`
   ? true
   : false;
+
+type ContainsInvalidAsciiPunctuation<S extends string> =
+  S extends `${string}${InvalidAsciiPunctuation}${string}` ? true : false;
 
 type ExceedsMaxLength<
   S extends string,
@@ -54,43 +91,55 @@ type ExceedsMaxLength<
 
 export type ValidSlashName<S extends string> = S extends SlashCommandName
   ? S
-  : S extends ""
+  : string extends S
     ? never
-    : ContainsWhitespace<S> extends true
+    : S extends ""
       ? never
-      : S extends Lowercase<S>
-        ? ExceedsMaxLength<S, 32> extends true
+      : ContainsWhitespace<S> extends true
+        ? never
+        : ContainsInvalidAsciiPunctuation<S> extends true
           ? never
-          : S
-        : never;
+          : S extends Lowercase<S>
+            ? ExceedsMaxLength<S, 32> extends true
+              ? never
+              : S
+            : never;
 
 export type ValidContextMenuName<S extends string> = S extends ContextMenuCommandName
   ? S
-  : S extends ""
+  : string extends S
     ? never
-    : ExceedsMaxLength<S, 32> extends true
+    : S extends ""
       ? never
-      : S;
+      : ExceedsMaxLength<S, 32> extends true
+        ? never
+        : S;
 
 export type ValidCommandDescription<S extends string> = S extends CommandDescription
   ? S
-  : S extends ""
+  : string extends S
     ? never
-    : ExceedsMaxLength<S, 100> extends true
+    : S extends ""
       ? never
-      : S;
+      : ExceedsMaxLength<S, 100> extends true
+        ? never
+        : S;
 
 export type ValidOptionName<S extends string> = S extends OptionName
   ? S
-  : S extends ""
+  : string extends S
     ? never
-    : ContainsWhitespace<S> extends true
+    : S extends ""
       ? never
-      : S extends Lowercase<S>
-        ? ExceedsMaxLength<S, 32> extends true
+      : ContainsWhitespace<S> extends true
+        ? never
+        : ContainsInvalidAsciiPunctuation<S> extends true
           ? never
-          : S
-        : never;
+          : S extends Lowercase<S>
+            ? ExceedsMaxLength<S, 32> extends true
+              ? never
+              : S
+            : never;
 
 export type ValidOptionsMap<Opts> = {
   readonly [K in keyof Opts]: K extends string

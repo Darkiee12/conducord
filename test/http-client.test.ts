@@ -58,7 +58,11 @@ const PingRpc = Rpc.make("health.ping", {
   }),
 });
 
-const DashboardGroup = RpcGroup.make(UpdateSettingsRpc, PingRpc);
+const CrashRpc = Rpc.make("health.crash", {
+  success: Schema.Void,
+});
+
+const DashboardGroup = RpcGroup.make(UpdateSettingsRpc, PingRpc, CrashRpc);
 
 interface TestRpcContract {
   readonly guilds: {
@@ -66,6 +70,7 @@ interface TestRpcContract {
   };
   readonly health: {
     readonly ping: RpcContractEntry<typeof PingRpc>;
+    readonly crash: RpcContractEntry<typeof CrashRpc>;
   };
 }
 
@@ -98,6 +103,7 @@ const HandlersLive = DashboardGroup.toLayer({
       };
     }),
   "health.ping": () => Effect.succeed({ status: "ok" as const }),
+  "health.crash": () => Effect.die(new Error("sensitive-internal-stack")),
 });
 
 describe("Phase 4 conducord/http + conducord/client", () => {
@@ -235,6 +241,66 @@ describe("Phase 4 conducord/http + conducord/client", () => {
         expect(networkErrorResult.error.status).toBe(0);
         expect(networkErrorResult.error.message).toBe("ECONNREFUSED");
       }
+    }
+  });
+
+  it("guards Proxy traps, handles invalid JSON, and sanitizes server defects", async () => {
+    let fetchCalls = 0;
+
+    const edgeLayer = HttpEdge.layer({
+      group: DashboardGroup,
+      rpcPath: "/api/rpc",
+    }).pipe(
+      Layer.provide(HandlersLive),
+      Layer.provide(AuthMiddlewareLive),
+      Layer.provideMerge(HttpRouter.layer),
+    );
+
+    const edge = HttpEdge.toWebHandler(edgeLayer, { disableLogger: true });
+
+    try {
+      const client = Client.make<TestRpcContract>({
+        url: "https://dashboard.local/api/rpc",
+        fetch: (input, init) => {
+          fetchCalls += 1;
+
+          return edge.fetch(input instanceof Request ? input : new Request(String(input), init));
+        },
+      });
+
+      expect(JSON.stringify(client)).toBeUndefined();
+      expect(fetchCalls).toBe(0);
+
+      const crashResult = await client.health.crash();
+      expect(crashResult.ok).toBe(false);
+
+      if (!crashResult.ok) {
+        expect(crashResult.error.kind).toBe("RpcProtocolError");
+
+        if (crashResult.error.kind === "RpcProtocolError") {
+          expect(crashResult.error.code).toBe(-32603);
+          expect(crashResult.error.message).toBe("Internal error");
+          expect(crashResult.error.message).not.toContain("sensitive-internal-stack");
+        }
+      }
+
+      const invalidJsonClient = Client.make<TestRpcContract>({
+        url: "https://dashboard.local/api/rpc",
+        fetch: () => Promise.resolve(new Response("not-json", { status: 200 })),
+      });
+
+      const invalidResult = await invalidJsonClient.health.ping();
+      expect(invalidResult.ok).toBe(false);
+
+      if (!invalidResult.ok) {
+        expect(invalidResult.error.kind).toBe("RpcProtocolError");
+
+        if (invalidResult.error.kind === "RpcProtocolError") {
+          expect(invalidResult.error.code).toBe(-32700);
+        }
+      }
+    } finally {
+      await edge.dispose();
     }
   });
 });

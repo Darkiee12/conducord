@@ -4,7 +4,7 @@ import {
   type WebFetchExecutionContext,
   type WorkerFetchExport,
 } from "effecord/interactions";
-import { InteractionDispatcher, type DispatcherOptions, type ErrorFormatter } from "#bot/lifecycle";
+import { InteractionDispatcher, type ErrorFormatter } from "#bot/lifecycle";
 import type { AnyBotRoute } from "#bot/primitives";
 import type { RouteCollisionError } from "#errors";
 import { RouteRegistry } from "#registry";
@@ -20,10 +20,6 @@ export interface ConducordApp<E = never, AppR = never, AppE = never> {
   readonly registry: RouteRegistry<E, AppR>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly onError: Option.Option<ErrorFormatter<E>>;
-}
-
-interface MutableWorkerDispatcherOptions<E> {
-  onError?: ErrorFormatter<E>;
 }
 
 export const Conducord = {
@@ -54,19 +50,11 @@ export const WorkerHandler = {
     },
   ): WorkerFetchExport<Env> => {
     const runtime = ManagedRuntime.make(app.appLayer);
-    const dispatcherOptions: MutableWorkerDispatcherOptions<E> = {};
 
-    Option.match(app.onError, {
-      onNone: () => {},
-      onSome: (onError) => {
-        dispatcherOptions.onError = onError;
-      },
+    const dispatcher = Option.match(app.onError, {
+      onNone: () => InteractionDispatcher.make(app.registry),
+      onSome: (onError) => InteractionDispatcher.make(app.registry, { onError }),
     });
-
-    const dispatcher = InteractionDispatcher.make(
-      app.registry,
-      dispatcherOptions satisfies DispatcherOptions<E>,
-    );
 
     const workerExport = Option.match(Option.fromUndefinedOr(options.requestLayer), {
       onSome: (requestLayer) =>

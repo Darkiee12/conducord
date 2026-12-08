@@ -14,6 +14,10 @@ export interface RouteRegistry<E = never, R = never> {
   readonly commands: ReadonlyMap<string, CommandRouteDefinition<E, R>>;
   readonly actions: ReadonlyMap<string, ActionRouteDefinition<E, R>>;
   readonly events: ReadonlyArray<EventRouteDefinition<GatewayEventTag, E, R>>;
+  readonly eventsByTag: ReadonlyMap<
+    GatewayEventTag,
+    ReadonlyArray<EventRouteDefinition<GatewayEventTag, E, R>>
+  >;
   readonly findCommand: (
     trigger: CommandTrigger,
     name: string,
@@ -34,6 +38,12 @@ export const RouteRegistry = {
       const actions = new Map<string, ActionRouteDefinition<E, R>>();
       const actionPaths = new Map<string, string>();
       const events: Array<EventRouteDefinition<GatewayEventTag, E, R>> = [];
+
+      const eventsByTag = new Map<
+        GatewayEventTag,
+        Array<EventRouteDefinition<GatewayEventTag, E, R>>
+      >();
+
       const seenCommands = new Set<CommandRouteDefinition<E, R>>();
 
       for (const route of routes) {
@@ -71,9 +81,19 @@ export const RouteRegistry = {
             break;
           }
 
-          case "EventRoute":
+          case "EventRoute": {
             events.push(route);
+
+            const existing = Option.fromUndefinedOr(eventsByTag.get(route.event));
+
+            if (Option.isSome(existing)) {
+              existing.value.push(route);
+            } else {
+              eventsByTag.set(route.event, [route]);
+            }
+
             break;
+          }
         }
       }
 
@@ -110,6 +130,7 @@ export const RouteRegistry = {
         commands,
         actions,
         events,
+        eventsByTag,
         findCommand,
         findAction,
         toApplicationCommands,

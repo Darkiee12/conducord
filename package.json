@@ -57,43 +57,35 @@
   },
   "imports": {
     "#app": {
-      "bun": "./src/app.ts",
-      "types": "./src/app.ts",
+      "types": "./dist/app.d.ts",
       "default": "./dist/app.js"
     },
     "#errors": {
-      "bun": "./src/errors.ts",
-      "types": "./src/errors.ts",
+      "types": "./dist/errors.d.ts",
       "default": "./dist/errors.js"
     },
     "#registry": {
-      "bun": "./src/registry.ts",
-      "types": "./src/registry.ts",
+      "types": "./dist/registry.d.ts",
       "default": "./dist/registry.js"
     },
     "#observability": {
-      "bun": "./src/observability/index.ts",
-      "types": "./src/observability/index.ts",
+      "types": "./dist/observability/index.d.ts",
       "default": "./dist/observability/index.js"
     },
     "#bot/*": {
-      "bun": "./src/bot/*.ts",
-      "types": "./src/bot/*.ts",
+      "types": "./dist/bot/*.d.ts",
       "default": "./dist/bot/*.js"
     },
     "#custom-id/*": {
-      "bun": "./src/custom-id/*.ts",
-      "types": "./src/custom-id/*.ts",
+      "types": "./dist/custom-id/*.d.ts",
       "default": "./dist/custom-id/*.js"
     },
     "#runtime/*": {
-      "bun": "./src/runtime/*.ts",
-      "types": "./src/runtime/*.ts",
+      "types": "./dist/runtime/*.d.ts",
       "default": "./dist/runtime/*.js"
     },
     "#ui/*": {
-      "bun": "./src/ui/*.ts",
-      "types": "./src/ui/*.ts",
+      "types": "./dist/ui/*.d.ts",
       "default": "./dist/ui/*.js"
     }
   },

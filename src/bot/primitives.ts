@@ -20,6 +20,7 @@ import {
   extractSlashOptions,
   type CommandOptionsSchema,
   type InferCommandOptions,
+  type SlashOptionError,
 } from "#bot/options";
 import type {
   DeferredResponder,
@@ -69,7 +70,7 @@ export interface CommandRouteDefinition<E = never, R = never> {
   readonly execute: (
     invocation: Invocation,
     responders: Layer.Layer<AllResponders>,
-  ) => Effect.Effect<void, E, R>;
+  ) => Effect.Effect<void, E | SlashOptionError, R>;
 }
 
 export interface PageMakeOptions<Props> {
@@ -122,10 +123,7 @@ export interface EventRouteDefinition<
 > {
   readonly kind: "EventRoute";
   readonly event: Tag;
-  readonly execute: (
-    event: GatewayEvent,
-    gatewayLayer: Layer.Layer<GatewayCapability>,
-  ) => Effect.Effect<void, E, R>;
+  readonly execute: (event: GatewayEvent) => Effect.Effect<void, E, R | GatewayCapability>;
 }
 
 export type AnyBotRoute<E = never, R = never> =
@@ -264,7 +262,7 @@ function makeCommand<
   config: CommandMakeBaseOptions<Name, Desc, Triggers, Opts, Policy, E, R> & {
     readonly middleware?: undefined;
   },
-): CommandRouteDefinition<E, Exclude<R, AllResponders>>;
+): CommandRouteDefinition<E, Exclude<R, ResponderRequirementsFor<Policy>>>;
 function makeCommand<
   const Name extends string,
   const Desc extends string,
@@ -289,13 +287,15 @@ function makeCommand<
     E,
     R
   >,
-): CommandRouteDefinition<E | MwE, Exclude<Exclude<R | MwR, Provides> | MwR, AllResponders>>;
+): CommandRouteDefinition<
+  E | MwE,
+  Exclude<Exclude<R | MwR, Provides> | MwR, ResponderRequirementsFor<Policy>>
+>;
 function makeCommand<
   const Name extends string,
   const Desc extends string,
   const Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
-  Policy extends AckPolicy,
   Provides = never,
   MwE = never,
   MwR = never,
@@ -303,7 +303,7 @@ function makeCommand<
   R = never,
 >(
   config:
-    | (CommandMakeBaseOptions<Name, Desc, Triggers, Opts, Policy, E, R> & {
+    | (CommandMakeBaseOptions<Name, Desc, Triggers, Opts, AckPolicy, E, R> & {
         readonly middleware?: undefined;
       })
     | CommandMakeWithMiddlewareOptions<
@@ -311,7 +311,7 @@ function makeCommand<
         Desc,
         Triggers,
         Opts,
-        Policy,
+        AckPolicy,
         Provides,
         MwE,
         MwR,
@@ -338,20 +338,29 @@ function makeCommand<
   const execute = (
     invocation: Invocation,
     responders: Layer.Layer<AllResponders>,
-  ): Effect.Effect<void, E | MwE, Exclude<R | MwR, AllResponders>> => {
-    const rawOptions = Match.value(invocation).pipe(
-      Match.tag("SlashInvocation", (slash) => slash.options),
-      Match.orElse(() => HashMap.empty()),
+  ): Effect.Effect<void, E | MwE | SlashOptionError, Exclude<R | MwR, AllResponders>> => {
+    const terminal: Effect.Effect<void, E | SlashOptionError, R> = Match.value(invocation).pipe(
+      Match.tag("SlashInvocation", (slash) =>
+        extractSlashOptions(slash.options, optionsSchema).pipe(
+          Effect.flatMap((extracted) => config.handler({ invocation, options: extracted })),
+        ),
+      ),
+      Match.orElse(() =>
+        extractSlashOptions<Opts>(HashMap.empty(), Option.none()).pipe(
+          Effect.flatMap((extracted) => config.handler({ invocation, options: extracted })),
+        ),
+      ),
     );
-
-    const extracted = extractSlashOptions(rawOptions, optionsSchema);
-    const terminal = config.handler({ invocation, options: extracted });
 
     return Option.match(middleware, {
       onNone: () => Effect.provide(terminal, responders),
       onSome: (mws) =>
         Effect.provide(
-          applyNonEmptyMiddleware<Provides, MwE, MwR, E, R>(mws, invocation, terminal),
+          applyNonEmptyMiddleware<Provides, MwE, MwR, E | SlashOptionError, R>(
+            mws,
+            invocation,
+            terminal,
+          ),
           responders,
         ),
     });
@@ -404,7 +413,7 @@ interface ActionMakeWithMiddlewareOptions<
 
 function makeAction<Policy extends AckPolicy = "DeferUpdate", E = never, R = never>(
   config: ActionMakeBaseOptions<Policy, E, R> & { readonly middleware?: undefined },
-): ActionRouteDefinition<E, Exclude<R, AllResponders>>;
+): ActionRouteDefinition<E, Exclude<R, ResponderRequirementsFor<Policy>>>;
 function makeAction<
   Policy extends AckPolicy = "DeferUpdate",
   Provides = never,
@@ -414,18 +423,14 @@ function makeAction<
   R = never,
 >(
   config: ActionMakeWithMiddlewareOptions<Policy, Provides, MwE, MwR, E, R>,
-): ActionRouteDefinition<E | MwE, Exclude<Exclude<R | MwR, Provides> | MwR, AllResponders>>;
-function makeAction<
-  Policy extends AckPolicy,
-  Provides = never,
-  MwE = never,
-  MwR = never,
-  E = never,
-  R = never,
->(
+): ActionRouteDefinition<
+  E | MwE,
+  Exclude<Exclude<R | MwR, Provides> | MwR, ResponderRequirementsFor<Policy>>
+>;
+function makeAction<Provides = never, MwE = never, MwR = never, E = never, R = never>(
   config:
-    | (ActionMakeBaseOptions<Policy, E, R> & { readonly middleware?: undefined })
-    | ActionMakeWithMiddlewareOptions<Policy, Provides, MwE, MwR, E, R>,
+    | (ActionMakeBaseOptions<AckPolicy, E, R> & { readonly middleware?: undefined })
+    | ActionMakeWithMiddlewareOptions<AckPolicy, Provides, MwE, MwR, E, R>,
 ): ActionRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>> {
   const id = Option.fromUndefinedOr(config.id);
 
@@ -555,20 +560,27 @@ const isMatchingGatewayEvent = <Tag extends GatewayEventTag>(
   expectedTag: Tag,
 ): event is Extract<GatewayEvent, { readonly _tag: Tag }> => event._tag === expectedTag;
 
-export const Event = {
-  make: <Tag extends GatewayEventTag, E = never, R = never>(
-    config: EventMakeOptions<Tag, E, R>,
-  ): EventRouteDefinition<Tag, E, Exclude<R, GatewayCapability>> => ({
+function makeEvent<Tag extends GatewayEventTag, E = never, R = never>(
+  config: EventMakeOptions<Tag, E, R>,
+): EventRouteDefinition<Tag, E, Exclude<R, GatewayCapability>>;
+function makeEvent<Tag extends GatewayEventTag, E = never, R = never>(
+  config: EventMakeOptions<Tag, E, R>,
+): EventRouteDefinition<Tag, E, R> {
+  return {
     kind: "EventRoute",
     event: config.event,
-    execute: (event, gatewayLayer) => {
+    execute: (event) => {
       if (!isMatchingGatewayEvent(event, config.event)) {
         return Effect.void;
       }
 
-      return Effect.provide(config.handler(event), gatewayLayer);
+      return config.handler(event);
     },
-  }),
+  };
+}
+
+export const Event = {
+  make: makeEvent,
 } as const;
 
 export type { MiddlewareError, MiddlewareProvides, MiddlewareRequirements };

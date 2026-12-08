@@ -12,6 +12,7 @@ import {
   StringSelect,
   TextDisplay,
   TextInput,
+  Thumbnail,
   UserSelect,
   serializeModal,
   serializeUi,
@@ -72,6 +73,15 @@ describe("conducord/ui TSX runtime and serializer", () => {
     expect(serialized.flags?.has("IsComponentsV2")).toBe(true);
     expect(serialized.components).toHaveLength(1);
     expect(serialized.components[0]?.type).toBe(ComponentType.enums.Container);
+
+    const withThumb = (
+      <Section accessory={Thumbnail({ url: "https://example.com/thumb.png", description: "Icon" })}>
+        <TextDisplay content="With thumbnail" />
+      </Section>
+    );
+
+    const thumbSerialized = await Effect.runPromise(serializeUi(withThumb));
+    expect(thumbSerialized.componentsV2).toBe(true);
   });
 
   it("serializes Modal with TextInput children", async () => {

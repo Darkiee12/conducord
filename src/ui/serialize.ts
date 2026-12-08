@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Match, Option, Result, Schema } from "effect";
+import { Array as Arr, Effect, HashSet, Match, Option, Result, Schema } from "effect";
 import { validateMessageComponents, validateModalComponent } from "effecord/builders";
 import type { InteractionResponseMessageOptions } from "effecord/interactions";
 import {
@@ -101,10 +101,10 @@ const countComponentsRecursive = (nodes: ReadonlyArray<UiNode>): number => {
 
 const recordCustomId = (
   customId: string,
-  seen: Set<string>,
+  seen: HashSet.HashSet<string>,
   path: string,
-): Effect.Effect<void, UiValidationError> => {
-  if (seen.has(customId)) {
+): Effect.Effect<HashSet.HashSet<string>, UiValidationError> => {
+  if (HashSet.has(seen, customId)) {
     return Effect.fail(
       new UiValidationError({
         code: "DUPLICATE_CUSTOM_ID",
@@ -116,45 +116,54 @@ const recordCustomId = (
     );
   }
 
-  seen.add(customId);
-
-  return Effect.void;
+  return Effect.succeed(HashSet.add(seen, customId));
 };
+
+const recordInteractiveButtonCustomId = (
+  button: ButtonNode,
+  seen: HashSet.HashSet<string>,
+  path: string,
+): Effect.Effect<HashSet.HashSet<string>, UiValidationError> =>
+  button.style !== "link" && button.style !== "premium" && Option.isSome(button.customId)
+    ? recordCustomId(button.customId.value, seen, path)
+    : Effect.succeed(seen);
 
 const checkDuplicateCustomIds = (
   nodes: ReadonlyArray<UiNode>,
-  seen: Set<string>,
+  seen: HashSet.HashSet<string>,
   path: string,
-): Effect.Effect<void, UiValidationError> =>
+): Effect.Effect<HashSet.HashSet<string>, UiValidationError> =>
   Effect.gen(function* () {
     const flat = flattenFragments(nodes);
+    let currentSeen = seen;
 
     for (const [index, node] of flat.entries()) {
       const nodePath = `${path}[${String(index)}]:${node.kind}`;
 
       switch (node.kind) {
         case "Button":
-          if (Option.isSome(node.customId)) {
-            yield* recordCustomId(node.customId.value, seen, nodePath);
-          }
-
+          currentSeen = yield* recordInteractiveButtonCustomId(node, currentSeen, nodePath);
           break;
         case "StringSelect":
         case "UserSelect":
         case "TextInput":
-          yield* recordCustomId(node.customId, seen, nodePath);
+          currentSeen = yield* recordCustomId(node.customId, currentSeen, nodePath);
           break;
         case "ActionRow":
         case "Container":
         case "Modal":
-          yield* checkDuplicateCustomIds(node.children, seen, nodePath);
+          currentSeen = yield* checkDuplicateCustomIds(node.children, currentSeen, nodePath);
           break;
         case "Section":
-          if (node.accessory.kind === "Button" && Option.isSome(node.accessory.customId)) {
-            yield* recordCustomId(node.accessory.customId.value, seen, `${nodePath}.accessory`);
+          if (node.accessory.kind === "Button") {
+            currentSeen = yield* recordInteractiveButtonCustomId(
+              node.accessory,
+              currentSeen,
+              `${nodePath}.accessory`,
+            );
           }
 
-          yield* checkDuplicateCustomIds(node.children, seen, nodePath);
+          currentSeen = yield* checkDuplicateCustomIds(node.children, currentSeen, nodePath);
           break;
         case "TextDisplay":
         case "Separator":
@@ -163,6 +172,8 @@ const checkDuplicateCustomIds = (
           break;
       }
     }
+
+    return currentSeen;
   });
 
 interface MutableLinkButtonPayload {
@@ -282,7 +293,8 @@ const buildButtonComponent = (
     Match.when("primary", () => ButtonStyle.enums.Primary),
     Match.when("secondary", () => ButtonStyle.enums.Secondary),
     Match.when("success", () => ButtonStyle.enums.Success),
-    Match.orElse(() => ButtonStyle.enums.Danger),
+    Match.when("danger", () => ButtonStyle.enums.Danger),
+    Match.exhaustive,
   );
 
   const interactiveBtn: MutableInteractiveButtonPayload = {
@@ -511,32 +523,32 @@ const buildSectionAccessory = (
     return buildButtonComponent(accessory, path);
   }
 
-  if (accessory.kind === "Thumbnail") {
-    const thumb: MutableThumbnailPayload = {
-      type: ComponentType.enums.Thumbnail,
-      media: { url: accessory.url },
-    };
-
-    if (Option.isSome(accessory.description)) {
-      thumb.description = accessory.description.value;
-    }
-
-    if (Option.isSome(accessory.spoiler)) {
-      thumb.spoiler = accessory.spoiler.value;
-    }
-
-    return Effect.succeed(thumb);
+  if (accessory.kind !== "Thumbnail") {
+    return Effect.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.none(),
+        actual: Option.none(),
+        message: `Unsupported Section accessory kind: ${accessory.kind}`,
+      }),
+    );
   }
 
-  return Effect.fail(
-    new UiValidationError({
-      code: "BUILDER_VALIDATION",
-      path,
-      limit: Option.none(),
-      actual: Option.none(),
-      message: `Section accessory must be a Button or Thumbnail, received "${accessory.kind}".`,
-    }),
-  );
+  const thumb: MutableThumbnailPayload = {
+    type: ComponentType.enums.Thumbnail,
+    media: { url: accessory.url },
+  };
+
+  if (Option.isSome(accessory.description)) {
+    thumb.description = accessory.description.value;
+  }
+
+  if (Option.isSome(accessory.spoiler)) {
+    thumb.spoiler = accessory.spoiler.value;
+  }
+
+  return Effect.succeed(thumb);
 };
 
 const buildSectionComponent = (
@@ -700,7 +712,7 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
       }
     }
 
-    yield* checkDuplicateCustomIds(topLevel, new Set<string>(), "root");
+    yield* checkDuplicateCustomIds(topLevel, HashSet.empty(), "root");
 
     const components: Array<MessageComponent> = [];
 
@@ -793,6 +805,16 @@ export const serializeModal = (
 
     const flatChildren = flattenFragments(node.children);
 
+    if (flatChildren.length === 0) {
+      return yield* new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path: "modal",
+        limit: Option.some(1),
+        actual: Option.some(0),
+        message: "Modal must contain at least 1 row.",
+      });
+    }
+
     if (flatChildren.length > MAX_CLASSIC_ACTION_ROWS) {
       return yield* new UiValidationError({
         code: "MAX_ACTION_ROWS",
@@ -803,7 +825,7 @@ export const serializeModal = (
       });
     }
 
-    yield* checkDuplicateCustomIds(flatChildren, new Set<string>(), "modal");
+    yield* checkDuplicateCustomIds(flatChildren, HashSet.empty(), "modal");
 
     const modalComponents: Array<InteractionModalCallbackData["components"][number]> = [];
 
@@ -880,3 +902,8 @@ export const serializeModal = (
       components: modalComponents,
     };
   });
+
+export const Ui = {
+  serialize: serializeUi,
+  serializeModal,
+} as const;

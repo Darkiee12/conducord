@@ -1,12 +1,15 @@
 import {
+  Cause,
   Context,
   Effect,
   HashMap,
   HashSet,
   Layer,
   Logger,
+  type LogLevel,
   Match,
   Option,
+  Predicate,
   type Record as EffectRecord,
   References,
   Schema,
@@ -42,8 +45,9 @@ export type CorrelationFields = HashMap.HashMap<string, CorrelationValue>;
 
 interface StructuredLogPayload {
   time: string;
-  level: string;
+  level: LogLevel.LogLevel;
   message: string;
+  cause?: string;
   fiber_id?: string;
   service?: string;
   trace_id?: string;
@@ -78,24 +82,124 @@ const buildRedactedSet = (keys: Option.Option<ReadonlyArray<string>>): HashSet.H
     onSome: (list) => HashSet.fromIterable(list.map((key) => key.toLowerCase())),
   });
 
+const formatValue = <A>(value: A): string => {
+  if (Predicate.isString(value)) {
+    return value;
+  }
+
+  if (
+    Predicate.isNumber(value) ||
+    Predicate.isBoolean(value) ||
+    Predicate.isBigInt(value) ||
+    Predicate.isSymbol(value)
+  ) {
+    return String(value);
+  }
+
+  if (Predicate.isNull(value)) {
+    return "null";
+  }
+
+  if (Predicate.isUndefined(value)) {
+    return "undefined";
+  }
+
+  if (Predicate.isError(value)) {
+    return value.message;
+  }
+
+  try {
+    const serialized = JSON.stringify(value);
+
+    return Predicate.isString(serialized) ? serialized : String(value);
+  } catch {
+    return String(value);
+  }
+};
+
+const formatLogMessage = <A>(message: A): string => {
+  if (Predicate.isString(message)) {
+    return message;
+  }
+
+  if (Array.isArray(message)) {
+    if (message.length === 1) {
+      return formatValue(message[0]);
+    }
+
+    const parts: Array<string> = [];
+
+    for (const item of message) {
+      parts.push(formatValue(item));
+    }
+
+    return parts.join(" ");
+  }
+
+  return formatValue(message);
+};
+
+const redactValue = <A>(key: string, value: A, redactedKeys: HashSet.HashSet<string>): string =>
+  HashSet.size(redactedKeys) > 0 && HashSet.has(redactedKeys, key.toLowerCase())
+    ? REDACTED_VALUE
+    : formatValue(value);
+
 const collectRedactedAnnotations = (
   raw: EffectRecord.ReadonlyRecord<string, unknown>,
   redactedKeys: HashSet.HashSet<string>,
 ): Option.Option<ReadonlyMap<string, string>> => {
-  const result = new Map<string, string>();
+  let result: Option.Option<Map<string, string>> = Option.none();
+  const hasRedactions = HashSet.size(redactedKeys) > 0;
 
   for (const key in raw) {
     if (Object.hasOwn(raw, key)) {
-      const value = raw[key];
+      let map: Map<string, string>;
 
-      result.set(
+      if (Option.isSome(result)) {
+        map = result.value;
+      } else {
+        map = new Map<string, string>();
+        result = Option.some(map);
+      }
+
+      map.set(
         key,
-        HashSet.has(redactedKeys, key.toLowerCase()) ? REDACTED_VALUE : String(value),
+        hasRedactions && HashSet.has(redactedKeys, key.toLowerCase())
+          ? REDACTED_VALUE
+          : formatValue(raw[key]),
       );
     }
   }
 
-  return result.size > 0 ? Option.some(result) : Option.none();
+  return result;
+};
+
+const collectRedactedAnnotationsRecord = (
+  raw: EffectRecord.ReadonlyRecord<string, unknown>,
+  redactedKeys: HashSet.HashSet<string>,
+): Option.Option<EffectRecord.ReadonlyRecord<string, string>> => {
+  let result: Option.Option<Record<string, string>> = Option.none();
+  const hasRedactions = HashSet.size(redactedKeys) > 0;
+
+  for (const key in raw) {
+    if (Object.hasOwn(raw, key)) {
+      let record: Record<string, string>;
+
+      if (Option.isSome(result)) {
+        record = result.value;
+      } else {
+        record = {};
+        result = Option.some(record);
+      }
+
+      record[key] =
+        hasRedactions && HashSet.has(redactedKeys, key.toLowerCase())
+          ? REDACTED_VALUE
+          : formatValue(raw[key]);
+    }
+  }
+
+  return result;
 };
 
 const formatClockTime = (date: Date): string => {
@@ -107,72 +211,92 @@ const formatClockTime = (date: Date): string => {
   return `${hours}:${minutes}:${seconds}.${millis}`;
 };
 
-const levelBadge = (level: string, useColors: boolean): string => {
-  const upper = level.toUpperCase();
-  const label = `[${upper}]`;
+const levelLabel = (level: LogLevel.LogLevel): string =>
+  Match.value(level).pipe(
+    Match.when("All", () => "[ALL]"),
+    Match.when("Fatal", () => "[FATAL]"),
+    Match.when("Error", () => "[ERROR]"),
+    Match.when("Warn", () => "[WARN]"),
+    Match.when("Info", () => "[INFO]"),
+    Match.when("Debug", () => "[DEBUG]"),
+    Match.when("Trace", () => "[TRACE]"),
+    Match.when("None", () => "[NONE]"),
+    Match.exhaustive,
+  );
+
+const levelBadge = (level: LogLevel.LogLevel, useColors: boolean): string => {
+  const label = levelLabel(level);
 
   if (!useColors) {
     return label.padEnd(8);
   }
 
-  const styled = Match.value(upper).pipe(
-    Match.when("DEBUG", () => `${ANSI.bgBlue}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("TRACE", () => `${ANSI.bgBlue}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("INFO", () => `${ANSI.bgGreen}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("WARN", () => `${ANSI.bgYellow}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("ERROR", () => `${ANSI.bgRed}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("FATAL", () => `${ANSI.bgMagenta}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.orElse(() => `${ANSI.bold}${label}${ANSI.reset}`),
+  const styled = Match.value(level).pipe(
+    Match.when("Debug", () => `${ANSI.bgBlue}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
+    Match.when("Trace", () => `${ANSI.bgBlue}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
+    Match.when("Info", () => `${ANSI.bgGreen}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
+    Match.when("Warn", () => `${ANSI.bgYellow}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
+    Match.when("Error", () => `${ANSI.bgRed}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
+    Match.when("Fatal", () => `${ANSI.bgMagenta}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
+    Match.when("All", () => `${ANSI.bold}${label}${ANSI.reset}`),
+    Match.when("None", () => `${ANSI.bold}${label}${ANSI.reset}`),
+    Match.exhaustive,
   );
 
   return `${styled} `;
 };
 
-const levelMessageColor = (level: string, text: string, useColors: boolean): string => {
+const levelMessageColor = (level: LogLevel.LogLevel, text: string, useColors: boolean): string => {
   if (!useColors) {
     return text;
   }
 
-  return Match.value(level.toUpperCase()).pipe(
-    Match.when("DEBUG", () => `${ANSI.blue}${text}${ANSI.reset}`),
-    Match.when("TRACE", () => `${ANSI.gray}${text}${ANSI.reset}`),
-    Match.when("INFO", () => `${ANSI.green}${text}${ANSI.reset}`),
-    Match.when("WARN", () => `${ANSI.yellow}${text}${ANSI.reset}`),
-    Match.when("ERROR", () => `${ANSI.red}${text}${ANSI.reset}`),
-    Match.when("FATAL", () => `${ANSI.magenta}${text}${ANSI.reset}`),
-    Match.orElse(() => text),
+  return Match.value(level).pipe(
+    Match.when("Debug", () => `${ANSI.blue}${text}${ANSI.reset}`),
+    Match.when("Trace", () => `${ANSI.gray}${text}${ANSI.reset}`),
+    Match.when("Info", () => `${ANSI.green}${text}${ANSI.reset}`),
+    Match.when("Warn", () => `${ANSI.yellow}${text}${ANSI.reset}`),
+    Match.when("Error", () => `${ANSI.red}${text}${ANSI.reset}`),
+    Match.when("Fatal", () => `${ANSI.magenta}${text}${ANSI.reset}`),
+    Match.when("All", () => text),
+    Match.when("None", () => text),
+    Match.exhaustive,
   );
 };
 
 const paint = (useColors: boolean, code: string, text: string): string =>
   useColors ? `${code}${text}${ANSI.reset}` : text;
 
+const readAnnotationString = (
+  raw: EffectRecord.ReadonlyRecord<string, unknown>,
+  key: string,
+  redactedKeys: HashSet.HashSet<string>,
+): Option.Option<string> =>
+  Object.hasOwn(raw, key) ? Option.some(redactValue(key, raw[key], redactedKeys)) : Option.none();
+
 const formatContextSegment = (
-  annotations: Option.Option<ReadonlyMap<string, string>>,
+  raw: EffectRecord.ReadonlyRecord<string, unknown>,
+  redactedKeys: HashSet.HashSet<string>,
   useColors: boolean,
-): string =>
-  Option.match(annotations, {
-    onNone: () => "",
-    onSome: (map) => {
-      const route = Option.fromUndefinedOr(map.get("route_key"));
-      const command = Option.fromUndefinedOr(map.get("command"));
-      const trigger = Option.fromUndefinedOr(map.get("trigger"));
+): string => {
+  const command = readAnnotationString(raw, "command", redactedKeys);
 
-      const label = Option.orElse(command, () => route);
+  const label = Option.isSome(command)
+    ? command
+    : readAnnotationString(raw, "route_key", redactedKeys);
 
-      return Option.match(label, {
-        onNone: () => "",
-        onSome: (value) => {
-          const triggerSuffix = Option.match(trigger, {
-            onNone: () => "",
-            onSome: (t) => ` ${paint(useColors, ANSI.gray, `[${t}]`)}`,
-          });
+  if (Option.isNone(label)) {
+    return "";
+  }
 
-          return `${paint(useColors, ANSI.dim, "│")} ${paint(useColors, ANSI.cyan, value)}${triggerSuffix} `;
-        },
-      });
-    },
-  });
+  const trigger = readAnnotationString(raw, "trigger", redactedKeys);
+
+  const triggerSuffix = Option.isSome(trigger)
+    ? ` ${paint(useColors, ANSI.gray, `[${trigger.value}]`)}`
+    : "";
+
+  return `${paint(useColors, ANSI.dim, "│")} ${paint(useColors, ANSI.cyan, label.value)}${triggerSuffix} `;
+};
 
 export const ConsoleLogger = {
   make: (options: LoggerMakeOptions = {}): Logger.Logger<unknown, string> => {
@@ -188,51 +312,51 @@ export const ConsoleLogger = {
     const redactedKeys = buildRedactedSet(Option.fromUndefinedOr(options.redactKeys));
 
     return Logger.make((logOptions) => {
-      const formatted = Logger.formatStructured.log(logOptions);
       const badge = levelBadge(logOptions.logLevel, useColors);
       const time = paint(useColors, ANSI.dim, formatClockTime(logOptions.date));
       const pipe = paint(useColors, ANSI.dim, "│");
+      const rawAnnotations = logOptions.fiber.getRef(References.CurrentLogAnnotations);
+      const contextSeg = formatContextSegment(rawAnnotations, redactedKeys, useColors);
 
-      const annotations = collectRedactedAnnotations(
-        logOptions.fiber.getRef(References.CurrentLogAnnotations),
-        redactedKeys,
+      const serviceSeg = Option.isSome(service)
+        ? `${paint(useColors, ANSI.magenta, service.value)} ${pipe} `
+        : "";
+
+      const msg = levelMessageColor(
+        logOptions.logLevel,
+        formatLogMessage(logOptions.message),
+        useColors,
       );
 
-      const contextSeg = formatContextSegment(annotations, useColors);
-
-      const serviceSeg = Option.match(service, {
-        onNone: () => "",
-        onSome: (name) => `${paint(useColors, ANSI.magenta, name)} ${pipe} `,
-      });
-
-      const msg = levelMessageColor(logOptions.logLevel, String(formatted.message), useColors);
-
       const head = `${badge}${pipe} ${time} ${serviceSeg}${contextSeg}${paint(useColors, ANSI.dim, "└")} ${msg}`;
+      const hasCause = logOptions.cause.reasons.length > 0;
 
       if (verbosity === "concise") {
-        return head;
+        return hasCause
+          ? `${head}\n${paint(useColors, ANSI.red, Cause.pretty(logOptions.cause))}`
+          : head;
       }
 
       const parentSpan = Context.getOption(logOptions.fiber.context, Tracer.ParentSpan);
       const metaParts: Array<string> = [`fiber=${String(logOptions.fiber.id)}`];
 
-      Option.match(parentSpan, {
-        onNone: () => {},
-        onSome: (span) => {
-          metaParts.push(`trace=${span.traceId}`, `span=${span.spanId}`);
-        },
-      });
+      if (Option.isSome(parentSpan)) {
+        metaParts.push(`trace=${parentSpan.value.traceId}`, `span=${parentSpan.value.spanId}`);
+      }
 
-      Option.match(annotations, {
-        onNone: () => {},
-        onSome: (map) => {
-          for (const [key, value] of map) {
-            metaParts.push(`${key}=${value}`);
-          }
-        },
-      });
+      const annotations = collectRedactedAnnotations(rawAnnotations, redactedKeys);
 
-      return `${head}\n  ${paint(useColors, ANSI.dim, metaParts.join(" "))}`;
+      if (Option.isSome(annotations)) {
+        for (const [key, value] of annotations.value) {
+          metaParts.push(`${key}=${value}`);
+        }
+      }
+
+      const verboseLine = `${head}\n  ${paint(useColors, ANSI.dim, metaParts.join(" "))}`;
+
+      return hasCause
+        ? `${verboseLine}\n${paint(useColors, ANSI.red, Cause.pretty(logOptions.cause))}`
+        : verboseLine;
     });
   },
 } as const;
@@ -249,47 +373,41 @@ export const StructuredJsonLogger = {
     const redactedKeys = buildRedactedSet(Option.fromUndefinedOr(options.redactKeys));
 
     return Logger.make((logOptions) => {
-      const formatted = Logger.formatStructured.log(logOptions);
       const parentSpan = Context.getOption(logOptions.fiber.context, Tracer.ParentSpan);
 
       const payload: StructuredLogPayload = {
         time: logOptions.date.toISOString(),
         level: logOptions.logLevel,
-        message: String(formatted.message),
+        message: formatLogMessage(logOptions.message),
       };
 
-      Option.match(service, {
-        onNone: () => {},
-        onSome: (name) => {
-          payload.service = name;
-        },
-      });
+      if (logOptions.cause.reasons.length > 0) {
+        payload.cause = Cause.pretty(logOptions.cause);
+      }
 
-      Option.match(parentSpan, {
-        onNone: () => {},
-        onSome: (span) => {
-          payload.trace_id = span.traceId;
+      if (Option.isSome(service)) {
+        payload.service = service.value;
+      }
 
-          if (verbosity === "verbose") {
-            payload.span_id = span.spanId;
-          }
-        },
-      });
+      if (Option.isSome(parentSpan)) {
+        payload.trace_id = parentSpan.value.traceId;
+
+        if (verbosity === "verbose") {
+          payload.span_id = parentSpan.value.spanId;
+        }
+      }
 
       if (verbosity === "verbose") {
         payload.fiber_id = String(logOptions.fiber.id);
 
-        const annotations = collectRedactedAnnotations(
+        const annotations = collectRedactedAnnotationsRecord(
           logOptions.fiber.getRef(References.CurrentLogAnnotations),
           redactedKeys,
         );
 
-        Option.match(annotations, {
-          onNone: () => {},
-          onSome: (map) => {
-            payload.annotations = Object.fromEntries(map);
-          },
-        });
+        if (Option.isSome(annotations)) {
+          payload.annotations = annotations.value;
+        }
       }
 
       return JSON.stringify(payload);
@@ -301,6 +419,13 @@ export const currentTraceId: Effect.Effect<Option.Option<string>> = Effect.servi
   Tracer.ParentSpan,
 ).pipe(Effect.map(Option.map((span) => span.traceId)));
 
+export const withCorrelation =
+  (fields: CorrelationFields) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    HashMap.isEmpty(fields)
+      ? effect
+      : Effect.annotateLogs(effect, Object.fromEntries(HashMap.entries(fields)));
+
 export const Observability = {
   layer: (options: ObservabilityOptions): Layer.Layer<never> =>
     Match.value(options.mode).pipe(
@@ -311,9 +436,5 @@ export const Observability = {
       Match.exhaustive,
     ),
   currentTraceId,
+  withCorrelation,
 } as const;
-
-export const withCorrelation =
-  (fields: CorrelationFields) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    Effect.annotateLogs(effect, Object.fromEntries(HashMap.entries(fields)));

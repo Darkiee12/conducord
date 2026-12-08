@@ -5,7 +5,7 @@ import type {
   InteractionResponseInput,
   ModalInput,
 } from "effecord/interactions";
-import type { AckPolicyViolationError, ResponderError } from "../errors";
+import type { AckPolicyViolationError, ResponderError } from "#errors";
 
 export type RenderableMessagePayload = InteractionResponseInput;
 

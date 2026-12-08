@@ -9,7 +9,15 @@
     "jsxImportSource": "conducord/ui",
     "paths": {
       "conducord/ui": ["./src/ui/index.ts"],
-      "conducord/ui/*": ["./src/ui/*"]
+      "conducord/ui/*": ["./src/ui/*"],
+      "#app": ["./src/app.ts"],
+      "#errors": ["./src/errors.ts"],
+      "#registry": ["./src/registry.ts"],
+      "#observability": ["./src/observability/index.ts"],
+      "#bot/*": ["./src/bot/*.ts"],
+      "#custom-id/*": ["./src/custom-id/*.ts"],
+      "#runtime/*": ["./src/runtime/*.ts"],
+      "#ui/*": ["./src/ui/*.ts"]
     },
     "allowJs": true,
     "types": ["bun"],

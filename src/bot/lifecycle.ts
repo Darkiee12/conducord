@@ -32,6 +32,7 @@ import {
 } from "effecord/model/interaction";
 import { DiscordRest, type CreateInteractionResponseBody } from "effecord/rest";
 import { Invocation, SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
+import type { SlashOptionError } from "#bot/options";
 import type { AckPolicy, AllResponders, CommandTrigger } from "#bot/primitives";
 import {
   DeferredResponder,
@@ -57,7 +58,8 @@ export type LifecycleError =
   | RouteNotFoundError
   | CustomIdDecodeError
   | AckPolicyViolationError
-  | ResponderError;
+  | ResponderError
+  | SlashOptionError;
 
 export interface ErrorFormatterContext<E = never> {
   readonly cause: Cause.Cause<E | LifecycleError>;
@@ -126,133 +128,136 @@ const resolveRolePart = (resolved: Option.Option<ResolvedData>, id: bigint) =>
     id,
   );
 
-const extractSlashOptionMap = (
+const appendSlashOptions = (
+  target: HashMap.HashMap<string, SlashOptionValue>,
+  items: ReadonlyArray<ApplicationCommandInteractionDataOption>,
+  resolved: Option.Option<ResolvedData>,
+): void => {
+  for (const option of items) {
+    switch (option.type) {
+      case ApplicationCommandOptionType.enums.String:
+        HashMap.set(target, option.name, SlashOptionValue.String({ value: option.value }));
+        break;
+      case ApplicationCommandOptionType.enums.Integer:
+        if (Predicate.isNumber(option.value)) {
+          HashMap.set(target, option.name, SlashOptionValue.Integer({ value: option.value }));
+        }
+
+        break;
+      case ApplicationCommandOptionType.enums.Number:
+        if (Predicate.isNumber(option.value)) {
+          HashMap.set(target, option.name, SlashOptionValue.Number({ value: option.value }));
+        }
+
+        break;
+      case ApplicationCommandOptionType.enums.Boolean:
+        HashMap.set(target, option.name, SlashOptionValue.Boolean({ value: option.value }));
+        break;
+      case ApplicationCommandOptionType.enums.User:
+        HashMap.set(
+          target,
+          option.name,
+          SlashOptionValue.User({
+            value: {
+              id: option.value,
+              ...resolveUserParts(resolved, option.value),
+            },
+          }),
+        );
+        break;
+      case ApplicationCommandOptionType.enums.Channel:
+        HashMap.set(
+          target,
+          option.name,
+          SlashOptionValue.Channel({
+            value: {
+              id: option.value,
+              channel: lookupResolved(
+                Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.channels)),
+                option.value,
+              ),
+            },
+          }),
+        );
+        break;
+      case ApplicationCommandOptionType.enums.Role:
+        HashMap.set(
+          target,
+          option.name,
+          SlashOptionValue.Role({
+            value: {
+              id: option.value,
+              role: resolveRolePart(resolved, option.value),
+            },
+          }),
+        );
+        break;
+      case ApplicationCommandOptionType.enums.Mentionable:
+        HashMap.set(
+          target,
+          option.name,
+          SlashOptionValue.Mentionable({
+            value: {
+              id: option.value,
+              ...resolveUserParts(resolved, option.value),
+              role: resolveRolePart(resolved, option.value),
+            },
+          }),
+        );
+        break;
+      case ApplicationCommandOptionType.enums.Attachment:
+        HashMap.set(
+          target,
+          option.name,
+          SlashOptionValue.Attachment({
+            value: {
+              id: option.value,
+              attachment: lookupResolved(
+                Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.attachments)),
+                option.value,
+              ),
+            },
+          }),
+        );
+        break;
+      case ApplicationCommandOptionType.enums.SubCommand:
+      case ApplicationCommandOptionType.enums.SubCommandGroup:
+        Option.match(Option.fromUndefinedOr(option.options), {
+          onNone: () => {},
+          onSome: (nested) => {
+            appendSlashOptions(target, nested, resolved);
+          },
+        });
+        break;
+    }
+  }
+};
+
+const flattenSlashOptions = (
   options: Option.Option<ReadonlyArray<ApplicationCommandInteractionDataOption>>,
   resolved: Option.Option<ResolvedData>,
 ): SlashOptionMap =>
   Option.match(options, {
     onNone: () => HashMap.empty(),
     onSome: (items) => {
-      let acc: SlashOptionMap = HashMap.empty();
+      const mutable = HashMap.beginMutation(HashMap.empty<string, SlashOptionValue>());
 
-      for (const option of items) {
-        switch (option.type) {
-          case ApplicationCommandOptionType.enums.String:
-            acc = HashMap.set(acc, option.name, SlashOptionValue.String({ value: option.value }));
-            break;
-          case ApplicationCommandOptionType.enums.Integer:
-            if (Predicate.isNumber(option.value)) {
-              acc = HashMap.set(
-                acc,
-                option.name,
-                SlashOptionValue.Integer({ value: option.value }),
-              );
-            }
+      appendSlashOptions(mutable, items, resolved);
 
-            break;
-          case ApplicationCommandOptionType.enums.Number:
-            if (Predicate.isNumber(option.value)) {
-              acc = HashMap.set(acc, option.name, SlashOptionValue.Number({ value: option.value }));
-            }
-
-            break;
-          case ApplicationCommandOptionType.enums.Boolean:
-            acc = HashMap.set(acc, option.name, SlashOptionValue.Boolean({ value: option.value }));
-            break;
-          case ApplicationCommandOptionType.enums.User:
-            acc = HashMap.set(
-              acc,
-              option.name,
-              SlashOptionValue.User({
-                value: {
-                  id: option.value,
-                  ...resolveUserParts(resolved, option.value),
-                },
-              }),
-            );
-            break;
-          case ApplicationCommandOptionType.enums.Channel:
-            acc = HashMap.set(
-              acc,
-              option.name,
-              SlashOptionValue.Channel({
-                value: {
-                  id: option.value,
-                  channel: lookupResolved(
-                    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.channels)),
-                    option.value,
-                  ),
-                },
-              }),
-            );
-            break;
-          case ApplicationCommandOptionType.enums.Role:
-            acc = HashMap.set(
-              acc,
-              option.name,
-              SlashOptionValue.Role({
-                value: {
-                  id: option.value,
-                  role: resolveRolePart(resolved, option.value),
-                },
-              }),
-            );
-            break;
-          case ApplicationCommandOptionType.enums.Mentionable:
-            acc = HashMap.set(
-              acc,
-              option.name,
-              SlashOptionValue.Mentionable({
-                value: {
-                  id: option.value,
-                  ...resolveUserParts(resolved, option.value),
-                  role: resolveRolePart(resolved, option.value),
-                },
-              }),
-            );
-            break;
-          case ApplicationCommandOptionType.enums.Attachment:
-            acc = HashMap.set(
-              acc,
-              option.name,
-              SlashOptionValue.Attachment({
-                value: {
-                  id: option.value,
-                  attachment: lookupResolved(
-                    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.attachments)),
-                    option.value,
-                  ),
-                },
-              }),
-            );
-            break;
-          case ApplicationCommandOptionType.enums.SubCommand:
-          case ApplicationCommandOptionType.enums.SubCommandGroup: {
-            const nested = extractSlashOptionMap(Option.fromUndefinedOr(option.options), resolved);
-
-            for (const [key, val] of HashMap.entries(nested)) {
-              acc = HashMap.set(acc, key, val);
-            }
-
-            break;
-          }
-        }
-      }
-
-      return acc;
+      return HashMap.endMutation(mutable);
     },
   });
 
-const resolveCommandTrigger = (type: ApplicationCommandType): CommandTrigger => {
+const resolveCommandTrigger = (type: ApplicationCommandType): Option.Option<CommandTrigger> => {
   switch (type) {
     case ApplicationCommandType.enums.ChatInput:
-      return "slash";
+      return Option.some("slash");
     case ApplicationCommandType.enums.User:
-      return "user-menu";
+      return Option.some("user-menu");
     case ApplicationCommandType.enums.Message:
-      return "message-menu";
+      return Option.some("message-menu");
     case ApplicationCommandType.enums.PrimaryEntryPoint:
-      return "slash";
+      return Option.none();
   }
 };
 
@@ -277,7 +282,7 @@ const buildCommandInvocation = (interaction: ApplicationCommandInteraction): Inv
 
   const slashOptions =
     data.type === ApplicationCommandType.enums.ChatInput
-      ? extractSlashOptionMap(
+      ? flattenSlashOptions(
           Option.fromUndefinedOr(data.options),
           Option.fromUndefinedOr(data.resolved),
         )
@@ -495,7 +500,12 @@ const correlationFieldsFor = (interaction: Interaction, routeKey: string): Corre
   );
 
   if ("guildId" in interaction) {
-    fields = HashMap.set(fields, "guild_id", String(interaction.guildId));
+    Option.match(Option.fromUndefinedOr(interaction.guildId), {
+      onNone: () => {},
+      onSome: (guildId) => {
+        fields = HashMap.set(fields, "guild_id", String(guildId));
+      },
+    });
   }
 
   Option.match(interactionUser(interaction), {
@@ -526,8 +536,14 @@ const resolveInteractionRoute = <E, R>(
   switch (interaction.type) {
     case InteractionType.enums.ApplicationCommand: {
       const cmdInteraction: ApplicationCommandInteraction = interaction;
-      const trigger = resolveCommandTrigger(cmdInteraction.data.type);
+      const triggerOption = resolveCommandTrigger(cmdInteraction.data.type);
       const name = cmdInteraction.data.name;
+
+      if (Option.isNone(triggerOption)) {
+        return Effect.fail(new RouteNotFoundError({ routeKey: `primary-entry-point:${name}` }));
+      }
+
+      const trigger = triggerOption.value;
       const matched = registry.findCommand(trigger, name);
 
       if (Option.isNone(matched)) {
@@ -664,6 +680,15 @@ export const InteractionDispatcher = {
               }),
             );
 
+          const recordImmediateMetrics = Clock.currentTimeMillis.pipe(
+            Effect.flatMap((endedAt) =>
+              Effect.all([
+                Metric.update(ConducordMetrics.interactionsTotal, 1),
+                Metric.update(ConducordMetrics.interactionDurationMs, endedAt - startedAt),
+              ]).pipe(Effect.asVoid),
+            ),
+          );
+
           yield* terminal().pipe(
             withCorrelation(correlation),
             Effect.withSpan("conducord.interaction", {
@@ -672,13 +697,10 @@ export const InteractionDispatcher = {
                 ack_policy: resolved.ackPolicy,
               },
             }),
+            Effect.ensuring(recordImmediateMetrics),
           );
 
           const captured = yield* Ref.get(responseRef);
-          const elapsed = (yield* Clock.currentTimeMillis) - startedAt;
-
-          yield* Metric.update(ConducordMetrics.interactionsTotal, 1);
-          yield* Metric.update(ConducordMetrics.interactionDurationMs, elapsed);
 
           if (Option.isNone(captured)) {
             return yield* new AckPolicyViolationError({

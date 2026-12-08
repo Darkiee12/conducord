@@ -1,4 +1,4 @@
-import { HashMap, Option } from "effect";
+import { Data, Effect, HashMap, Option } from "effect";
 import type {
   NumericOptionChoice,
   ResolvedAttachmentOption,
@@ -14,15 +14,26 @@ import {
   type ApplicationCommandOption,
 } from "effecord/model/interaction";
 import { SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
+import type { CommandDescription, ValidCommandDescription } from "#bot/metadata";
 
-export interface BaseOptionConfig<Required extends boolean = false> {
-  readonly description: string;
+export class SlashOptionError extends Data.TaggedError("SlashOptionError")<{
+  readonly optionName: string;
+  readonly expectedKind: AnyCommandOptionDescriptor["kind"];
+  readonly reason: string;
+}> {}
+
+export interface BaseOptionConfig<
+  Required extends boolean = false,
+  Desc extends string = CommandDescription,
+> {
+  readonly description: Desc & ValidCommandDescription<Desc>;
   readonly required?: Required;
 }
 
 export interface StringOptionConfig<
   Required extends boolean = false,
-> extends BaseOptionConfig<Required> {
+  Desc extends string = CommandDescription,
+> extends BaseOptionConfig<Required, Desc> {
   readonly minLength?: number;
   readonly maxLength?: number;
   readonly choices?: ReadonlyArray<StringOptionChoice>;
@@ -31,7 +42,8 @@ export interface StringOptionConfig<
 
 export interface IntegerOptionConfig<
   Required extends boolean = false,
-> extends BaseOptionConfig<Required> {
+  Desc extends string = CommandDescription,
+> extends BaseOptionConfig<Required, Desc> {
   readonly minValue?: number;
   readonly maxValue?: number;
   readonly choices?: ReadonlyArray<NumericOptionChoice>;
@@ -40,28 +52,45 @@ export interface IntegerOptionConfig<
 
 export interface NumberOptionConfig<
   Required extends boolean = false,
-> extends BaseOptionConfig<Required> {
+  Desc extends string = CommandDescription,
+> extends BaseOptionConfig<Required, Desc> {
   readonly minValue?: number;
   readonly maxValue?: number;
   readonly choices?: ReadonlyArray<NumericOptionChoice>;
   readonly autocomplete?: boolean;
 }
 
-export type BooleanOptionConfig<Required extends boolean = false> = BaseOptionConfig<Required>;
+export type BooleanOptionConfig<
+  Required extends boolean = false,
+  Desc extends string = CommandDescription,
+> = BaseOptionConfig<Required, Desc>;
 
-export type UserOptionConfig<Required extends boolean = false> = BaseOptionConfig<Required>;
+export type UserOptionConfig<
+  Required extends boolean = false,
+  Desc extends string = CommandDescription,
+> = BaseOptionConfig<Required, Desc>;
 
 export interface ChannelOptionConfig<
   Required extends boolean = false,
-> extends BaseOptionConfig<Required> {
+  Desc extends string = CommandDescription,
+> extends BaseOptionConfig<Required, Desc> {
   readonly channelTypes?: ReadonlyArray<ChannelType>;
 }
 
-export type RoleOptionConfig<Required extends boolean = false> = BaseOptionConfig<Required>;
+export type RoleOptionConfig<
+  Required extends boolean = false,
+  Desc extends string = CommandDescription,
+> = BaseOptionConfig<Required, Desc>;
 
-export type MentionableOptionConfig<Required extends boolean = false> = BaseOptionConfig<Required>;
+export type MentionableOptionConfig<
+  Required extends boolean = false,
+  Desc extends string = CommandDescription,
+> = BaseOptionConfig<Required, Desc>;
 
-export type AttachmentOptionConfig<Required extends boolean = false> = BaseOptionConfig<Required>;
+export type AttachmentOptionConfig<
+  Required extends boolean = false,
+  Desc extends string = CommandDescription,
+> = BaseOptionConfig<Required, Desc>;
 
 export interface BaseOptionDescriptor<Required extends boolean> {
   readonly description: string;
@@ -178,12 +207,23 @@ export type InferCommandOptions<Opts extends CommandOptionsSchema> = {
 const normalizeRequired = (required: boolean | undefined): boolean =>
   Option.getOrElse(Option.fromUndefinedOr(required), () => false);
 
-function makeStringOption(
-  config: StringOptionConfig<true> & { readonly required: true },
+function makeStringOption<const Desc extends string>(
+  config: StringOptionConfig<true, Desc> & { readonly required: true },
 ): StringOptionDescriptor<true>;
-function makeStringOption(config: StringOptionConfig<false>): StringOptionDescriptor<false>;
-function makeStringOption(config: StringOptionConfig<boolean>): StringOptionDescriptor<boolean>;
-function makeStringOption(config: StringOptionConfig<boolean>): StringOptionDescriptor<boolean> {
+function makeStringOption<const Desc extends string>(
+  config: StringOptionConfig<false, Desc>,
+): StringOptionDescriptor<false>;
+function makeStringOption<const Desc extends string>(
+  config: StringOptionConfig<boolean, Desc>,
+): StringOptionDescriptor<boolean>;
+function makeStringOption(config: {
+  readonly description: string;
+  readonly required?: boolean;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly choices?: ReadonlyArray<StringOptionChoice>;
+  readonly autocomplete?: boolean;
+}): StringOptionDescriptor<boolean> {
   return {
     kind: "string",
     description: config.description,
@@ -195,12 +235,23 @@ function makeStringOption(config: StringOptionConfig<boolean>): StringOptionDesc
   };
 }
 
-function makeIntegerOption(
-  config: IntegerOptionConfig<true> & { readonly required: true },
+function makeIntegerOption<const Desc extends string>(
+  config: IntegerOptionConfig<true, Desc> & { readonly required: true },
 ): IntegerOptionDescriptor<true>;
-function makeIntegerOption(config: IntegerOptionConfig<false>): IntegerOptionDescriptor<false>;
-function makeIntegerOption(config: IntegerOptionConfig<boolean>): IntegerOptionDescriptor<boolean>;
-function makeIntegerOption(config: IntegerOptionConfig<boolean>): IntegerOptionDescriptor<boolean> {
+function makeIntegerOption<const Desc extends string>(
+  config: IntegerOptionConfig<false, Desc>,
+): IntegerOptionDescriptor<false>;
+function makeIntegerOption<const Desc extends string>(
+  config: IntegerOptionConfig<boolean, Desc>,
+): IntegerOptionDescriptor<boolean>;
+function makeIntegerOption(config: {
+  readonly description: string;
+  readonly required?: boolean;
+  readonly minValue?: number;
+  readonly maxValue?: number;
+  readonly choices?: ReadonlyArray<NumericOptionChoice>;
+  readonly autocomplete?: boolean;
+}): IntegerOptionDescriptor<boolean> {
   return {
     kind: "integer",
     description: config.description,
@@ -212,12 +263,23 @@ function makeIntegerOption(config: IntegerOptionConfig<boolean>): IntegerOptionD
   };
 }
 
-function makeNumberOption(
-  config: NumberOptionConfig<true> & { readonly required: true },
+function makeNumberOption<const Desc extends string>(
+  config: NumberOptionConfig<true, Desc> & { readonly required: true },
 ): NumberOptionDescriptor<true>;
-function makeNumberOption(config: NumberOptionConfig<false>): NumberOptionDescriptor<false>;
-function makeNumberOption(config: NumberOptionConfig<boolean>): NumberOptionDescriptor<boolean>;
-function makeNumberOption(config: NumberOptionConfig<boolean>): NumberOptionDescriptor<boolean> {
+function makeNumberOption<const Desc extends string>(
+  config: NumberOptionConfig<false, Desc>,
+): NumberOptionDescriptor<false>;
+function makeNumberOption<const Desc extends string>(
+  config: NumberOptionConfig<boolean, Desc>,
+): NumberOptionDescriptor<boolean>;
+function makeNumberOption(config: {
+  readonly description: string;
+  readonly required?: boolean;
+  readonly minValue?: number;
+  readonly maxValue?: number;
+  readonly choices?: ReadonlyArray<NumericOptionChoice>;
+  readonly autocomplete?: boolean;
+}): NumberOptionDescriptor<boolean> {
   return {
     kind: "number",
     description: config.description,
@@ -229,12 +291,19 @@ function makeNumberOption(config: NumberOptionConfig<boolean>): NumberOptionDesc
   };
 }
 
-function makeBooleanOption(
-  config: BooleanOptionConfig<true> & { readonly required: true },
+function makeBooleanOption<const Desc extends string>(
+  config: BooleanOptionConfig<true, Desc> & { readonly required: true },
 ): BooleanOptionDescriptor<true>;
-function makeBooleanOption(config: BooleanOptionConfig<false>): BooleanOptionDescriptor<false>;
-function makeBooleanOption(config: BooleanOptionConfig<boolean>): BooleanOptionDescriptor<boolean>;
-function makeBooleanOption(config: BooleanOptionConfig<boolean>): BooleanOptionDescriptor<boolean> {
+function makeBooleanOption<const Desc extends string>(
+  config: BooleanOptionConfig<false, Desc>,
+): BooleanOptionDescriptor<false>;
+function makeBooleanOption<const Desc extends string>(
+  config: BooleanOptionConfig<boolean, Desc>,
+): BooleanOptionDescriptor<boolean>;
+function makeBooleanOption(config: {
+  readonly description: string;
+  readonly required?: boolean;
+}): BooleanOptionDescriptor<boolean> {
   return {
     kind: "boolean",
     description: config.description,
@@ -242,12 +311,19 @@ function makeBooleanOption(config: BooleanOptionConfig<boolean>): BooleanOptionD
   };
 }
 
-function makeUserOption(
-  config: UserOptionConfig<true> & { readonly required: true },
+function makeUserOption<const Desc extends string>(
+  config: UserOptionConfig<true, Desc> & { readonly required: true },
 ): UserOptionDescriptor<true>;
-function makeUserOption(config: UserOptionConfig<false>): UserOptionDescriptor<false>;
-function makeUserOption(config: UserOptionConfig<boolean>): UserOptionDescriptor<boolean>;
-function makeUserOption(config: UserOptionConfig<boolean>): UserOptionDescriptor<boolean> {
+function makeUserOption<const Desc extends string>(
+  config: UserOptionConfig<false, Desc>,
+): UserOptionDescriptor<false>;
+function makeUserOption<const Desc extends string>(
+  config: UserOptionConfig<boolean, Desc>,
+): UserOptionDescriptor<boolean>;
+function makeUserOption(config: {
+  readonly description: string;
+  readonly required?: boolean;
+}): UserOptionDescriptor<boolean> {
   return {
     kind: "user",
     description: config.description,
@@ -255,12 +331,20 @@ function makeUserOption(config: UserOptionConfig<boolean>): UserOptionDescriptor
   };
 }
 
-function makeChannelOption(
-  config: ChannelOptionConfig<true> & { readonly required: true },
+function makeChannelOption<const Desc extends string>(
+  config: ChannelOptionConfig<true, Desc> & { readonly required: true },
 ): ChannelOptionDescriptor<true>;
-function makeChannelOption(config: ChannelOptionConfig<false>): ChannelOptionDescriptor<false>;
-function makeChannelOption(config: ChannelOptionConfig<boolean>): ChannelOptionDescriptor<boolean>;
-function makeChannelOption(config: ChannelOptionConfig<boolean>): ChannelOptionDescriptor<boolean> {
+function makeChannelOption<const Desc extends string>(
+  config: ChannelOptionConfig<false, Desc>,
+): ChannelOptionDescriptor<false>;
+function makeChannelOption<const Desc extends string>(
+  config: ChannelOptionConfig<boolean, Desc>,
+): ChannelOptionDescriptor<boolean>;
+function makeChannelOption(config: {
+  readonly description: string;
+  readonly required?: boolean;
+  readonly channelTypes?: ReadonlyArray<ChannelType>;
+}): ChannelOptionDescriptor<boolean> {
   return {
     kind: "channel",
     description: config.description,
@@ -269,12 +353,19 @@ function makeChannelOption(config: ChannelOptionConfig<boolean>): ChannelOptionD
   };
 }
 
-function makeRoleOption(
-  config: RoleOptionConfig<true> & { readonly required: true },
+function makeRoleOption<const Desc extends string>(
+  config: RoleOptionConfig<true, Desc> & { readonly required: true },
 ): RoleOptionDescriptor<true>;
-function makeRoleOption(config: RoleOptionConfig<false>): RoleOptionDescriptor<false>;
-function makeRoleOption(config: RoleOptionConfig<boolean>): RoleOptionDescriptor<boolean>;
-function makeRoleOption(config: RoleOptionConfig<boolean>): RoleOptionDescriptor<boolean> {
+function makeRoleOption<const Desc extends string>(
+  config: RoleOptionConfig<false, Desc>,
+): RoleOptionDescriptor<false>;
+function makeRoleOption<const Desc extends string>(
+  config: RoleOptionConfig<boolean, Desc>,
+): RoleOptionDescriptor<boolean>;
+function makeRoleOption(config: {
+  readonly description: string;
+  readonly required?: boolean;
+}): RoleOptionDescriptor<boolean> {
   return {
     kind: "role",
     description: config.description,
@@ -282,18 +373,19 @@ function makeRoleOption(config: RoleOptionConfig<boolean>): RoleOptionDescriptor
   };
 }
 
-function makeMentionableOption(
-  config: MentionableOptionConfig<true> & { readonly required: true },
+function makeMentionableOption<const Desc extends string>(
+  config: MentionableOptionConfig<true, Desc> & { readonly required: true },
 ): MentionableOptionDescriptor<true>;
-function makeMentionableOption(
-  config: MentionableOptionConfig<false>,
+function makeMentionableOption<const Desc extends string>(
+  config: MentionableOptionConfig<false, Desc>,
 ): MentionableOptionDescriptor<false>;
-function makeMentionableOption(
-  config: MentionableOptionConfig<boolean>,
+function makeMentionableOption<const Desc extends string>(
+  config: MentionableOptionConfig<boolean, Desc>,
 ): MentionableOptionDescriptor<boolean>;
-function makeMentionableOption(
-  config: MentionableOptionConfig<boolean>,
-): MentionableOptionDescriptor<boolean> {
+function makeMentionableOption(config: {
+  readonly description: string;
+  readonly required?: boolean;
+}): MentionableOptionDescriptor<boolean> {
   return {
     kind: "mentionable",
     description: config.description,
@@ -301,36 +393,25 @@ function makeMentionableOption(
   };
 }
 
-function makeAttachmentOption(
-  config: AttachmentOptionConfig<true> & { readonly required: true },
+function makeAttachmentOption<const Desc extends string>(
+  config: AttachmentOptionConfig<true, Desc> & { readonly required: true },
 ): AttachmentOptionDescriptor<true>;
-function makeAttachmentOption(
-  config: AttachmentOptionConfig<false>,
+function makeAttachmentOption<const Desc extends string>(
+  config: AttachmentOptionConfig<false, Desc>,
 ): AttachmentOptionDescriptor<false>;
-function makeAttachmentOption(
-  config: AttachmentOptionConfig<boolean>,
+function makeAttachmentOption<const Desc extends string>(
+  config: AttachmentOptionConfig<boolean, Desc>,
 ): AttachmentOptionDescriptor<boolean>;
-function makeAttachmentOption(
-  config: AttachmentOptionConfig<boolean>,
-): AttachmentOptionDescriptor<boolean> {
+function makeAttachmentOption(config: {
+  readonly description: string;
+  readonly required?: boolean;
+}): AttachmentOptionDescriptor<boolean> {
   return {
     kind: "attachment",
     description: config.description,
     required: normalizeRequired(config.required),
   };
 }
-
-export const CommandOption = {
-  string: makeStringOption,
-  integer: makeIntegerOption,
-  number: makeNumberOption,
-  boolean: makeBooleanOption,
-  user: makeUserOption,
-  channel: makeChannelOption,
-  role: makeRoleOption,
-  mentionable: makeMentionableOption,
-  attachment: makeAttachmentOption,
-} as const;
 
 interface MutableStringCommandOption {
   type: typeof ApplicationCommandOptionType.enums.String;
@@ -571,34 +652,65 @@ const matchOptionValue = (
 export function extractSlashOptions<Opts extends CommandOptionsSchema>(
   rawOptions: SlashOptionMap,
   schema: Option.Option<Opts>,
-): InferCommandOptions<Opts>;
+): Effect.Effect<InferCommandOptions<Opts>, SlashOptionError>;
 export function extractSlashOptions(
   rawOptions: SlashOptionMap,
   schema: Option.Option<CommandOptionsSchema>,
-): { readonly [K: string]: ExtractedOptionValue } {
+): Effect.Effect<{ readonly [K: string]: ExtractedOptionValue }, SlashOptionError> {
   return Option.match(schema, {
-    onNone: () => ({}),
-    onSome: (opts) => {
-      const entries: Array<[string, ExtractedOptionValue]> = [];
+    onNone: () => Effect.succeed({}),
+    onSome: (opts) =>
+      Effect.suspend(() => {
+        const entries: Array<[string, ExtractedOptionValue]> = [];
 
-      for (const [name, descriptor] of Object.entries(opts)) {
-        const matched = Option.flatMap(HashMap.get(rawOptions, name), (raw) =>
-          matchOptionValue(descriptor, raw),
-        );
+        for (const [name, descriptor] of Object.entries(opts)) {
+          const rawOption = HashMap.get(rawOptions, name);
+          const matched = Option.flatMap(rawOption, (raw) => matchOptionValue(descriptor, raw));
 
-        if (descriptor.required) {
-          Option.match(matched, {
-            onNone: () => {},
-            onSome: (value) => {
-              entries.push([name, value]);
-            },
-          });
-        } else {
-          entries.push([name, matched]);
+          if (descriptor.required) {
+            if (Option.isNone(matched)) {
+              return Effect.fail(
+                new SlashOptionError({
+                  optionName: name,
+                  expectedKind: descriptor.kind,
+                  reason: Option.isNone(rawOption)
+                    ? `Missing required slash option: ${name}`
+                    : `Slash option ${name} did not match expected type ${descriptor.kind}`,
+                }),
+              );
+            }
+
+            entries.push([name, matched.value]);
+          } else {
+            if (Option.isSome(rawOption) && Option.isNone(matched)) {
+              return Effect.fail(
+                new SlashOptionError({
+                  optionName: name,
+                  expectedKind: descriptor.kind,
+                  reason: `Slash option ${name} did not match expected type ${descriptor.kind}`,
+                }),
+              );
+            }
+
+            entries.push([name, matched]);
+          }
         }
-      }
 
-      return Object.fromEntries(entries);
-    },
+        return Effect.succeed(Object.fromEntries(entries));
+      }),
   });
 }
+
+export const CommandOption = {
+  string: makeStringOption,
+  integer: makeIntegerOption,
+  number: makeNumberOption,
+  boolean: makeBooleanOption,
+  user: makeUserOption,
+  channel: makeChannelOption,
+  role: makeRoleOption,
+  mentionable: makeMentionableOption,
+  attachment: makeAttachmentOption,
+  compile: compileCommandOptions,
+  extract: extractSlashOptions,
+} as const;

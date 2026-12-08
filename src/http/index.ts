@@ -1,4 +1,11 @@
-import { Effect, Layer, Option } from "effect";
+import type { Effect, Scope } from "effect";
+import { Layer, Option } from "effect";
+import type {
+  FindMyWay,
+  HttpServerError,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import { HttpRouter } from "effect/http";
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
@@ -32,10 +39,25 @@ export interface HttpEdgeLayerOptions<Rpcs extends Rpc.Any, RawE = never, RawR =
   readonly group: RpcGroup.RpcGroup<Rpcs>;
   readonly rpcPath?: HttpRouter.PathInput;
   readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
+  readonly strict?: boolean;
 }
 
-export interface HttpEdgeWebOptions {
+export interface HttpEdgeWebOptions<R = never, HE = never, HR = never> {
   readonly disableLogger?: boolean;
+  readonly memoMap?: Layer.MemoMap;
+  readonly routerConfig?: Partial<FindMyWay.RouterConfig>;
+  readonly middleware?: (
+    effect: Effect.Effect<
+      HttpServerResponse.HttpServerResponse,
+      | HttpRouter.Request.Only<"Error", R>
+      | HttpRouter.Request.Only<"GlobalError", R>
+      | HttpServerError.HttpServerError,
+      | Scope.Scope
+      | HttpServerRequest.HttpServerRequest
+      | HttpRouter.Request.Only<"Requires", R>
+      | HttpRouter.Request.Only<"GlobalRequires", R>
+    >,
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse, HE, HR | HttpRouter.GlobalProvided>;
 }
 
 export interface HttpEdgeHandler {
@@ -53,12 +75,18 @@ export const HttpEdge = {
       (): HttpRouter.PathInput => "/api/rpc",
     );
 
+    const strict = Option.fromUndefinedOr(options.strict);
+
     const rpcLayer = RpcServer.layerHttp({
       group: options.group,
       path: rpcPath,
       protocol: "http",
       spanPrefix: "conducord.rpc",
-    }).pipe(Layer.provide(RpcSerialization.layerJsonRpc()));
+    }).pipe(
+      Layer.provide(
+        RpcSerialization.layerJsonRpc(Option.isSome(strict) ? { strict: strict.value } : undefined),
+      ),
+    );
 
     const rawLayer = Option.match(Option.fromUndefinedOr(options.rawRoutes), {
       onNone: () => Layer.empty,
@@ -68,17 +96,39 @@ export const HttpEdge = {
     return Layer.mergeAll(rpcLayer, rawLayer);
   },
 
-  toWebHandler: <E = never>(
-    appLayer: Layer.Layer<HttpRouter.HttpRouter, E, never>,
-    options: HttpEdgeWebOptions = {},
+  toWebHandler: <
+    A,
+    E,
+    R extends
+      | HttpRouter.HttpRouter
+      | HttpRouter.Request<"Requires", A | Scope.Scope | HttpServerRequest.HttpServerRequest>
+      | HttpRouter.Request<"GlobalRequires", A | Scope.Scope | HttpServerRequest.HttpServerRequest>
+      | HttpRouter.Request<"Error", unknown>
+      | HttpRouter.Request<"GlobalError", unknown>,
+    HE = never,
+  >(
+    appLayer: Layer.Layer<A, E, R>,
+    options: HttpEdgeWebOptions<R, HE, never> = {},
   ): HttpEdgeHandler => {
     const disableLogger = Option.getOrElse(
       Option.fromUndefinedOr(options.disableLogger),
       () => false,
     );
 
-    const web = HttpRouter.toWebHandler(appLayer, {
-      disableLogger,
+    const web = Option.match(Option.fromUndefinedOr(options.middleware), {
+      onNone: () =>
+        HttpRouter.toWebHandler<A, E, R, HE, never, never>(appLayer, {
+          disableLogger,
+          memoMap: options.memoMap,
+          routerConfig: options.routerConfig,
+        }),
+      onSome: (middleware) =>
+        HttpRouter.toWebHandler<A, E, R, HE, never, never>(appLayer, {
+          disableLogger,
+          memoMap: options.memoMap,
+          routerConfig: options.routerConfig,
+          middleware,
+        }),
     });
 
     return {
@@ -88,12 +138,3 @@ export const HttpEdge = {
     };
   },
 } as const;
-
-export const withRpcSpan =
-  (method: string) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    effect.pipe(
-      Effect.withSpan("conducord.rpc", {
-        attributes: { method },
-      }),
-    );
