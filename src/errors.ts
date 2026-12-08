@@ -7,6 +7,9 @@ export const UiValidationErrorCode = Schema.Literals([
   "MAX_V2_COMPONENTS",
   "DUPLICATE_CUSTOM_ID",
   "BUILDER_VALIDATION",
+  "V2_INCOMPATIBLE_FIELDS",
+  "INVALID_NESTING",
+  "INVALID_TEXT_CHILD",
 ]);
 
 export type UiValidationErrorCode = typeof UiValidationErrorCode.Type;

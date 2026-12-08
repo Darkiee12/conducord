@@ -1,6 +1,7 @@
-import { Array as Arr, Effect, HashSet, Match, Option, Result, Schema } from "effect";
+import { Array as Arr, Effect, HashSet, Match, Option, Predicate, Result, Schema } from "effect";
 import { validateMessageComponents, validateModalComponent } from "effecord/builders";
 import type { InteractionResponseMessageOptions } from "effecord/interactions";
+import { EmojiId } from "effecord/model/emoji";
 import {
   ButtonStyle,
   ComponentType,
@@ -8,13 +9,23 @@ import {
   SeparatorSpacing,
   TextInputStyle,
   type ActionRowComponent,
+  type AllowedMentions,
   type ButtonComponent,
+  type ChannelSelectComponent,
   type ContainerChildComponent,
   type ContainerComponent,
+  type Embed,
+  type FileComponent,
   type MediaGalleryComponent,
   type MediaGalleryItem,
+  type MentionableSelectComponent,
   type MessageComponent,
+  type MessageFlag,
+  type PartialComponentEmoji,
+  type RoleSelectComponent,
   type SectionComponent,
+  type SelectDefaultValue,
+  type SelectOption,
   type SeparatorComponent,
   type StringSelectComponent,
   type TextDisplayComponent,
@@ -27,13 +38,20 @@ import { UiValidationError } from "#errors";
 import type {
   ActionRowNode,
   ButtonNode,
+  ChannelSelectNode,
   ContainerNode,
+  FileNode,
   MediaGalleryNode,
+  MentionableSelectNode,
+  MessageNode,
+  RoleSelectNode,
   SectionNode,
+  SelectOptionInput,
   SeparatorNode,
   StringSelectNode,
   TextDisplayNode,
   TextInputNode,
+  UiEmojiInput,
   UiNode,
   UserSelectNode,
 } from "#ui/nodes";
@@ -67,7 +85,64 @@ const isV2Node = (node: UiNode): boolean =>
   node.kind === "Section" ||
   node.kind === "TextDisplay" ||
   node.kind === "Separator" ||
-  node.kind === "MediaGallery";
+  node.kind === "MediaGallery" ||
+  node.kind === "File";
+
+const checkNoNestedMessage = (
+  nodes: ReadonlyArray<UiNode>,
+  path: string,
+): Effect.Effect<void, UiValidationError> =>
+  Effect.gen(function* () {
+    const flat = flattenFragments(nodes);
+
+    for (const [index, node] of flat.entries()) {
+      const nodePath = `${path}[${String(index)}]:${node.kind}`;
+
+      switch (node.kind) {
+        case "Message":
+          return yield* new UiValidationError({
+            code: "INVALID_NESTING",
+            path: nodePath,
+            limit: Option.none(),
+            actual: Option.none(),
+            message:
+              "Message must be the root component and cannot be nested or wrapped in a Fragment.",
+          });
+        case "ActionRow":
+        case "Container":
+        case "Modal":
+          yield* checkNoNestedMessage(node.children, nodePath);
+          break;
+        case "Section":
+          if (node.accessory.kind === "Message") {
+            return yield* new UiValidationError({
+              code: "INVALID_NESTING",
+              path: `${nodePath}.accessory`,
+              limit: Option.none(),
+              actual: Option.none(),
+              message:
+                "Message must be the root component and cannot be used as a Section accessory.",
+            });
+          }
+
+          yield* checkNoNestedMessage(node.children, nodePath);
+          break;
+        case "Button":
+        case "StringSelect":
+        case "UserSelect":
+        case "RoleSelect":
+        case "ChannelSelect":
+        case "MentionableSelect":
+        case "TextInput":
+        case "TextDisplay":
+        case "Separator":
+        case "MediaGallery":
+        case "File":
+        case "Fragment":
+          break;
+      }
+    }
+  });
 
 const countComponentsRecursive = (nodes: ReadonlyArray<UiNode>): number => {
   let total = 0;
@@ -79,6 +154,7 @@ const countComponentsRecursive = (nodes: ReadonlyArray<UiNode>): number => {
       case "ActionRow":
       case "Container":
       case "Modal":
+      case "Message":
         total += countComponentsRecursive(node.children);
         break;
       case "Section":
@@ -87,10 +163,14 @@ const countComponentsRecursive = (nodes: ReadonlyArray<UiNode>): number => {
       case "Button":
       case "StringSelect":
       case "UserSelect":
+      case "RoleSelect":
+      case "ChannelSelect":
+      case "MentionableSelect":
       case "TextInput":
       case "TextDisplay":
       case "Separator":
       case "MediaGallery":
+      case "File":
       case "Fragment":
         break;
     }
@@ -146,12 +226,16 @@ const checkDuplicateCustomIds = (
           break;
         case "StringSelect":
         case "UserSelect":
+        case "RoleSelect":
+        case "ChannelSelect":
+        case "MentionableSelect":
         case "TextInput":
           currentSeen = yield* recordCustomId(node.customId, currentSeen, nodePath);
           break;
         case "ActionRow":
         case "Container":
         case "Modal":
+        case "Message":
           currentSeen = yield* checkDuplicateCustomIds(node.children, currentSeen, nodePath);
           break;
         case "Section":
@@ -168,6 +252,7 @@ const checkDuplicateCustomIds = (
         case "TextDisplay":
         case "Separator":
         case "MediaGallery":
+        case "File":
         case "Fragment":
           break;
       }
@@ -176,11 +261,60 @@ const checkDuplicateCustomIds = (
     return currentSeen;
   });
 
+interface MutablePartialComponentEmoji {
+  id?: EmojiId;
+  name?: string;
+  animated?: boolean;
+}
+
+const decodeEmoji = (
+  emoji: UiEmojiInput,
+  path: string,
+): Effect.Effect<PartialComponentEmoji, UiValidationError> =>
+  Effect.gen(function* () {
+    if (Predicate.isString(emoji)) {
+      return { name: emoji };
+    }
+
+    const payload: MutablePartialComponentEmoji = {};
+    const idOpt = Option.fromUndefinedOr(emoji.id);
+
+    if (Option.isSome(idOpt)) {
+      payload.id = yield* Schema.decodeEffect(EmojiId)(idOpt.value).pipe(
+        Effect.mapError(
+          (err) =>
+            new UiValidationError({
+              code: "BUILDER_VALIDATION",
+              path,
+              limit: Option.none(),
+              actual: Option.none(),
+              message: `Invalid emoji id: ${String(err)}`,
+            }),
+        ),
+      );
+    }
+
+    const nameOpt = Option.fromUndefinedOr(emoji.name);
+
+    if (Option.isSome(nameOpt)) {
+      payload.name = nameOpt.value;
+    }
+
+    const animatedOpt = Option.fromUndefinedOr(emoji.animated);
+
+    if (Option.isSome(animatedOpt)) {
+      payload.animated = animatedOpt.value;
+    }
+
+    return payload;
+  });
+
 interface MutableLinkButtonPayload {
   type: typeof ComponentType.enums.Button;
   style: typeof ButtonStyle.enums.Link;
   url: string;
   label?: string;
+  emoji?: PartialComponentEmoji;
   disabled?: boolean;
 }
 
@@ -200,139 +334,233 @@ interface MutableInteractiveButtonPayload {
     | typeof ButtonStyle.enums.Danger;
   customId: string;
   label?: string;
+  emoji?: PartialComponentEmoji;
   disabled?: boolean;
 }
 
 const buildButtonComponent = (
   node: ButtonNode,
   path: string,
-): Effect.Effect<ButtonComponent, UiValidationError> => {
-  if (node.style === "link") {
-    if (Option.isNone(node.url)) {
-      return Effect.fail(
-        new UiValidationError({
+): Effect.Effect<ButtonComponent, UiValidationError> =>
+  Effect.gen(function* () {
+    if (node.style === "link") {
+      if (Option.isNone(node.url)) {
+        return yield* new UiValidationError({
           code: "BUILDER_VALIDATION",
           path,
           limit: Option.none(),
           actual: Option.none(),
           message: "Link button requires a url.",
-        }),
-      );
+        });
+      }
+
+      const linkBtn: MutableLinkButtonPayload = {
+        type: ComponentType.enums.Button,
+        style: ButtonStyle.enums.Link,
+        url: node.url.value,
+      };
+
+      if (Option.isSome(node.label)) {
+        linkBtn.label = node.label.value;
+      }
+
+      if (Option.isSome(node.emoji)) {
+        linkBtn.emoji = yield* decodeEmoji(node.emoji.value, `${path}.emoji`);
+      }
+
+      if (Option.isSome(node.disabled)) {
+        linkBtn.disabled = node.disabled.value;
+      }
+
+      return linkBtn;
     }
 
-    const linkBtn: MutableLinkButtonPayload = {
-      type: ComponentType.enums.Button,
-      style: ButtonStyle.enums.Link,
-      url: node.url.value,
-    };
-
-    if (Option.isSome(node.label)) {
-      linkBtn.label = node.label.value;
-    }
-
-    if (Option.isSome(node.disabled)) {
-      linkBtn.disabled = node.disabled.value;
-    }
-
-    return Effect.succeed(linkBtn);
-  }
-
-  if (node.style === "premium") {
-    if (Option.isNone(node.skuId)) {
-      return Effect.fail(
-        new UiValidationError({
+    if (node.style === "premium") {
+      if (Option.isNone(node.skuId)) {
+        return yield* new UiValidationError({
           code: "BUILDER_VALIDATION",
           path,
           limit: Option.none(),
           actual: Option.none(),
           message: "Premium button requires a skuId.",
-        }),
+        });
+      }
+
+      const skuId = yield* Schema.decodeEffect(SkuId)(node.skuId.value).pipe(
+        Effect.mapError(
+          (err) =>
+            new UiValidationError({
+              code: "BUILDER_VALIDATION",
+              path,
+              limit: Option.none(),
+              actual: Option.none(),
+              message: `Invalid skuId: ${String(err)}`,
+            }),
+        ),
       );
+
+      const premiumBtn: MutablePremiumButtonPayload = {
+        type: ComponentType.enums.Button,
+        style: ButtonStyle.enums.Premium,
+        skuId,
+      };
+
+      if (Option.isSome(node.disabled)) {
+        premiumBtn.disabled = node.disabled.value;
+      }
+
+      return premiumBtn;
     }
 
-    return Schema.decodeEffect(SkuId)(node.skuId.value).pipe(
-      Effect.mapError(
-        (err) =>
-          new UiValidationError({
-            code: "BUILDER_VALIDATION",
-            path,
-            limit: Option.none(),
-            actual: Option.none(),
-            message: `Invalid skuId: ${String(err)}`,
-          }),
-      ),
-      Effect.map((skuId): ButtonComponent => {
-        const premiumBtn: MutablePremiumButtonPayload = {
-          type: ComponentType.enums.Button,
-          style: ButtonStyle.enums.Premium,
-          skuId,
-        };
-
-        if (Option.isSome(node.disabled)) {
-          premiumBtn.disabled = node.disabled.value;
-        }
-
-        return premiumBtn;
-      }),
-    );
-  }
-
-  if (Option.isNone(node.customId)) {
-    return Effect.fail(
-      new UiValidationError({
+    if (Option.isNone(node.customId)) {
+      return yield* new UiValidationError({
         code: "BUILDER_VALIDATION",
         path,
         limit: Option.none(),
         actual: Option.none(),
         message: "Interactive button requires a customId.",
-      }),
+      });
+    }
+
+    const styleCode = Match.value(node.style).pipe(
+      Match.when("primary", () => ButtonStyle.enums.Primary),
+      Match.when("secondary", () => ButtonStyle.enums.Secondary),
+      Match.when("success", () => ButtonStyle.enums.Success),
+      Match.when("danger", () => ButtonStyle.enums.Danger),
+      Match.exhaustive,
     );
-  }
 
-  const styleCode = Match.value(node.style).pipe(
-    Match.when("primary", () => ButtonStyle.enums.Primary),
-    Match.when("secondary", () => ButtonStyle.enums.Secondary),
-    Match.when("success", () => ButtonStyle.enums.Success),
-    Match.when("danger", () => ButtonStyle.enums.Danger),
-    Match.exhaustive,
-  );
+    const interactiveBtn: MutableInteractiveButtonPayload = {
+      type: ComponentType.enums.Button,
+      style: styleCode,
+      customId: node.customId.value,
+    };
 
-  const interactiveBtn: MutableInteractiveButtonPayload = {
-    type: ComponentType.enums.Button,
-    style: styleCode,
-    customId: node.customId.value,
-  };
+    if (Option.isSome(node.label)) {
+      interactiveBtn.label = node.label.value;
+    }
 
-  if (Option.isSome(node.label)) {
-    interactiveBtn.label = node.label.value;
-  }
+    if (Option.isSome(node.emoji)) {
+      interactiveBtn.emoji = yield* decodeEmoji(node.emoji.value, `${path}.emoji`);
+    }
 
-  if (Option.isSome(node.disabled)) {
-    interactiveBtn.disabled = node.disabled.value;
-  }
+    if (Option.isSome(node.disabled)) {
+      interactiveBtn.disabled = node.disabled.value;
+    }
 
-  return Effect.succeed(interactiveBtn);
-};
+    return interactiveBtn;
+  });
+
+interface MutableSelectOption {
+  label: string;
+  value: string;
+  description?: string;
+  emoji?: PartialComponentEmoji;
+  default?: boolean;
+}
+
+const buildSelectOption = (
+  option: SelectOptionInput,
+  path: string,
+): Effect.Effect<SelectOption, UiValidationError> =>
+  Effect.gen(function* () {
+    const payload: MutableSelectOption = {
+      label: option.label,
+      value: option.value,
+    };
+
+    const descriptionOpt = Option.fromUndefinedOr(option.description);
+
+    if (Option.isSome(descriptionOpt)) {
+      payload.description = descriptionOpt.value;
+    }
+
+    const emojiOpt = Option.fromUndefinedOr(option.emoji);
+
+    if (Option.isSome(emojiOpt)) {
+      payload.emoji = yield* decodeEmoji(emojiOpt.value, `${path}.emoji`);
+    }
+
+    const defaultOpt = Option.fromUndefinedOr(option.default);
+
+    if (Option.isSome(defaultOpt)) {
+      payload.default = defaultOpt.value;
+    }
+
+    return payload;
+  });
 
 interface MutableStringSelectPayload {
   type: typeof ComponentType.enums.StringSelect;
   customId: string;
-  options: StringSelectNode["options"];
+  options: ReadonlyArray<SelectOption>;
   placeholder?: string;
   minValues?: number;
   maxValues?: number;
+  required?: boolean;
   disabled?: boolean;
 }
 
-const buildStringSelectComponent = (node: StringSelectNode): StringSelectComponent => {
-  const payload: MutableStringSelectPayload = {
-    type: ComponentType.enums.StringSelect,
-    customId: node.customId,
-    options: node.options,
-  };
+const buildStringSelectComponent = (
+  node: StringSelectNode,
+  path: string,
+): Effect.Effect<StringSelectComponent, UiValidationError> =>
+  Effect.gen(function* () {
+    const options: Array<SelectOption> = [];
 
+    for (const [index, option] of node.options.entries()) {
+      options.push(yield* buildSelectOption(option, `${path}.options[${String(index)}]`));
+    }
+
+    const payload: MutableStringSelectPayload = {
+      type: ComponentType.enums.StringSelect,
+      customId: node.customId,
+      options,
+    };
+
+    if (Option.isSome(node.placeholder)) {
+      payload.placeholder = node.placeholder.value;
+    }
+
+    if (Option.isSome(node.minValues)) {
+      payload.minValues = node.minValues.value;
+    }
+
+    if (Option.isSome(node.maxValues)) {
+      payload.maxValues = node.maxValues.value;
+    }
+
+    if (Option.isSome(node.required)) {
+      payload.required = node.required.value;
+    }
+
+    if (Option.isSome(node.disabled)) {
+      payload.disabled = node.disabled.value;
+    }
+
+    return payload;
+  });
+
+interface MutableEntitySelectBase {
+  customId: string;
+  placeholder?: string;
+  defaultValues?: ReadonlyArray<SelectDefaultValue>;
+  minValues?: number;
+  maxValues?: number;
+  required?: boolean;
+  disabled?: boolean;
+}
+
+const applyEntitySelectFields = (
+  payload: MutableEntitySelectBase,
+  node: UserSelectNode | RoleSelectNode | ChannelSelectNode | MentionableSelectNode,
+): void => {
   if (Option.isSome(node.placeholder)) {
     payload.placeholder = node.placeholder.value;
+  }
+
+  if (Option.isSome(node.defaultValues)) {
+    payload.defaultValues = node.defaultValues.value;
   }
 
   if (Option.isSome(node.minValues)) {
@@ -343,20 +571,17 @@ const buildStringSelectComponent = (node: StringSelectNode): StringSelectCompone
     payload.maxValues = node.maxValues.value;
   }
 
+  if (Option.isSome(node.required)) {
+    payload.required = node.required.value;
+  }
+
   if (Option.isSome(node.disabled)) {
     payload.disabled = node.disabled.value;
   }
-
-  return payload;
 };
 
-interface MutableUserSelectPayload {
+interface MutableUserSelectPayload extends MutableEntitySelectBase {
   type: typeof ComponentType.enums.UserSelect;
-  customId: string;
-  placeholder?: string;
-  minValues?: number;
-  maxValues?: number;
-  disabled?: boolean;
 }
 
 const buildUserSelectComponent = (node: UserSelectNode): UserSelectComponent => {
@@ -365,23 +590,116 @@ const buildUserSelectComponent = (node: UserSelectNode): UserSelectComponent => 
     customId: node.customId,
   };
 
-  if (Option.isSome(node.placeholder)) {
-    payload.placeholder = node.placeholder.value;
-  }
-
-  if (Option.isSome(node.minValues)) {
-    payload.minValues = node.minValues.value;
-  }
-
-  if (Option.isSome(node.maxValues)) {
-    payload.maxValues = node.maxValues.value;
-  }
-
-  if (Option.isSome(node.disabled)) {
-    payload.disabled = node.disabled.value;
-  }
+  applyEntitySelectFields(payload, node);
 
   return payload;
+};
+
+interface MutableRoleSelectPayload extends MutableEntitySelectBase {
+  type: typeof ComponentType.enums.RoleSelect;
+}
+
+const buildRoleSelectComponent = (node: RoleSelectNode): RoleSelectComponent => {
+  const payload: MutableRoleSelectPayload = {
+    type: ComponentType.enums.RoleSelect,
+    customId: node.customId,
+  };
+
+  applyEntitySelectFields(payload, node);
+
+  return payload;
+};
+
+interface MutableChannelSelectPayload extends MutableEntitySelectBase {
+  type: typeof ComponentType.enums.ChannelSelect;
+  channelTypes?: ReadonlyArray<number>;
+}
+
+const buildChannelSelectComponent = (node: ChannelSelectNode): ChannelSelectComponent => {
+  const payload: MutableChannelSelectPayload = {
+    type: ComponentType.enums.ChannelSelect,
+    customId: node.customId,
+  };
+
+  if (Option.isSome(node.channelTypes)) {
+    payload.channelTypes = node.channelTypes.value;
+  }
+
+  applyEntitySelectFields(payload, node);
+
+  return payload;
+};
+
+interface MutableMentionableSelectPayload extends MutableEntitySelectBase {
+  type: typeof ComponentType.enums.MentionableSelect;
+}
+
+const buildMentionableSelectComponent = (
+  node: MentionableSelectNode,
+): MentionableSelectComponent => {
+  const payload: MutableMentionableSelectPayload = {
+    type: ComponentType.enums.MentionableSelect,
+    customId: node.customId,
+  };
+
+  applyEntitySelectFields(payload, node);
+
+  return payload;
+};
+
+type ActionRowSelectComponent =
+  | StringSelectComponent
+  | UserSelectComponent
+  | RoleSelectComponent
+  | ChannelSelectComponent
+  | MentionableSelectComponent;
+
+const buildActionRowSelectChild = (
+  child: UiNode,
+  childPath: string,
+): Effect.Effect<ActionRowSelectComponent, UiValidationError> => {
+  switch (child.kind) {
+    case "StringSelect":
+      return buildStringSelectComponent(child, childPath);
+    case "UserSelect":
+      return Effect.succeed(buildUserSelectComponent(child));
+    case "RoleSelect":
+      return Effect.succeed(buildRoleSelectComponent(child));
+    case "ChannelSelect":
+      return Effect.succeed(buildChannelSelectComponent(child));
+    case "MentionableSelect":
+      return Effect.succeed(buildMentionableSelectComponent(child));
+    case "Message":
+      return Effect.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Message must be the root component and cannot be nested inside ActionRow.",
+        }),
+      );
+    case "ActionRow":
+    case "Button":
+    case "Container":
+    case "File":
+    case "Fragment":
+    case "MediaGallery":
+    case "Modal":
+    case "Section":
+    case "Separator":
+    case "TextDisplay":
+    case "TextInput":
+      return Effect.fail(
+        new UiValidationError({
+          code: "MIXED_ROW_CHILDREN",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `ActionRow does not accept child component kind "${child.kind}".`,
+        }),
+      );
+  }
 };
 
 const buildActionRowComponent = (
@@ -391,25 +709,15 @@ const buildActionRowComponent = (
   Effect.gen(function* () {
     const children = flattenFragments(node.children);
     const buttons: Array<ButtonComponent> = [];
-    const selects: Array<StringSelectComponent | UserSelectComponent> = [];
+    const selects: Array<ActionRowSelectComponent> = [];
 
     for (const [index, child] of children.entries()) {
       const childPath = `${path}.children[${String(index)}]`;
 
       if (child.kind === "Button") {
         buttons.push(yield* buildButtonComponent(child, childPath));
-      } else if (child.kind === "StringSelect") {
-        selects.push(buildStringSelectComponent(child));
-      } else if (child.kind === "UserSelect") {
-        selects.push(buildUserSelectComponent(child));
       } else {
-        return yield* new UiValidationError({
-          code: "MIXED_ROW_CHILDREN",
-          path: childPath,
-          limit: Option.none(),
-          actual: Option.none(),
-          message: `ActionRow does not accept child component kind "${child.kind}".`,
-        });
+        selects.push(yield* buildActionRowSelectChild(child, childPath));
       }
     }
 
@@ -449,10 +757,27 @@ const buildActionRowComponent = (
     };
   });
 
-const buildTextDisplayComponent = (node: TextDisplayNode): TextDisplayComponent => ({
-  type: ComponentType.enums.TextDisplay,
-  content: node.content,
-});
+const buildTextDisplayComponent = (
+  node: TextDisplayNode,
+  path: string,
+): Effect.Effect<TextDisplayComponent, UiValidationError> => {
+  if (node.invalidChild) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "INVALID_TEXT_CHILD",
+        path,
+        limit: Option.none(),
+        actual: Option.none(),
+        message: "TextDisplay only accepts string, number, false, null, or undefined children.",
+      }),
+    );
+  }
+
+  return Effect.succeed({
+    type: ComponentType.enums.TextDisplay,
+    content: node.content,
+  });
+};
 
 interface MutableSeparatorPayload {
   type: typeof ComponentType.enums.Separator;
@@ -508,6 +833,25 @@ const buildMediaGalleryComponent = (node: MediaGalleryNode): MediaGalleryCompone
   };
 };
 
+interface MutableFilePayload {
+  type: typeof ComponentType.enums.File;
+  file: { readonly url: string };
+  spoiler?: boolean;
+}
+
+const buildFileComponent = (node: FileNode): FileComponent => {
+  const payload: MutableFilePayload = {
+    type: ComponentType.enums.File,
+    file: { url: node.url },
+  };
+
+  if (Option.isSome(node.spoiler)) {
+    payload.spoiler = node.spoiler.value;
+  }
+
+  return payload;
+};
+
 interface MutableThumbnailPayload {
   type: typeof ComponentType.enums.Thumbnail;
   media: { readonly url: string };
@@ -521,6 +865,18 @@ const buildSectionAccessory = (
 ): Effect.Effect<SectionComponent["accessory"], UiValidationError> => {
   if (accessory.kind === "Button") {
     return buildButtonComponent(accessory, path);
+  }
+
+  if (accessory.kind === "Message") {
+    return Effect.fail(
+      new UiValidationError({
+        code: "INVALID_NESTING",
+        path,
+        limit: Option.none(),
+        actual: Option.none(),
+        message: "Message must be the root component and cannot be used as a Section accessory.",
+      }),
+    );
   }
 
   if (accessory.kind !== "Thumbnail") {
@@ -557,19 +913,32 @@ const buildSectionComponent = (
 ): Effect.Effect<SectionComponent, UiValidationError> =>
   Effect.gen(function* () {
     const texts: Array<TextDisplayComponent> = [];
+    const flat = flattenFragments(node.children);
 
-    for (const child of flattenFragments(node.children)) {
+    for (const [index, child] of flat.entries()) {
+      const childPath = `${path}.children[${String(index)}]`;
+
+      if (child.kind === "Message") {
+        return yield* new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Message must be the root component and cannot be nested inside Section.",
+        });
+      }
+
       if (child.kind !== "TextDisplay") {
         return yield* new UiValidationError({
           code: "BUILDER_VALIDATION",
-          path,
+          path: childPath,
           limit: Option.none(),
           actual: Option.none(),
           message: `Section only accepts TextDisplay children, received "${child.kind}".`,
         });
       }
 
-      texts.push(buildTextDisplayComponent(child));
+      texts.push(yield* buildTextDisplayComponent(child, childPath));
     }
 
     const accessory = yield* buildSectionAccessory(node.accessory, `${path}.accessory`);
@@ -580,6 +949,55 @@ const buildSectionComponent = (
       accessory,
     };
   });
+
+const buildContainerChild = (
+  child: UiNode,
+  childPath: string,
+): Effect.Effect<ContainerChildComponent, UiValidationError> => {
+  switch (child.kind) {
+    case "ActionRow":
+      return buildActionRowComponent(child, childPath);
+    case "TextDisplay":
+      return buildTextDisplayComponent(child, childPath);
+    case "Section":
+      return buildSectionComponent(child, childPath);
+    case "MediaGallery":
+      return Effect.succeed(buildMediaGalleryComponent(child));
+    case "Separator":
+      return Effect.succeed(buildSeparatorComponent(child));
+    case "File":
+      return Effect.succeed(buildFileComponent(child));
+    case "Message":
+      return Effect.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Message must be the root component and cannot be nested inside Container.",
+        }),
+      );
+    case "Button":
+    case "ChannelSelect":
+    case "Container":
+    case "Fragment":
+    case "MentionableSelect":
+    case "Modal":
+    case "RoleSelect":
+    case "StringSelect":
+    case "TextInput":
+    case "UserSelect":
+      return Effect.fail(
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Container does not accept child component kind "${child.kind}".`,
+        }),
+      );
+  }
+};
 
 interface MutableContainerPayload {
   type: typeof ComponentType.enums.Container;
@@ -597,39 +1015,7 @@ const buildContainerComponent = (
     const flat = flattenFragments(node.children);
 
     for (const [index, child] of flat.entries()) {
-      const childPath = `${path}.children[${String(index)}]`;
-
-      switch (child.kind) {
-        case "ActionRow":
-          children.push(yield* buildActionRowComponent(child, childPath));
-          break;
-        case "TextDisplay":
-          children.push(buildTextDisplayComponent(child));
-          break;
-        case "Section":
-          children.push(yield* buildSectionComponent(child, childPath));
-          break;
-        case "MediaGallery":
-          children.push(buildMediaGalleryComponent(child));
-          break;
-        case "Separator":
-          children.push(buildSeparatorComponent(child));
-          break;
-        case "Button":
-        case "Container":
-        case "Fragment":
-        case "Modal":
-        case "StringSelect":
-        case "TextInput":
-        case "UserSelect":
-          return yield* new UiValidationError({
-            code: "BUILDER_VALIDATION",
-            path: childPath,
-            limit: Option.none(),
-            actual: Option.none(),
-            message: `Container does not accept child component kind "${child.kind}".`,
-          });
-      }
+      children.push(yield* buildContainerChild(child, `${path}.children[${String(index)}]`));
     }
 
     const payload: MutableContainerPayload = {
@@ -656,18 +1042,34 @@ const buildTopLevelComponent = (
     case "ActionRow":
       return buildActionRowComponent(node, path);
     case "TextDisplay":
-      return Effect.succeed(buildTextDisplayComponent(node));
+      return buildTextDisplayComponent(node, path);
     case "Separator":
       return Effect.succeed(buildSeparatorComponent(node));
     case "MediaGallery":
       return Effect.succeed(buildMediaGalleryComponent(node));
+    case "File":
+      return Effect.succeed(buildFileComponent(node));
     case "Section":
       return buildSectionComponent(node, path);
     case "Container":
       return buildContainerComponent(node, path);
+    case "Message":
+      return Effect.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path,
+          limit: Option.none(),
+          actual: Option.none(),
+          message:
+            "Message must be the root component and cannot be nested or wrapped in a Fragment.",
+        }),
+      );
     case "Button":
+    case "ChannelSelect":
     case "Fragment":
+    case "MentionableSelect":
     case "Modal":
+    case "RoleSelect":
     case "StringSelect":
     case "TextInput":
     case "UserSelect":
@@ -683,10 +1085,112 @@ const buildTopLevelComponent = (
   }
 };
 
+const addMessageFlag = (
+  current: Option.Option<MessageBitSet>,
+  flag: MessageFlag,
+): Option.Option<MessageBitSet> =>
+  Option.some(
+    Option.match(current, {
+      onNone: () => MessageBitSet.of(flag),
+      onSome: (existing) => existing.add(flag),
+    }),
+  );
+
+interface MutableSerializedUiMessage {
+  components: ReadonlyArray<MessageComponent>;
+  componentsV2: boolean;
+  content?: string;
+  embeds?: ReadonlyArray<Embed>;
+  ephemeral?: boolean;
+  tts?: boolean;
+  allowedMentions?: AllowedMentions;
+  flags?: MessageBitSet;
+}
+
+const finalizeSerializedMessage = (
+  rootMessage: Option.Option<MessageNode>,
+  components: ReadonlyArray<MessageComponent>,
+  hasV2: boolean,
+): SerializedUiMessage => {
+  let flags = Option.flatMap(rootMessage, (message) => message.flags);
+
+  const isEphemeral = Option.exists(
+    Option.flatMap(rootMessage, (message) => message.ephemeral),
+    (value) => value,
+  );
+
+  if (isEphemeral) {
+    flags = addMessageFlag(flags, "Ephemeral");
+  }
+
+  if (hasV2) {
+    flags = addMessageFlag(flags, "IsComponentsV2");
+  }
+
+  const result: MutableSerializedUiMessage = {
+    components,
+    componentsV2: hasV2,
+  };
+
+  if (Option.isSome(rootMessage)) {
+    const message = rootMessage.value;
+
+    if (Option.isSome(message.content)) {
+      result.content = message.content.value;
+    }
+
+    if (Option.isSome(message.embeds)) {
+      result.embeds = message.embeds.value;
+    }
+
+    if (Option.isSome(message.ephemeral)) {
+      result.ephemeral = message.ephemeral.value;
+    }
+
+    if (Option.isSome(message.tts)) {
+      result.tts = message.tts.value;
+    }
+
+    if (Option.isSome(message.allowedMentions)) {
+      result.allowedMentions = message.allowedMentions.value;
+    }
+  }
+
+  if (Option.isSome(flags)) {
+    result.flags = flags.value;
+  }
+
+  return result;
+};
+
 export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, UiValidationError> =>
   Effect.gen(function* () {
-    const topLevel = flattenFragments([node]);
+    const rootMessage: Option.Option<MessageNode> =
+      node.kind === "Message" ? Option.some(node) : Option.none();
+
+    const rawChildren = Option.match(rootMessage, {
+      onNone: () => [node],
+      onSome: (message) => message.children,
+    });
+
+    yield* checkNoNestedMessage(rawChildren, "root");
+
+    const topLevel = flattenFragments(rawChildren);
     const hasV2 = topLevel.some(isV2Node);
+
+    if (
+      Option.isSome(rootMessage) &&
+      hasV2 &&
+      (Option.isSome(rootMessage.value.content) || Option.isSome(rootMessage.value.embeds))
+    ) {
+      return yield* new UiValidationError({
+        code: "V2_INCOMPATIBLE_FIELDS",
+        path: "root",
+        limit: Option.none(),
+        actual: Option.none(),
+        message: "Components v2 messages cannot combine content or embeds with v2 components.",
+      });
+    }
 
     if (!hasV2 && topLevel.length > MAX_CLASSIC_ACTION_ROWS) {
       return yield* new UiValidationError({
@@ -720,30 +1224,21 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
       components.push(yield* buildTopLevelComponent(item, `root[${String(index)}]`));
     }
 
-    const validation = validateMessageComponents(components);
+    if (components.length > 0) {
+      const validation = validateMessageComponents(components);
 
-    if (Result.isFailure(validation)) {
-      return yield* new UiValidationError({
-        code: "BUILDER_VALIDATION",
-        path: "components",
-        limit: Option.none(),
-        actual: Option.none(),
-        message: validation.failure.reason,
-      });
+      if (Result.isFailure(validation)) {
+        return yield* new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: "components",
+          limit: Option.none(),
+          actual: Option.none(),
+          message: validation.failure.reason,
+        });
+      }
     }
 
-    if (hasV2) {
-      return {
-        components,
-        componentsV2: true,
-        flags: MessageBitSet.of("IsComponentsV2"),
-      };
-    }
-
-    return {
-      components,
-      componentsV2: false,
-    };
+    return finalizeSerializedMessage(rootMessage, components, hasV2);
   });
 
 interface MutableTextInputPayload {
