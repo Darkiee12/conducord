@@ -35,6 +35,12 @@
       "types": "./dist/ui/jsx-dev-runtime.d.ts",
       "default": "./dist/ui/jsx-dev-runtime.js"
     },
+    "./lint": {
+      "types": "./dist/lint/index.d.ts",
+      "node": "./dist/lint/index.js",
+      "default": "./dist/lint/index.js"
+    },
+    "./lint/recommended.json": "./dist/lint/recommended.json",
     "./http": {
       "types": "./dist/http/index.d.ts",
       "workerd": "./dist/http/index.js",
@@ -90,7 +96,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p ./tsconfig.build.json",
+    "build": "tsc -p ./tsconfig.build.json && cp src/lint/recommended.json dist/lint/recommended.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test",
     "lint": "bun run --bun effect-tsgo oxlint --type-aware -c .oxlintrc.json src test",
