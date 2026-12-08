@@ -15,7 +15,7 @@ Effect v4-native, full-stack Discord framework built on [`effecord`](https://git
 | `conducord/http` | `HttpEdge.layer`, `HttpEdge.toWebHandler`, `RpcContractEntry`, re-exports of `effect/http` & `effect/rpc` | Edge Workers, Bun, Node |
 | `conducord/client` | `Client.make<RpcContract>` typed JSON-RPC 2.0 `fetch` proxy | **Zero runtime dependencies** (browser, SSR, Bun, Node) |
 | `conducord/observability` | `Observability.layer`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Edge Workers, Bun, Node |
-| `conducord` (CLI bin) | `conducord generate` and `conducord sync` | Dev / CI (`bun` / Node) |
+| `conducord` (CLI bin) | `conducord generate` and `conducord sync` | Dev / CI (`bun`) |
 
 ## Quick Start
 
@@ -32,18 +32,15 @@ Configure `tsconfig.json` for `conducord/ui`:
 }
 ```
 
-```tsx
-import { Effect, Schema } from "effect";
-import {
-  Action,
-  Command,
-  CommandOption,
-  InitialResponder,
-  SnowflakeBase62,
-} from "conducord";
-import { ActionRow, Button, Ui } from "conducord/ui";
+File-routed modules under `src/routes/bot/` and `src/routes/api/` use default exports so `conducord generate` can emit static manifests.
 
-export const confirmAction = Action.make({
+`src/routes/bot/actions/confirm.ts`:
+
+```ts
+import { Effect, Schema } from "effect";
+import { Action, InitialResponder, SnowflakeBase62 } from "conducord";
+
+export default Action.make({
   routePath: "actions/confirm",
   params: [SnowflakeBase62, Schema.FiniteFromString] as const,
   handler: ({ params: [guildId, page] }) =>
@@ -52,8 +49,17 @@ export const confirmAction = Action.make({
       yield* responder.reply({ content: `Confirmed guild ${guildId} page ${String(page)}` });
     }),
 });
+```
 
-export const pingCommand = Command.make({
+`src/routes/bot/commands/ping.tsx`:
+
+```tsx
+import { Effect } from "effect";
+import { Command, CommandOption, InitialResponder } from "conducord";
+import { ActionRow, Button, Ui } from "conducord/ui";
+import confirmAction from "../actions/confirm";
+
+export default Command.make({
   name: "ping",
   description: "Replies with a button",
   options: {
@@ -79,7 +85,7 @@ export const pingCommand = Command.make({
 
 ### 2. Run on Cloudflare Workers (HTTP-Only Edge)
 
-Routes can require both long-lived `AppLayer` services and per-request `RequestLayer` services (such as `RuntimeBindings` or a per-request `DiscordRest`):
+Routes can require both long-lived `AppLayer` services and per-request `RequestLayer` services (such as a typed `RuntimeBindings.tag<Env>(...)` or per-request `DiscordRest`):
 
 ```ts
 import { Effect, Layer } from "effect";
@@ -91,6 +97,8 @@ interface Env {
   readonly DISCORD_PUBLIC_KEY: string;
 }
 
+const AppEnv = RuntimeBindings.tag<Env>("AppEnv");
+
 const app = await Effect.runPromise(
   Conducord.make({
     routes: botRoutes,
@@ -100,7 +108,7 @@ const app = await Effect.runPromise(
 
 export default WorkerHandler.make<Env>(app, {
   publicKey: (env) => env.DISCORD_PUBLIC_KEY,
-  requestLayer: (_request, env) => Layer.succeed(RuntimeBindings, env),
+  requestLayer: (_request, env) => Layer.succeed(AppEnv, env),
   interactionsPath: "/interactions",
 });
 ```

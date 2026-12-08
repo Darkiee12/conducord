@@ -19,6 +19,7 @@ export interface DiscoveredRoute {
 export interface ApiContractTree {
   readonly children: Map<string, ApiContractTree>;
   readonly identifier: Option.Option<string>;
+  readonly routePath: Option.Option<string>;
 }
 
 export interface RouteCodegenOptions {
@@ -160,6 +161,22 @@ const validateBotRouteHashes = (
     }
   });
 
+const firstLeafPath = (node: ApiContractTree): string => {
+  if (Option.isSome(node.routePath)) {
+    return node.routePath.value;
+  }
+
+  for (const child of node.children.values()) {
+    const found = firstLeafPath(child);
+
+    if (found.length > 0) {
+      return found;
+    }
+  }
+
+  return "";
+};
+
 const insertApiRoute = (
   root: ApiContractTree,
   route: DiscoveredRoute,
@@ -184,17 +201,22 @@ const insertApiRoute = (
         const nextNode: ApiContractTree = {
           children: new Map<string, ApiContractTree>(),
           identifier: isLeaf ? Option.some(route.identifier) : Option.none(),
+          routePath: isLeaf ? Option.some(route.normalizedPath) : Option.none(),
         };
 
         cursor.children.set(segment, nextNode);
         cursor = nextNode;
-      } else if (isLeaf && Option.isSome(existingChild.value.identifier)) {
-        return yield* new RouteCollisionError({
-          routeKey: methodKey,
-          paths: [existingChild.value.identifier.value, route.normalizedPath],
-        });
       } else {
-        cursor = existingChild.value;
+        const existing = existingChild.value;
+
+        if (Option.isSome(existing.identifier) || (isLeaf && existing.children.size > 0)) {
+          return yield* new RouteCollisionError({
+            routeKey: methodKey,
+            paths: [firstLeafPath(existing), route.normalizedPath],
+          });
+        }
+
+        cursor = existing;
       }
     }
   });
@@ -206,6 +228,7 @@ const buildApiContractTree = (
     const root: ApiContractTree = {
       children: new Map<string, ApiContractTree>(),
       identifier: Option.none(),
+      routePath: Option.none(),
     };
 
     let seenMethods = HashMap.empty<string, string>();

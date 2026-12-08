@@ -90,6 +90,25 @@ describe("RouteCodegen & CommandSync", () => {
     );
   });
 
+  it("fails with RouteCollisionError when an API leaf route shadows a nested API namespace", async () => {
+    await withTempProject((rootDir) =>
+      Effect.gen(function* () {
+        const routesDir = join(rootDir, "src", "routes");
+        const outDir = join(rootDir, "src");
+
+        yield* Effect.promise(async () => {
+          await mkdir(join(routesDir, "api", "users"), { recursive: true });
+          await writeFile(join(routesDir, "api", "users.ts"), "export default {};\n");
+          await writeFile(join(routesDir, "api", "users", "get.ts"), "export default {};\n");
+        });
+
+        const exit = yield* Effect.exit(RouteCodegen.generate({ routesDir, outDir }));
+
+        expect(exit._tag).toBe("Failure");
+      }),
+    );
+  });
+
   it("runs CommandSync --dry-run on a real bot manifest and guards empty syncs", async () => {
     await withTempProject((rootDir) =>
       Effect.gen(function* () {

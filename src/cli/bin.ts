@@ -2,7 +2,18 @@
 import { watch } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { Console, Effect, FileSystem, Layer, Option, Path, Sink, Stdio, Terminal } from "effect";
+import {
+  Cause,
+  Console,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Sink,
+  Stdio,
+  Terminal,
+} from "effect";
 import { Command, Flag } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
 import { RouteCodegen } from "./generate";
@@ -61,7 +72,7 @@ const generateCommand = Command.make(
                   ),
                 ),
                 Effect.catchCause((cause) =>
-                  Console.error(`Route regeneration failed: ${String(cause)}`),
+                  Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
                 ),
               ),
             );
@@ -185,5 +196,17 @@ const isMainModule = (): boolean => {
 };
 
 if (isMainModule()) {
-  void Effect.runPromise(runConducordCli(process.argv.slice(2)));
+  void Effect.runPromise(
+    runConducordCli(process.argv.slice(2)).pipe(
+      Effect.catchCause((cause) =>
+        Console.error(Cause.pretty(cause)).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              process.exitCode = 1;
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
 }
