@@ -1,5 +1,5 @@
-import { Effect, Exit, Schema, SchemaGetter } from "effect";
-import { CustomIdDecodeError, CustomIdOverflowError } from "../errors";
+import { Array as Arr, Effect, Exit, Option, Schema, SchemaGetter } from "effect";
+import { CustomIdDecodeError, CustomIdOverflowError } from "#errors";
 
 export const CUSTOM_ID_VERSION = "c1" as const;
 export const CUSTOM_ID_MAX_LENGTH = 100 as const;
@@ -26,11 +26,13 @@ export const encodeBase62 = (value: bigint): string => {
 
   while (current > 0n) {
     const remainder = Number(current % BASE62_RADIX);
-    const char = BASE62_ALPHABET[remainder];
 
-    if (char !== undefined) {
-      digits.push(char);
-    }
+    Option.match(Option.fromUndefinedOr(BASE62_ALPHABET[remainder]), {
+      onNone: () => {},
+      onSome: (char) => {
+        digits.push(char);
+      },
+    });
 
     current /= BASE62_RADIX;
   }
@@ -52,9 +54,9 @@ export const decodeBase62 = (encoded: string): Effect.Effect<bigint, CustomIdDec
     let result = 0n;
 
     for (let index = 0; index < encoded.length; index += 1) {
-      const char = encoded[index];
+      const charOption = Option.fromUndefinedOr(encoded[index]);
 
-      if (char === undefined) {
+      if (Option.isNone(charOption)) {
         return Effect.fail(
           new CustomIdDecodeError({
             raw: encoded,
@@ -63,13 +65,13 @@ export const decodeBase62 = (encoded: string): Effect.Effect<bigint, CustomIdDec
         );
       }
 
-      const digit = BASE62_ALPHABET.indexOf(char);
+      const digit = BASE62_ALPHABET.indexOf(charOption.value);
 
       if (digit < 0) {
         return Effect.fail(
           new CustomIdDecodeError({
             raw: encoded,
-            reason: `Invalid base62 character: ${char}`,
+            reason: `Invalid base62 character: ${charOption.value}`,
           }),
         );
       }
@@ -99,7 +101,7 @@ export const encodeSnowflakeBase62 = (
       return Effect.fail(
         new CustomIdDecodeError({
           raw: snowflake,
-          reason: "Snowflake exceeds uint64 maximum",
+          reason: "Snowflake exceeds uint64 range",
         }),
       );
     }
@@ -116,7 +118,7 @@ export const decodeSnowflakeBase62 = (
         ? Effect.fail(
             new CustomIdDecodeError({
               raw: encoded,
-              reason: "Decoded base62 value exceeds uint64 maximum",
+              reason: "Decoded integer exceeds uint64 range",
             }),
           )
         : Effect.succeed(value.toString(10)),
@@ -167,9 +169,9 @@ export const unescapeCustomIdSegment = (
       const char = value[index];
 
       if (char === "\\") {
-        const next = value[index + 1];
+        const nextOption = Option.fromUndefinedOr(value[index + 1]);
 
-        if (next === undefined) {
+        if (Option.isNone(nextOption)) {
           return Effect.fail(
             new CustomIdDecodeError({
               raw: value,
@@ -178,7 +180,7 @@ export const unescapeCustomIdSegment = (
           );
         }
 
-        output += next;
+        output += nextOption.value;
         index += 2;
       } else {
         output += char ?? "";
@@ -201,9 +203,9 @@ const splitEscapedSegments = (
       const char = raw[index];
 
       if (char === "\\") {
-        const next = raw[index + 1];
+        const nextOption = Option.fromUndefinedOr(raw[index + 1]);
 
-        if (next === undefined) {
+        if (Option.isNone(nextOption)) {
           return Effect.fail(
             new CustomIdDecodeError({
               raw,
@@ -212,7 +214,7 @@ const splitEscapedSegments = (
           );
         }
 
-        current += next;
+        current += nextOption.value;
         index += 2;
       } else if (char === ":") {
         segments.push(current);
@@ -259,19 +261,19 @@ export const encodeCustomId = (
 export const decodeCustomId = (raw: string): Effect.Effect<DecodedCustomId, CustomIdDecodeError> =>
   splitEscapedSegments(raw).pipe(
     Effect.flatMap((segments) => {
-      const version = segments[0];
-      const routeKey = segments[1];
+      const version = Arr.get(segments, 0);
+      const routeKeyOption = Arr.get(segments, 1);
 
-      if (version !== CUSTOM_ID_VERSION) {
+      if (!Option.contains(version, CUSTOM_ID_VERSION)) {
         return Effect.fail(
           new CustomIdDecodeError({
             raw,
-            reason: `Unsupported custom_id version: ${version ?? ""}`,
+            reason: `Unsupported custom_id version: ${Option.getOrElse(version, () => "")}`,
           }),
         );
       }
 
-      if (routeKey === undefined || routeKey.length === 0) {
+      if (Option.isNone(routeKeyOption) || routeKeyOption.value.length === 0) {
         return Effect.fail(
           new CustomIdDecodeError({
             raw,
@@ -282,7 +284,7 @@ export const decodeCustomId = (raw: string): Effect.Effect<DecodedCustomId, Cust
 
       return Effect.succeed({
         version: CUSTOM_ID_VERSION,
-        routeKey,
+        routeKey: routeKeyOption.value,
         params: segments.slice(2),
       });
     }),

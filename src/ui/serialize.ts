@@ -1,4 +1,4 @@
-import { Effect, Match, Result, Schema } from "effect";
+import { Array as Arr, Effect, Match, Option, Result, Schema } from "effect";
 import { validateMessageComponents, validateModalComponent } from "effecord/builders";
 import type { InteractionResponseMessageOptions } from "effecord/interactions";
 import {
@@ -23,7 +23,7 @@ import {
 } from "effecord/model/message";
 import { SkuId } from "effecord/model/user";
 import type { InteractionModalCallbackData } from "effecord/rest";
-import { UiValidationError } from "../errors";
+import { UiValidationError } from "#errors";
 import type {
   ActionRowNode,
   ButtonNode,
@@ -36,7 +36,7 @@ import type {
   TextInputNode,
   UiNode,
   UserSelectNode,
-} from "./nodes";
+} from "#ui/nodes";
 
 const MAX_CLASSIC_ACTION_ROWS = 5;
 const MAX_BUTTONS_PER_ROW = 5;
@@ -109,6 +109,8 @@ const recordCustomId = (
       new UiValidationError({
         code: "DUPLICATE_CUSTOM_ID",
         path,
+        limit: Option.none(),
+        actual: Option.none(),
         message: `Duplicate custom_id "${customId}" in message.`,
       }),
     );
@@ -127,19 +129,13 @@ const checkDuplicateCustomIds = (
   Effect.gen(function* () {
     const flat = flattenFragments(nodes);
 
-    for (let index = 0; index < flat.length; index += 1) {
-      const node = flat[index];
-
-      if (node === undefined) {
-        continue;
-      }
-
+    for (const [index, node] of flat.entries()) {
       const nodePath = `${path}[${String(index)}]:${node.kind}`;
 
       switch (node.kind) {
         case "Button":
-          if (node.customId !== undefined) {
-            yield* recordCustomId(node.customId, seen, nodePath);
+          if (Option.isSome(node.customId)) {
+            yield* recordCustomId(node.customId.value, seen, nodePath);
           }
 
           break;
@@ -154,8 +150,8 @@ const checkDuplicateCustomIds = (
           yield* checkDuplicateCustomIds(node.children, seen, nodePath);
           break;
         case "Section":
-          if (node.accessory.kind === "Button" && node.accessory.customId !== undefined) {
-            yield* recordCustomId(node.accessory.customId, seen, `${nodePath}.accessory`);
+          if (node.accessory.kind === "Button" && Option.isSome(node.accessory.customId)) {
+            yield* recordCustomId(node.accessory.customId.value, seen, `${nodePath}.accessory`);
           }
 
           yield* checkDuplicateCustomIds(node.children, seen, nodePath);
@@ -201,11 +197,13 @@ const buildButtonComponent = (
   path: string,
 ): Effect.Effect<ButtonComponent, UiValidationError> => {
   if (node.style === "link") {
-    if (node.url === undefined) {
+    if (Option.isNone(node.url)) {
       return Effect.fail(
         new UiValidationError({
           code: "BUILDER_VALIDATION",
           path,
+          limit: Option.none(),
+          actual: Option.none(),
           message: "Link button requires a url.",
         }),
       );
@@ -214,37 +212,41 @@ const buildButtonComponent = (
     const linkBtn: MutableLinkButtonPayload = {
       type: ComponentType.enums.Button,
       style: ButtonStyle.enums.Link,
-      url: node.url,
+      url: node.url.value,
     };
 
-    if (node.label !== undefined) {
-      linkBtn.label = node.label;
+    if (Option.isSome(node.label)) {
+      linkBtn.label = node.label.value;
     }
 
-    if (node.disabled !== undefined) {
-      linkBtn.disabled = node.disabled;
+    if (Option.isSome(node.disabled)) {
+      linkBtn.disabled = node.disabled.value;
     }
 
     return Effect.succeed(linkBtn);
   }
 
   if (node.style === "premium") {
-    if (node.skuId === undefined) {
+    if (Option.isNone(node.skuId)) {
       return Effect.fail(
         new UiValidationError({
           code: "BUILDER_VALIDATION",
           path,
+          limit: Option.none(),
+          actual: Option.none(),
           message: "Premium button requires a skuId.",
         }),
       );
     }
 
-    return Schema.decodeEffect(SkuId)(node.skuId).pipe(
+    return Schema.decodeEffect(SkuId)(node.skuId.value).pipe(
       Effect.mapError(
         (err) =>
           new UiValidationError({
             code: "BUILDER_VALIDATION",
             path,
+            limit: Option.none(),
+            actual: Option.none(),
             message: `Invalid skuId: ${String(err)}`,
           }),
       ),
@@ -255,8 +257,8 @@ const buildButtonComponent = (
           skuId,
         };
 
-        if (node.disabled !== undefined) {
-          premiumBtn.disabled = node.disabled;
+        if (Option.isSome(node.disabled)) {
+          premiumBtn.disabled = node.disabled.value;
         }
 
         return premiumBtn;
@@ -264,11 +266,13 @@ const buildButtonComponent = (
     );
   }
 
-  if (node.customId === undefined) {
+  if (Option.isNone(node.customId)) {
     return Effect.fail(
       new UiValidationError({
         code: "BUILDER_VALIDATION",
         path,
+        limit: Option.none(),
+        actual: Option.none(),
         message: "Interactive button requires a customId.",
       }),
     );
@@ -284,15 +288,15 @@ const buildButtonComponent = (
   const interactiveBtn: MutableInteractiveButtonPayload = {
     type: ComponentType.enums.Button,
     style: styleCode,
-    customId: node.customId,
+    customId: node.customId.value,
   };
 
-  if (node.label !== undefined) {
-    interactiveBtn.label = node.label;
+  if (Option.isSome(node.label)) {
+    interactiveBtn.label = node.label.value;
   }
 
-  if (node.disabled !== undefined) {
-    interactiveBtn.disabled = node.disabled;
+  if (Option.isSome(node.disabled)) {
+    interactiveBtn.disabled = node.disabled.value;
   }
 
   return Effect.succeed(interactiveBtn);
@@ -315,20 +319,20 @@ const buildStringSelectComponent = (node: StringSelectNode): StringSelectCompone
     options: node.options,
   };
 
-  if (node.placeholder !== undefined) {
-    payload.placeholder = node.placeholder;
+  if (Option.isSome(node.placeholder)) {
+    payload.placeholder = node.placeholder.value;
   }
 
-  if (node.minValues !== undefined) {
-    payload.minValues = node.minValues;
+  if (Option.isSome(node.minValues)) {
+    payload.minValues = node.minValues.value;
   }
 
-  if (node.maxValues !== undefined) {
-    payload.maxValues = node.maxValues;
+  if (Option.isSome(node.maxValues)) {
+    payload.maxValues = node.maxValues.value;
   }
 
-  if (node.disabled !== undefined) {
-    payload.disabled = node.disabled;
+  if (Option.isSome(node.disabled)) {
+    payload.disabled = node.disabled.value;
   }
 
   return payload;
@@ -349,20 +353,20 @@ const buildUserSelectComponent = (node: UserSelectNode): UserSelectComponent => 
     customId: node.customId,
   };
 
-  if (node.placeholder !== undefined) {
-    payload.placeholder = node.placeholder;
+  if (Option.isSome(node.placeholder)) {
+    payload.placeholder = node.placeholder.value;
   }
 
-  if (node.minValues !== undefined) {
-    payload.minValues = node.minValues;
+  if (Option.isSome(node.minValues)) {
+    payload.minValues = node.minValues.value;
   }
 
-  if (node.maxValues !== undefined) {
-    payload.maxValues = node.maxValues;
+  if (Option.isSome(node.maxValues)) {
+    payload.maxValues = node.maxValues.value;
   }
 
-  if (node.disabled !== undefined) {
-    payload.disabled = node.disabled;
+  if (Option.isSome(node.disabled)) {
+    payload.disabled = node.disabled.value;
   }
 
   return payload;
@@ -377,13 +381,7 @@ const buildActionRowComponent = (
     const buttons: Array<ButtonComponent> = [];
     const selects: Array<StringSelectComponent | UserSelectComponent> = [];
 
-    for (let index = 0; index < children.length; index += 1) {
-      const child = children[index];
-
-      if (child === undefined) {
-        continue;
-      }
-
+    for (const [index, child] of children.entries()) {
       const childPath = `${path}.children[${String(index)}]`;
 
       if (child.kind === "Button") {
@@ -396,6 +394,8 @@ const buildActionRowComponent = (
         return yield* new UiValidationError({
           code: "MIXED_ROW_CHILDREN",
           path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
           message: `ActionRow does not accept child component kind "${child.kind}".`,
         });
       }
@@ -405,6 +405,8 @@ const buildActionRowComponent = (
       return yield* new UiValidationError({
         code: "MIXED_ROW_CHILDREN",
         path,
+        limit: Option.none(),
+        actual: Option.none(),
         message: "ActionRow cannot mix buttons and select menus.",
       });
     }
@@ -413,8 +415,8 @@ const buildActionRowComponent = (
       return yield* new UiValidationError({
         code: "MIXED_ROW_CHILDREN",
         path,
-        limit: 1,
-        actual: selects.length,
+        limit: Option.some(1),
+        actual: Option.some(selects.length),
         message: "ActionRow can contain at most 1 select menu.",
       });
     }
@@ -423,8 +425,8 @@ const buildActionRowComponent = (
       return yield* new UiValidationError({
         code: "MAX_BUTTONS_PER_ROW",
         path,
-        limit: MAX_BUTTONS_PER_ROW,
-        actual: buttons.length,
+        limit: Option.some(MAX_BUTTONS_PER_ROW),
+        actual: Option.some(buttons.length),
         message: `ActionRow can contain at most ${String(MAX_BUTTONS_PER_ROW)} buttons.`,
       });
     }
@@ -451,13 +453,13 @@ const buildSeparatorComponent = (node: SeparatorNode): SeparatorComponent => {
     type: ComponentType.enums.Separator,
   };
 
-  if (node.divider !== undefined) {
-    payload.divider = node.divider;
+  if (Option.isSome(node.divider)) {
+    payload.divider = node.divider.value;
   }
 
-  if (node.spacing !== undefined) {
+  if (Option.isSome(node.spacing)) {
     payload.spacing =
-      node.spacing === "large" ? SeparatorSpacing.enums.Large : SeparatorSpacing.enums.Small;
+      node.spacing.value === "large" ? SeparatorSpacing.enums.Large : SeparatorSpacing.enums.Small;
   }
 
   return payload;
@@ -477,12 +479,12 @@ const buildMediaGalleryComponent = (node: MediaGalleryNode): MediaGalleryCompone
       media: { url: entry.url },
     };
 
-    if (entry.description !== undefined) {
-      item.description = entry.description;
+    if (Option.isSome(entry.description)) {
+      item.description = entry.description.value;
     }
 
-    if (entry.spoiler !== undefined) {
-      item.spoiler = entry.spoiler;
+    if (Option.isSome(entry.spoiler)) {
+      item.spoiler = entry.spoiler.value;
     }
 
     items.push(item);
@@ -515,12 +517,12 @@ const buildSectionAccessory = (
       media: { url: accessory.url },
     };
 
-    if (accessory.description !== undefined) {
-      thumb.description = accessory.description;
+    if (Option.isSome(accessory.description)) {
+      thumb.description = accessory.description.value;
     }
 
-    if (accessory.spoiler !== undefined) {
-      thumb.spoiler = accessory.spoiler;
+    if (Option.isSome(accessory.spoiler)) {
+      thumb.spoiler = accessory.spoiler.value;
     }
 
     return Effect.succeed(thumb);
@@ -530,6 +532,8 @@ const buildSectionAccessory = (
     new UiValidationError({
       code: "BUILDER_VALIDATION",
       path,
+      limit: Option.none(),
+      actual: Option.none(),
       message: `Section accessory must be a Button or Thumbnail, received "${accessory.kind}".`,
     }),
   );
@@ -547,6 +551,8 @@ const buildSectionComponent = (
         return yield* new UiValidationError({
           code: "BUILDER_VALIDATION",
           path,
+          limit: Option.none(),
+          actual: Option.none(),
           message: `Section only accepts TextDisplay children, received "${child.kind}".`,
         });
       }
@@ -578,13 +584,7 @@ const buildContainerComponent = (
     const children: Array<ContainerChildComponent> = [];
     const flat = flattenFragments(node.children);
 
-    for (let index = 0; index < flat.length; index += 1) {
-      const child = flat[index];
-
-      if (child === undefined) {
-        continue;
-      }
-
+    for (const [index, child] of flat.entries()) {
       const childPath = `${path}.children[${String(index)}]`;
 
       switch (child.kind) {
@@ -613,6 +613,8 @@ const buildContainerComponent = (
           return yield* new UiValidationError({
             code: "BUILDER_VALIDATION",
             path: childPath,
+            limit: Option.none(),
+            actual: Option.none(),
             message: `Container does not accept child component kind "${child.kind}".`,
           });
       }
@@ -623,12 +625,12 @@ const buildContainerComponent = (
       components: children,
     };
 
-    if (node.accentColor !== undefined) {
-      payload.accentColor = node.accentColor;
+    if (Option.isSome(node.accentColor)) {
+      payload.accentColor = node.accentColor.value;
     }
 
-    if (node.spoiler !== undefined) {
-      payload.spoiler = node.spoiler;
+    if (Option.isSome(node.spoiler)) {
+      payload.spoiler = node.spoiler.value;
     }
 
     return payload;
@@ -661,6 +663,8 @@ const buildTopLevelComponent = (
         new UiValidationError({
           code: "BUILDER_VALIDATION",
           path,
+          limit: Option.none(),
+          actual: Option.none(),
           message: `Component kind "${node.kind}" cannot be used at the message top level.`,
         }),
       );
@@ -676,8 +680,8 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
       return yield* new UiValidationError({
         code: "MAX_ACTION_ROWS",
         path: "root",
-        limit: MAX_CLASSIC_ACTION_ROWS,
-        actual: topLevel.length,
+        limit: Option.some(MAX_CLASSIC_ACTION_ROWS),
+        actual: Option.some(topLevel.length),
         message: `Message can contain at most ${String(MAX_CLASSIC_ACTION_ROWS)} classic ActionRows.`,
       });
     }
@@ -689,8 +693,8 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
         return yield* new UiValidationError({
           code: "MAX_V2_COMPONENTS",
           path: "root",
-          limit: MAX_V2_COMPONENTS,
-          actual: totalCount,
+          limit: Option.some(MAX_V2_COMPONENTS),
+          actual: Option.some(totalCount),
           message: `Components v2 message exceeds ${String(MAX_V2_COMPONENTS)} total components (${String(totalCount)}).`,
         });
       }
@@ -700,12 +704,8 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
 
     const components: Array<MessageComponent> = [];
 
-    for (let index = 0; index < topLevel.length; index += 1) {
-      const item = topLevel[index];
-
-      if (item !== undefined) {
-        components.push(yield* buildTopLevelComponent(item, `root[${String(index)}]`));
-      }
+    for (const [index, item] of topLevel.entries()) {
+      components.push(yield* buildTopLevelComponent(item, `root[${String(index)}]`));
     }
 
     const validation = validateMessageComponents(components);
@@ -714,6 +714,8 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
       return yield* new UiValidationError({
         code: "BUILDER_VALIDATION",
         path: "components",
+        limit: Option.none(),
+        actual: Option.none(),
         message: validation.failure.reason,
       });
     }
@@ -752,24 +754,24 @@ const buildTextInputComponent = (node: TextInputNode): TextInputComponent => {
     style: node.style === "paragraph" ? TextInputStyle.enums.Paragraph : TextInputStyle.enums.Short,
   };
 
-  if (node.placeholder !== undefined) {
-    payload.placeholder = node.placeholder;
+  if (Option.isSome(node.placeholder)) {
+    payload.placeholder = node.placeholder.value;
   }
 
-  if (node.value !== undefined) {
-    payload.value = node.value;
+  if (Option.isSome(node.value)) {
+    payload.value = node.value.value;
   }
 
-  if (node.minLength !== undefined) {
-    payload.minLength = node.minLength;
+  if (Option.isSome(node.minLength)) {
+    payload.minLength = node.minLength.value;
   }
 
-  if (node.maxLength !== undefined) {
-    payload.maxLength = node.maxLength;
+  if (Option.isSome(node.maxLength)) {
+    payload.maxLength = node.maxLength.value;
   }
 
-  if (node.required !== undefined) {
-    payload.required = node.required;
+  if (Option.isSome(node.required)) {
+    payload.required = node.required.value;
   }
 
   return payload;
@@ -783,6 +785,8 @@ export const serializeModal = (
       return yield* new UiValidationError({
         code: "BUILDER_VALIDATION",
         path: "root",
+        limit: Option.none(),
+        actual: Option.none(),
         message: `serializeModal expects a Modal root node, received "${node.kind}".`,
       });
     }
@@ -793,8 +797,8 @@ export const serializeModal = (
       return yield* new UiValidationError({
         code: "MAX_ACTION_ROWS",
         path: "modal",
-        limit: MAX_CLASSIC_ACTION_ROWS,
-        actual: flatChildren.length,
+        limit: Option.some(MAX_CLASSIC_ACTION_ROWS),
+        actual: Option.some(flatChildren.length),
         message: `Modal can contain at most ${String(MAX_CLASSIC_ACTION_ROWS)} rows.`,
       });
     }
@@ -803,13 +807,7 @@ export const serializeModal = (
 
     const modalComponents: Array<InteractionModalCallbackData["components"][number]> = [];
 
-    for (let index = 0; index < flatChildren.length; index += 1) {
-      const child = flatChildren[index];
-
-      if (child === undefined) {
-        continue;
-      }
-
+    for (const [index, child] of flatChildren.entries()) {
       const rowPath = `modal[${String(index)}]`;
 
       if (child.kind === "TextInput") {
@@ -820,6 +818,8 @@ export const serializeModal = (
           return yield* new UiValidationError({
             code: "BUILDER_VALIDATION",
             path: rowPath,
+            limit: Option.none(),
+            actual: Option.none(),
             message: validation.failure.reason,
           });
         }
@@ -832,23 +832,27 @@ export const serializeModal = (
         modalComponents.push(row);
       } else if (child.kind === "ActionRow") {
         const inputs = flattenFragments(child.children);
-        const first = inputs[0];
+        const first = Arr.get(inputs, 0);
 
-        if (inputs.length !== 1 || first === undefined || first.kind !== "TextInput") {
+        if (inputs.length !== 1 || Option.isNone(first) || first.value.kind !== "TextInput") {
           return yield* new UiValidationError({
             code: "BUILDER_VALIDATION",
             path: rowPath,
+            limit: Option.none(),
+            actual: Option.none(),
             message: "Modal ActionRow must contain exactly one TextInput.",
           });
         }
 
-        const input = buildTextInputComponent(first);
+        const input = buildTextInputComponent(first.value);
         const validation = validateModalComponent(input);
 
         if (Result.isFailure(validation)) {
           return yield* new UiValidationError({
             code: "BUILDER_VALIDATION",
             path: rowPath,
+            limit: Option.none(),
+            actual: Option.none(),
             message: validation.failure.reason,
           });
         }
@@ -863,6 +867,8 @@ export const serializeModal = (
         return yield* new UiValidationError({
           code: "BUILDER_VALIDATION",
           path: rowPath,
+          limit: Option.none(),
+          actual: Option.none(),
           message: `Modal does not accept child component kind "${child.kind}".`,
         });
       }

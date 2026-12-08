@@ -1,15 +1,29 @@
+import { Option, Schema } from "effect";
 import type { SelectOption } from "effecord/model/message";
 
-export type ButtonVariant = "primary" | "secondary" | "success" | "danger" | "link" | "premium";
+export const ButtonVariant = Schema.Literals([
+  "primary",
+  "secondary",
+  "success",
+  "danger",
+  "link",
+  "premium",
+]);
 
-export type TextInputVariant = "short" | "paragraph";
+export type ButtonVariant = typeof ButtonVariant.Type;
 
-export type SeparatorSize = "small" | "large";
+export const TextInputVariant = Schema.Literals(["short", "paragraph"]);
+
+export type TextInputVariant = typeof TextInputVariant.Type;
+
+export const SeparatorSize = Schema.Literals(["small", "large"]);
+
+export type SeparatorSize = typeof SeparatorSize.Type;
 
 export interface MediaGalleryEntry {
   readonly url: string;
-  readonly description?: string;
-  readonly spoiler?: boolean;
+  readonly description: Option.Option<string>;
+  readonly spoiler: Option.Option<boolean>;
 }
 
 export interface ActionRowNode {
@@ -20,30 +34,30 @@ export interface ActionRowNode {
 export interface ButtonNode {
   readonly kind: "Button";
   readonly style: ButtonVariant;
-  readonly label?: string;
-  readonly customId?: string;
-  readonly url?: string;
-  readonly skuId?: string;
-  readonly disabled?: boolean;
+  readonly label: Option.Option<string>;
+  readonly customId: Option.Option<string>;
+  readonly url: Option.Option<string>;
+  readonly skuId: Option.Option<string>;
+  readonly disabled: Option.Option<boolean>;
 }
 
 export interface StringSelectNode {
   readonly kind: "StringSelect";
   readonly customId: string;
   readonly options: ReadonlyArray<SelectOption>;
-  readonly placeholder?: string;
-  readonly minValues?: number;
-  readonly maxValues?: number;
-  readonly disabled?: boolean;
+  readonly placeholder: Option.Option<string>;
+  readonly minValues: Option.Option<number>;
+  readonly maxValues: Option.Option<number>;
+  readonly disabled: Option.Option<boolean>;
 }
 
 export interface UserSelectNode {
   readonly kind: "UserSelect";
   readonly customId: string;
-  readonly placeholder?: string;
-  readonly minValues?: number;
-  readonly maxValues?: number;
-  readonly disabled?: boolean;
+  readonly placeholder: Option.Option<string>;
+  readonly minValues: Option.Option<number>;
+  readonly maxValues: Option.Option<number>;
+  readonly disabled: Option.Option<boolean>;
 }
 
 export interface TextInputNode {
@@ -51,11 +65,11 @@ export interface TextInputNode {
   readonly customId: string;
   readonly label: string;
   readonly style: TextInputVariant;
-  readonly placeholder?: string;
-  readonly value?: string;
-  readonly minLength?: number;
-  readonly maxLength?: number;
-  readonly required?: boolean;
+  readonly placeholder: Option.Option<string>;
+  readonly value: Option.Option<string>;
+  readonly minLength: Option.Option<number>;
+  readonly maxLength: Option.Option<number>;
+  readonly required: Option.Option<boolean>;
 }
 
 export interface ModalNode {
@@ -72,8 +86,8 @@ export interface TextDisplayNode {
 
 export interface SeparatorNode {
   readonly kind: "Separator";
-  readonly divider?: boolean;
-  readonly spacing?: SeparatorSize;
+  readonly divider: Option.Option<boolean>;
+  readonly spacing: Option.Option<SeparatorSize>;
 }
 
 export interface MediaGalleryNode {
@@ -84,8 +98,8 @@ export interface MediaGalleryNode {
 export interface ThumbnailAccessory {
   readonly kind: "Thumbnail";
   readonly url: string;
-  readonly description?: string;
-  readonly spoiler?: boolean;
+  readonly description: Option.Option<string>;
+  readonly spoiler: Option.Option<boolean>;
 }
 
 export interface SectionNode {
@@ -96,8 +110,8 @@ export interface SectionNode {
 
 export interface ContainerNode {
   readonly kind: "Container";
-  readonly accentColor?: number | null;
-  readonly spoiler?: boolean;
+  readonly accentColor: Option.Option<number>;
+  readonly spoiler: Option.Option<boolean>;
   readonly children: ReadonlyArray<UiNode>;
 }
 
@@ -122,25 +136,30 @@ export type UiNode =
 
 export type UiChild = UiNode | ReadonlyArray<UiNode> | false | null | undefined;
 
-const isUiNode = (value: UiChild | ReadonlyArray<UiChild>): value is UiNode =>
-  value !== undefined && value !== null && value !== false && !Array.isArray(value);
+const isUiNode = (
+  value: Exclude<UiChild | ReadonlyArray<UiChild>, null | undefined>,
+): value is UiNode => value !== false && !Array.isArray(value);
 
 export const normalizeChildren = (
   children: UiChild | ReadonlyArray<UiChild>,
-): ReadonlyArray<UiNode> => {
-  if (children === undefined || children === null || children === false) {
-    return [];
-  }
+): ReadonlyArray<UiNode> =>
+  Option.match(Option.fromNullishOr(children), {
+    onNone: () => [],
+    onSome: (present) => {
+      if (present === false) {
+        return [];
+      }
 
-  if (isUiNode(children)) {
-    return [children];
-  }
+      if (isUiNode(present)) {
+        return [present];
+      }
 
-  const flattened: Array<UiNode> = [];
+      const flattened: Array<UiNode> = [];
 
-  for (const item of children) {
-    flattened.push(...normalizeChildren(item));
-  }
+      for (const item of present) {
+        flattened.push(...normalizeChildren(item));
+      }
 
-  return flattened;
-};
+      return flattened;
+    },
+  });

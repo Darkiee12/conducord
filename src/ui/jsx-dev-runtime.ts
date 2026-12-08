@@ -1,5 +1,5 @@
-import { Fragment, jsx, type JSX, type UiComponent } from "./jsx-runtime";
-import type { UiNode } from "./nodes";
+import { Fragment, jsx, type JSX, type UiComponent } from "#ui/jsx-runtime";
+import type { UiNode } from "#ui/nodes";
 
 export const jsxDEV = <Props>(component: UiComponent<Props>, props: Props): UiNode =>
   jsx(component, props);

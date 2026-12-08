@@ -7,8 +7,8 @@ import type {
   CommandRouteDefinition,
   CommandTrigger,
   EventRouteDefinition,
-} from "./bot/primitives";
-import { RouteCollisionError } from "./errors";
+} from "#bot/primitives";
+import { RouteCollisionError } from "#errors";
 
 export interface RouteRegistry<E = never, R = never> {
   readonly commands: ReadonlyMap<string, CommandRouteDefinition<E, R>>;
@@ -57,12 +57,12 @@ export const RouteRegistry = {
             break;
           case "ActionRoute": {
             const routeKey = yield* route.routeKey;
-            const existingPath = actionPaths.get(routeKey);
+            const existingPath = Option.fromUndefinedOr(actionPaths.get(routeKey));
 
-            if (existingPath !== undefined) {
+            if (Option.isSome(existingPath)) {
               return yield* new RouteCollisionError({
                 routeKey,
-                paths: [existingPath, route.routePath],
+                paths: [existingPath.value, route.routePath],
               });
             }
 

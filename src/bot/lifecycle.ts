@@ -1,10 +1,21 @@
-import { Cause, Clock, Effect, Layer, Metric, Option, Ref } from "effect";
+import {
+  Cause,
+  Clock,
+  Effect,
+  HashMap,
+  Layer,
+  Metric,
+  Option,
+  Predicate,
+  Record,
+  Ref,
+} from "effect";
 import {
   InteractionFollowup,
   InteractionResponse,
   type FollowupEditInput,
   type FollowupSendInput,
-  type InteractionDispatcher,
+  type InteractionDispatcher as EffecordInteractionDispatcher,
   type InteractionDispatchResult,
 } from "effecord/interactions";
 import {
@@ -17,19 +28,11 @@ import {
   type Interaction,
   type MessageComponentInteraction,
   type ModalSubmitInteraction,
+  type ResolvedData,
 } from "effecord/model/interaction";
 import { DiscordRest, type CreateInteractionResponseBody } from "effecord/rest";
-import { decodeCustomId } from "../custom-id/codec";
-import {
-  AckPolicyViolationError,
-  ResponderError,
-  RouteNotFoundError,
-  type CustomIdDecodeError,
-} from "../errors";
-import { currentTraceId, withCorrelation, type CorrelationFields } from "../observability/index";
-import type { RouteRegistry } from "../registry";
-import { Invocation, type SlashOptionRecord, type SlashOptionValue } from "./invocation";
-import type { AckPolicy, AllResponders, CommandTrigger } from "./primitives";
+import { Invocation, SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
+import type { AckPolicy, AllResponders, CommandTrigger } from "#bot/primitives";
 import {
   DeferredResponder,
   FollowupResponder,
@@ -39,7 +42,16 @@ import {
   type FollowupResponderService,
   type InitialResponderService,
   type UpdateResponderService,
-} from "./responders";
+} from "#bot/responders";
+import { decodeCustomId } from "#custom-id/codec";
+import {
+  AckPolicyViolationError,
+  ResponderError,
+  RouteNotFoundError,
+  type CustomIdDecodeError,
+} from "#errors";
+import { currentTraceId, withCorrelation, type CorrelationFields } from "#observability";
+import type { RouteRegistry } from "#registry";
 
 export type LifecycleError =
   | RouteNotFoundError
@@ -92,37 +104,144 @@ const defaultErrorFormatter = (traceId: Option.Option<string>): FollowupEditInpu
       `Something went wrong while handling this interaction.\n-# Reference ID: \`${id}\``,
   });
 
-const flattenSlashOptions = (
-  options: ReadonlyArray<ApplicationCommandInteractionDataOption> | undefined,
-): SlashOptionRecord => {
-  const result: Record<string, SlashOptionValue> = {};
+const lookupResolved = <A>(
+  entries: Option.Option<Record.ReadonlyRecord<string, A>>,
+  id: bigint,
+): Option.Option<A> => Option.flatMap(entries, (record) => Record.get(record, String(id)));
 
-  if (options === undefined) {
-    return result;
-  }
+const resolveUserParts = (resolved: Option.Option<ResolvedData>, id: bigint) => ({
+  user: lookupResolved(
+    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.users)),
+    id,
+  ),
+  member: lookupResolved(
+    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.members)),
+    id,
+  ),
+});
 
-  for (const option of options) {
-    switch (option.type) {
-      case ApplicationCommandOptionType.enums.String:
-      case ApplicationCommandOptionType.enums.Integer:
-      case ApplicationCommandOptionType.enums.Number:
-      case ApplicationCommandOptionType.enums.Boolean:
-      case ApplicationCommandOptionType.enums.User:
-      case ApplicationCommandOptionType.enums.Channel:
-      case ApplicationCommandOptionType.enums.Role:
-      case ApplicationCommandOptionType.enums.Mentionable:
-      case ApplicationCommandOptionType.enums.Attachment:
-        result[option.name] = option.value;
-        break;
-      case ApplicationCommandOptionType.enums.SubCommand:
-      case ApplicationCommandOptionType.enums.SubCommandGroup:
-        Object.assign(result, flattenSlashOptions(option.options));
-        break;
-    }
-  }
+const resolveRolePart = (resolved: Option.Option<ResolvedData>, id: bigint) =>
+  lookupResolved(
+    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.roles)),
+    id,
+  );
 
-  return result;
-};
+const extractSlashOptionMap = (
+  options: Option.Option<ReadonlyArray<ApplicationCommandInteractionDataOption>>,
+  resolved: Option.Option<ResolvedData>,
+): SlashOptionMap =>
+  Option.match(options, {
+    onNone: () => HashMap.empty(),
+    onSome: (items) => {
+      let acc: SlashOptionMap = HashMap.empty();
+
+      for (const option of items) {
+        switch (option.type) {
+          case ApplicationCommandOptionType.enums.String:
+            acc = HashMap.set(acc, option.name, SlashOptionValue.String({ value: option.value }));
+            break;
+          case ApplicationCommandOptionType.enums.Integer:
+            if (Predicate.isNumber(option.value)) {
+              acc = HashMap.set(
+                acc,
+                option.name,
+                SlashOptionValue.Integer({ value: option.value }),
+              );
+            }
+
+            break;
+          case ApplicationCommandOptionType.enums.Number:
+            if (Predicate.isNumber(option.value)) {
+              acc = HashMap.set(acc, option.name, SlashOptionValue.Number({ value: option.value }));
+            }
+
+            break;
+          case ApplicationCommandOptionType.enums.Boolean:
+            acc = HashMap.set(acc, option.name, SlashOptionValue.Boolean({ value: option.value }));
+            break;
+          case ApplicationCommandOptionType.enums.User:
+            acc = HashMap.set(
+              acc,
+              option.name,
+              SlashOptionValue.User({
+                value: {
+                  id: option.value,
+                  ...resolveUserParts(resolved, option.value),
+                },
+              }),
+            );
+            break;
+          case ApplicationCommandOptionType.enums.Channel:
+            acc = HashMap.set(
+              acc,
+              option.name,
+              SlashOptionValue.Channel({
+                value: {
+                  id: option.value,
+                  channel: lookupResolved(
+                    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.channels)),
+                    option.value,
+                  ),
+                },
+              }),
+            );
+            break;
+          case ApplicationCommandOptionType.enums.Role:
+            acc = HashMap.set(
+              acc,
+              option.name,
+              SlashOptionValue.Role({
+                value: {
+                  id: option.value,
+                  role: resolveRolePart(resolved, option.value),
+                },
+              }),
+            );
+            break;
+          case ApplicationCommandOptionType.enums.Mentionable:
+            acc = HashMap.set(
+              acc,
+              option.name,
+              SlashOptionValue.Mentionable({
+                value: {
+                  id: option.value,
+                  ...resolveUserParts(resolved, option.value),
+                  role: resolveRolePart(resolved, option.value),
+                },
+              }),
+            );
+            break;
+          case ApplicationCommandOptionType.enums.Attachment:
+            acc = HashMap.set(
+              acc,
+              option.name,
+              SlashOptionValue.Attachment({
+                value: {
+                  id: option.value,
+                  attachment: lookupResolved(
+                    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.attachments)),
+                    option.value,
+                  ),
+                },
+              }),
+            );
+            break;
+          case ApplicationCommandOptionType.enums.SubCommand:
+          case ApplicationCommandOptionType.enums.SubCommandGroup: {
+            const nested = extractSlashOptionMap(Option.fromUndefinedOr(option.options), resolved);
+
+            for (const [key, val] of HashMap.entries(nested)) {
+              acc = HashMap.set(acc, key, val);
+            }
+
+            break;
+          }
+        }
+      }
+
+      return acc;
+    },
+  });
 
 const resolveCommandTrigger = (type: ApplicationCommandType): CommandTrigger => {
   switch (type) {
@@ -157,7 +276,12 @@ const buildCommandInvocation = (interaction: ApplicationCommandInteraction): Inv
   }
 
   const slashOptions =
-    data.type === ApplicationCommandType.enums.ChatInput ? flattenSlashOptions(data.options) : {};
+    data.type === ApplicationCommandType.enums.ChatInput
+      ? extractSlashOptionMap(
+          Option.fromUndefinedOr(data.options),
+          Option.fromUndefinedOr(data.resolved),
+        )
+      : HashMap.empty<string, SlashOptionValue>();
 
   return Invocation.SlashInvocation({
     interaction,
@@ -212,42 +336,42 @@ const makeInitialResponders = (
 
 const makeDeferredResponders = (
   interaction: Interaction,
-  adapter: ((interaction: Interaction) => FollowupAdapter) | undefined,
-): DeferredResponderPair => {
-  if (adapter !== undefined) {
-    const resolved = adapter(interaction);
+  adapter: Option.Option<(interaction: Interaction) => FollowupAdapter>,
+): DeferredResponderPair =>
+  Option.match(adapter, {
+    onSome: (resolveAdapter) => {
+      const resolved = resolveAdapter(interaction);
 
-    return {
+      return {
+        deferred: {
+          editReply: resolved.editReply,
+        },
+        followup: {
+          followup: resolved.followup,
+        },
+      };
+    },
+    onNone: () => ({
       deferred: {
-        editReply: resolved.editReply,
+        editReply: () =>
+          Effect.fail(
+            new ResponderError({
+              operation: "editReply",
+              reason: "Deferred responder requires a DiscordRest-backed adapter.",
+            }),
+          ),
       },
       followup: {
-        followup: resolved.followup,
+        followup: () =>
+          Effect.fail(
+            new ResponderError({
+              operation: "followup",
+              reason: "Followup responder requires a DiscordRest-backed adapter.",
+            }),
+          ),
       },
-    };
-  }
-
-  return {
-    deferred: {
-      editReply: () =>
-        Effect.fail(
-          new ResponderError({
-            operation: "editReply",
-            reason: "Deferred responder requires a DiscordRest-backed adapter.",
-          }),
-        ),
-    },
-    followup: {
-      followup: () =>
-        Effect.fail(
-          new ResponderError({
-            operation: "followup",
-            reason: "Followup responder requires a DiscordRest-backed adapter.",
-          }),
-        ),
-    },
-  };
-};
+    }),
+  });
 
 const makeRestFollowupAdapter = (
   interaction: Interaction,
@@ -364,28 +488,22 @@ const ackBodyForPolicy = (
   }
 };
 
-type MutableCorrelationFields = {
-  interaction_id: string;
-  route_key: string;
-  guild_id?: string;
-  user_id?: string;
-};
-
 const correlationFieldsFor = (interaction: Interaction, routeKey: string): CorrelationFields => {
-  const fields: MutableCorrelationFields = {
-    interaction_id: String(interaction.id),
-    route_key: routeKey,
-  };
+  let fields: CorrelationFields = HashMap.make(
+    ["interaction_id", String(interaction.id)],
+    ["route_key", routeKey],
+  );
 
   if ("guildId" in interaction) {
-    fields.guild_id = String(interaction.guildId);
+    fields = HashMap.set(fields, "guild_id", String(interaction.guildId));
   }
 
-  const user = interactionUser(interaction);
-
-  if (Option.isSome(user)) {
-    fields.user_id = String(user.value.id);
-  }
+  Option.match(interactionUser(interaction), {
+    onNone: () => {},
+    onSome: (user) => {
+      fields = HashMap.set(fields, "user_id", String(user.id));
+    },
+  });
 
   return fields;
 };
@@ -503,46 +621,142 @@ const resolveInteractionRoute = <E, R>(
   }
 };
 
-export const createInteractionDispatcher = <E = never, R = never>(
-  registry: RouteRegistry<E, R>,
-  options: DispatcherOptions<E> = {},
-): InteractionDispatcher<E | LifecycleError, R> => {
-  const dispatchWithFollowup = (
-    interaction: Interaction,
-  ): Effect.Effect<InteractionDispatchResult<E | LifecycleError, R>, E | LifecycleError, R> =>
-    Effect.gen(function* () {
-      const startedAt = yield* Clock.currentTimeMillis;
-      const resolved = yield* resolveInteractionRoute(registry, interaction);
-      const correlation = correlationFieldsFor(interaction, resolved.routeKey);
+export const InteractionDispatcher = {
+  make: <E = never, R = never>(
+    registry: RouteRegistry<E, R>,
+    options: DispatcherOptions<E> = {},
+  ): EffecordInteractionDispatcher<E | LifecycleError, R> => {
+    const onError = Option.fromUndefinedOr(options.onError);
+    const configuredAdapter = Option.fromUndefinedOr(options.followupAdapter);
 
-      if (resolved.ackPolicy === "Immediate") {
-        const responseRef = yield* Ref.make<Option.Option<CreateInteractionResponseBody>>(
-          Option.none(),
-        );
+    const dispatchWithFollowup = (
+      interaction: Interaction,
+    ): Effect.Effect<InteractionDispatchResult<E | LifecycleError, R>, E | LifecycleError, R> =>
+      Effect.gen(function* () {
+        const startedAt = yield* Clock.currentTimeMillis;
+        const resolved = yield* resolveInteractionRoute(registry, interaction);
+        const correlation = correlationFieldsFor(interaction, resolved.routeKey);
 
-        const initialResponders = makeInitialResponders(
-          responseRef,
+        if (resolved.ackPolicy === "Immediate") {
+          const responseRef = yield* Ref.make<Option.Option<CreateInteractionResponseBody>>(
+            Option.none(),
+          );
+
+          const initialResponders = makeInitialResponders(
+            responseRef,
+            resolved.trigger,
+            resolved.allowUpdate,
+          );
+
+          const blockedDeferred = unsupportedDeferredResponders(resolved.trigger);
+
+          const respondersLayer = Layer.mergeAll(
+            Layer.succeed(InitialResponder, initialResponders.initial),
+            Layer.succeed(UpdateResponder, initialResponders.update),
+            Layer.succeed(DeferredResponder, blockedDeferred.deferred),
+            Layer.succeed(FollowupResponder, blockedDeferred.followup),
+          );
+
+          const terminal = (): Effect.Effect<void, E | LifecycleError, R> =>
+            resolved.execute(respondersLayer).pipe(
+              Effect.withSpan("conducord.handler", {
+                attributes: { route_key: resolved.routeKey },
+              }),
+            );
+
+          yield* terminal().pipe(
+            withCorrelation(correlation),
+            Effect.withSpan("conducord.interaction", {
+              attributes: {
+                route_key: resolved.routeKey,
+                ack_policy: resolved.ackPolicy,
+              },
+            }),
+          );
+
+          const captured = yield* Ref.get(responseRef);
+          const elapsed = (yield* Clock.currentTimeMillis) - startedAt;
+
+          yield* Metric.update(ConducordMetrics.interactionsTotal, 1);
+          yield* Metric.update(ConducordMetrics.interactionDurationMs, elapsed);
+
+          if (Option.isNone(captured)) {
+            return yield* new AckPolicyViolationError({
+              trigger: resolved.trigger,
+              policy: "Immediate",
+              reason: "Immediate handler completed without sending a reply, update, or modal.",
+            });
+          }
+
+          return {
+            body: captured.value,
+            followup: Option.none(),
+          };
+        }
+
+        const ackBody = yield* ackBodyForPolicy(
+          resolved.ackPolicy,
           resolved.trigger,
           resolved.allowUpdate,
         );
 
-        const blockedDeferred = unsupportedDeferredResponders(resolved.trigger);
+        const maybeRest = yield* Effect.serviceOption(DiscordRest);
 
-        const respondersLayer = Layer.mergeAll(
-          Layer.succeed(InitialResponder, initialResponders.initial),
-          Layer.succeed(UpdateResponder, initialResponders.update),
-          Layer.succeed(DeferredResponder, blockedDeferred.deferred),
-          Layer.succeed(FollowupResponder, blockedDeferred.followup),
+        const effectiveAdapter = Option.orElse(configuredAdapter, () =>
+          Option.map(
+            maybeRest,
+            (rest) => (target: Interaction) => makeRestFollowupAdapter(target, rest),
+          ),
         );
 
-        const terminal = (): Effect.Effect<void, E | LifecycleError, R> =>
-          resolved.execute(respondersLayer).pipe(
+        const deferredResponders = makeDeferredResponders(interaction, effectiveAdapter);
+        const blockedInitial = unsupportedInitialResponders(resolved.trigger, resolved.ackPolicy);
+
+        const phase2RespondersLayer = Layer.mergeAll(
+          Layer.succeed(InitialResponder, blockedInitial.initial),
+          Layer.succeed(UpdateResponder, blockedInitial.update),
+          Layer.succeed(DeferredResponder, deferredResponders.deferred),
+          Layer.succeed(FollowupResponder, deferredResponders.followup),
+        );
+
+        const phase2Terminal = (): Effect.Effect<void, E | LifecycleError, R> =>
+          resolved.execute(phase2RespondersLayer).pipe(
             Effect.withSpan("conducord.handler", {
               attributes: { route_key: resolved.routeKey },
             }),
           );
 
-        yield* terminal().pipe(
+        const phase2Effect: Effect.Effect<void, never, R> = Effect.gen(function* () {
+          const phase2Start = yield* Clock.currentTimeMillis;
+
+          yield* phase2Terminal().pipe(
+            Effect.catchCause((cause) =>
+              Effect.gen(function* () {
+                const traceId = yield* currentTraceId;
+
+                yield* Effect.logError("Deferred interaction handler failed", cause);
+
+                const fallbackMessage = Option.match(onError, {
+                  onNone: () => defaultErrorFormatter(traceId),
+                  onSome: (formatter) => formatter({ cause, traceId, interaction }),
+                });
+
+                yield* deferredResponders.deferred
+                  .editReply(fallbackMessage)
+                  .pipe(
+                    Effect.catchCause((editCause) =>
+                      Effect.logError("Fallback error edit failed", editCause),
+                    ),
+                  );
+              }),
+            ),
+          );
+
+          const elapsed = (yield* Clock.currentTimeMillis) - phase2Start;
+
+          yield* Metric.update(ConducordMetrics.interactionsTotal, 1);
+          yield* Metric.update(ConducordMetrics.interactionDurationMs, elapsed);
+        }).pipe(
           withCorrelation(correlation),
           Effect.withSpan("conducord.interaction", {
             attributes: {
@@ -552,107 +766,16 @@ export const createInteractionDispatcher = <E = never, R = never>(
           }),
         );
 
-        const captured = yield* Ref.get(responseRef);
-        const elapsed = (yield* Clock.currentTimeMillis) - startedAt;
-
-        yield* Metric.update(ConducordMetrics.interactionsTotal, 1);
-        yield* Metric.update(ConducordMetrics.interactionDurationMs, elapsed);
-
-        if (Option.isNone(captured)) {
-          return yield* new AckPolicyViolationError({
-            trigger: resolved.trigger,
-            policy: "Immediate",
-            reason: "Immediate handler completed without sending a reply, update, or modal.",
-          });
-        }
-
         return {
-          body: captured.value,
-          followup: Option.none(),
+          body: ackBody,
+          followup: Option.some(phase2Effect),
         };
-      }
+      });
 
-      const ackBody = yield* ackBodyForPolicy(
-        resolved.ackPolicy,
-        resolved.trigger,
-        resolved.allowUpdate,
-      );
-
-      const maybeRest = yield* Effect.serviceOption(DiscordRest);
-
-      const effectiveAdapter: ((target: Interaction) => FollowupAdapter) | undefined =
-        options.followupAdapter !== undefined
-          ? options.followupAdapter
-          : Option.isSome(maybeRest)
-            ? (target) => makeRestFollowupAdapter(target, maybeRest.value)
-            : undefined;
-
-      const deferredResponders = makeDeferredResponders(interaction, effectiveAdapter);
-      const blockedInitial = unsupportedInitialResponders(resolved.trigger, resolved.ackPolicy);
-
-      const phase2RespondersLayer = Layer.mergeAll(
-        Layer.succeed(InitialResponder, blockedInitial.initial),
-        Layer.succeed(UpdateResponder, blockedInitial.update),
-        Layer.succeed(DeferredResponder, deferredResponders.deferred),
-        Layer.succeed(FollowupResponder, deferredResponders.followup),
-      );
-
-      const phase2Terminal = (): Effect.Effect<void, E | LifecycleError, R> =>
-        resolved.execute(phase2RespondersLayer).pipe(
-          Effect.withSpan("conducord.handler", {
-            attributes: { route_key: resolved.routeKey },
-          }),
-        );
-
-      const phase2Effect: Effect.Effect<void, never, R> = Effect.gen(function* () {
-        const phase2Start = yield* Clock.currentTimeMillis;
-
-        yield* phase2Terminal().pipe(
-          Effect.catchCause((cause) =>
-            Effect.gen(function* () {
-              const traceId = yield* currentTraceId;
-
-              yield* Effect.logError("Deferred interaction handler failed", cause);
-
-              const fallbackMessage =
-                options.onError !== undefined
-                  ? options.onError({ cause, traceId, interaction })
-                  : defaultErrorFormatter(traceId);
-
-              yield* deferredResponders.deferred
-                .editReply(fallbackMessage)
-                .pipe(
-                  Effect.catchCause((editCause) =>
-                    Effect.logError("Fallback error edit failed", editCause),
-                  ),
-                );
-            }),
-          ),
-        );
-
-        const elapsed = (yield* Clock.currentTimeMillis) - phase2Start;
-
-        yield* Metric.update(ConducordMetrics.interactionsTotal, 1);
-        yield* Metric.update(ConducordMetrics.interactionDurationMs, elapsed);
-      }).pipe(
-        withCorrelation(correlation),
-        Effect.withSpan("conducord.interaction", {
-          attributes: {
-            route_key: resolved.routeKey,
-            ack_policy: resolved.ackPolicy,
-          },
-        }),
-      );
-
-      return {
-        body: ackBody,
-        followup: Option.some(phase2Effect),
-      };
-    });
-
-  return {
-    dispatch: (interaction) =>
-      dispatchWithFollowup(interaction).pipe(Effect.map((result) => result.body)),
-    dispatchWithFollowup,
-  };
-};
+    return {
+      dispatch: (interaction) =>
+        dispatchWithFollowup(interaction).pipe(Effect.map((result) => result.body)),
+      dispatchWithFollowup,
+    };
+  },
+} as const;

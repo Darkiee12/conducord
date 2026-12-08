@@ -1,5 +1,5 @@
-import { Effect } from "effect";
-import type { Invocation } from "./invocation";
+import { Array as Arr, Effect, Option } from "effect";
+import type { Invocation } from "#bot/invocation";
 
 export interface MiddlewareDefinition<
   ContextInput = Invocation,
@@ -59,19 +59,20 @@ export const runMiddlewareChain = <ContextInput, E, R>(
   let current: Effect.Effect<void, E, R> = terminal;
 
   for (let index = middlewares.length - 1; index >= 0; index -= 1) {
-    const middleware = middlewares[index];
+    Option.match(Arr.get(middlewares, index), {
+      onNone: () => {},
+      onSome: (middleware) => {
+        const next = current;
 
-    if (middleware !== undefined) {
-      const next = current;
-
-      current = Effect.suspend(() =>
-        middleware.run(context, next).pipe(
-          Effect.withSpan("conducord.middleware", {
-            attributes: { middleware: middleware.name },
-          }),
-        ),
-      );
-    }
+        current = Effect.suspend(() =>
+          middleware.run(context, next).pipe(
+            Effect.withSpan("conducord.middleware", {
+              attributes: { middleware: middleware.name },
+            }),
+          ),
+        );
+      },
+    });
   }
 
   return current;

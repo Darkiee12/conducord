@@ -55,6 +55,48 @@
       "default": "./dist/observability/index.js"
     }
   },
+  "imports": {
+    "#app": {
+      "bun": "./src/app.ts",
+      "types": "./src/app.ts",
+      "default": "./dist/app.js"
+    },
+    "#errors": {
+      "bun": "./src/errors.ts",
+      "types": "./src/errors.ts",
+      "default": "./dist/errors.js"
+    },
+    "#registry": {
+      "bun": "./src/registry.ts",
+      "types": "./src/registry.ts",
+      "default": "./dist/registry.js"
+    },
+    "#observability": {
+      "bun": "./src/observability/index.ts",
+      "types": "./src/observability/index.ts",
+      "default": "./dist/observability/index.js"
+    },
+    "#bot/*": {
+      "bun": "./src/bot/*.ts",
+      "types": "./src/bot/*.ts",
+      "default": "./dist/bot/*.js"
+    },
+    "#custom-id/*": {
+      "bun": "./src/custom-id/*.ts",
+      "types": "./src/custom-id/*.ts",
+      "default": "./dist/custom-id/*.js"
+    },
+    "#runtime/*": {
+      "bun": "./src/runtime/*.ts",
+      "types": "./src/runtime/*.ts",
+      "default": "./dist/runtime/*.js"
+    },
+    "#ui/*": {
+      "bun": "./src/ui/*.ts",
+      "types": "./src/ui/*.ts",
+      "default": "./dist/ui/*.js"
+    }
+  },
   "scripts": {
     "build": "tsc -p ./tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

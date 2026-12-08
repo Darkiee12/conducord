@@ -1,21 +1,29 @@
-export {
-  Conducord,
-  createWorkerHandler,
-  type ConducordApp,
-  type ConducordMakeOptions,
-} from "./app";
+export { Conducord, WorkerHandler, type ConducordApp, type ConducordMakeOptions } from "#app";
 
-export { Invocation, type SlashOptionRecord, type SlashOptionValue } from "./bot/invocation";
+export { Invocation, SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
 
 export {
   ConducordMetrics,
-  createInteractionDispatcher,
+  InteractionDispatcher,
   type DispatcherOptions,
   type ErrorFormatter,
   type ErrorFormatterContext,
   type FollowupAdapter,
   type LifecycleError,
-} from "./bot/lifecycle";
+} from "#bot/lifecycle";
+
+export {
+  CommandDescription,
+  ContextMenuCommandName,
+  OptionName,
+  SlashCommandName,
+  type CommandName,
+  type ValidCommandDescription,
+  type ValidContextMenuName,
+  type ValidOptionName,
+  type ValidOptionsMap,
+  type ValidSlashName,
+} from "#bot/metadata";
 
 export {
   Middleware,
@@ -23,23 +31,46 @@ export {
   type AnyMiddleware,
   type MiddlewareDefinition,
   type MiddlewareMakeOptions,
-} from "./bot/middleware";
+} from "#bot/middleware";
 
 export {
   CommandOption,
   compileCommandOptions,
   extractSlashOptions,
   type AnyCommandOptionDescriptor,
+  type AttachmentOptionConfig,
+  type AttachmentOptionDescriptor,
+  type BaseOptionConfig,
+  type BaseOptionDescriptor,
+  type BaseOptionValue,
+  type BooleanOptionConfig,
+  type BooleanOptionDescriptor,
+  type ChannelOptionConfig,
+  type ChannelOptionDescriptor,
   type CommandOptionsSchema,
   type InferCommandOptions,
-} from "./bot/options";
+  type IntegerOptionConfig,
+  type IntegerOptionDescriptor,
+  type MentionableOptionConfig,
+  type MentionableOptionDescriptor,
+  type NumberOptionConfig,
+  type NumberOptionDescriptor,
+  type RoleOptionConfig,
+  type RoleOptionDescriptor,
+  type StringOptionConfig,
+  type StringOptionDescriptor,
+  type UserOptionConfig,
+  type UserOptionDescriptor,
+} from "#bot/options";
 
 export {
+  AckPolicy,
   Action,
   Command,
+  CommandTrigger,
   Event,
   Page,
-  type AckPolicy,
+  PageDelivery,
   type ActionHandlerContext,
   type ActionParamCodec,
   type ActionParamValue,
@@ -47,14 +78,12 @@ export {
   type AnyBotRoute,
   type CommandHandlerContext,
   type CommandRouteDefinition,
-  type CommandTrigger,
   type EventMakeOptions,
   type EventRouteDefinition,
   type PageDefinition,
-  type PageDelivery,
   type PageMakeOptions,
   type ResponderRequirementsFor,
-} from "./bot/primitives";
+} from "#bot/primitives";
 
 export {
   DeferredResponder,
@@ -66,9 +95,9 @@ export {
   type InitialResponderService,
   type RenderableMessagePayload,
   type UpdateResponderService,
-} from "./bot/responders";
+} from "#bot/responders";
 
-export { createBotRunner, type BotRunner } from "./bot/runner";
+export { BotRunner } from "#bot/runner";
 
 export {
   CUSTOM_ID_MAX_LENGTH,
@@ -80,23 +109,24 @@ export {
   encodeCustomId,
   hashRoutePath,
   type DecodedCustomId,
-} from "./custom-id/codec";
+} from "#custom-id/codec";
 
 export {
   AckPolicyViolationError,
   CustomIdDecodeError,
   CustomIdOverflowError,
   ResponderError,
+  ResponderOperation,
   RouteCollisionError,
   RouteNotFoundError,
   UiValidationError,
-  type UiValidationErrorCode,
-} from "./errors";
+  UiValidationErrorCode,
+} from "#errors";
 
-export { RouteRegistry } from "./registry";
+export { RouteRegistry } from "#registry";
 
 export {
   GatewayCapability,
   RuntimeBindings,
   type GatewayCapabilityService,
-} from "./runtime/context";
+} from "#runtime/context";

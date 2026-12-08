@@ -1,29 +1,48 @@
-import { Effect, type Layer, Match, Schema } from "effect";
+import { Array as Arr, Effect, HashMap, type Layer, Match, Option, Schema } from "effect";
 import type { GatewayEvent, GatewayEventTag } from "effecord/model/gateway";
 import { ApplicationCommandType } from "effecord/model/interaction";
 import type { CreateApplicationCommandBody } from "effecord/rest";
-import { encodeCustomId, hashRoutePath } from "../custom-id/codec";
-import { CustomIdDecodeError, type CustomIdOverflowError } from "../errors";
-import type { GatewayCapability } from "../runtime/context";
-import type { Invocation, SlashOptionRecord } from "./invocation";
+import type { Invocation } from "#bot/invocation";
+import type {
+  ValidCommandDescription,
+  ValidContextMenuName,
+  ValidOptionsMap,
+  ValidSlashName,
+} from "#bot/metadata";
 import type {
   MiddlewareDefinition,
   MiddlewareError,
   MiddlewareProvides,
   MiddlewareRequirements,
-} from "./middleware";
-import { compileCommandOptions, extractSlashOptions, type CommandOptionsSchema } from "./options";
+} from "#bot/middleware";
+import {
+  compileCommandOptions,
+  extractSlashOptions,
+  type CommandOptionsSchema,
+  type InferCommandOptions,
+} from "#bot/options";
 import type {
   DeferredResponder,
   FollowupResponder,
   InitialResponder,
   RenderableMessagePayload,
   UpdateResponder,
-} from "./responders";
+} from "#bot/responders";
+import { encodeCustomId, hashRoutePath } from "#custom-id/codec";
+import { CustomIdDecodeError, type CustomIdOverflowError } from "#errors";
+import type { GatewayCapability } from "#runtime/context";
 
-export type CommandTrigger = "slash" | "user-menu" | "message-menu";
+export const CommandTrigger = Schema.Literals(["slash", "user-menu", "message-menu"]);
 
-export type AckPolicy = "Immediate" | "Defer" | "DeferEphemeral" | "DeferUpdate";
+export type CommandTrigger = typeof CommandTrigger.Type;
+
+export const AckPolicy = Schema.Literals(["Immediate", "Defer", "DeferEphemeral", "DeferUpdate"]);
+
+export type AckPolicy = typeof AckPolicy.Type;
+
+export const PageDelivery = Schema.Literals(["reply", "update", "followup"]);
+
+export type PageDelivery = typeof PageDelivery.Type;
 
 export type AllResponders =
   | InitialResponder
@@ -35,9 +54,9 @@ export type ResponderRequirementsFor<Policy extends AckPolicy> = Policy extends 
   ? InitialResponder | UpdateResponder
   : DeferredResponder | FollowupResponder;
 
-export interface CommandHandlerContext {
+export interface CommandHandlerContext<Opts extends CommandOptionsSchema = CommandOptionsSchema> {
   readonly invocation: Invocation;
-  readonly options: SlashOptionRecord;
+  readonly options: InferCommandOptions<Opts>;
 }
 
 export interface CommandRouteDefinition<E = never, R = never> {
@@ -52,8 +71,6 @@ export interface CommandRouteDefinition<E = never, R = never> {
     responders: Layer.Layer<AllResponders>,
   ) => Effect.Effect<void, E, R>;
 }
-
-export type PageDelivery = "reply" | "update" | "followup";
 
 export interface PageMakeOptions<Props> {
   readonly delivery: PageDelivery;
@@ -77,7 +94,7 @@ export interface ActionHandlerContext {
 
 export interface ActionRouteDefinition<E = never, R = never> {
   readonly kind: "ActionRoute";
-  readonly id?: string;
+  readonly id: Option.Option<string>;
   readonly routePath: string;
   readonly ackPolicy: AckPolicy;
   readonly routeKey: Effect.Effect<string>;
@@ -116,6 +133,15 @@ export type AnyBotRoute<E = never, R = never> =
   | ActionRouteDefinition<E, R>
   | EventRouteDefinition<GatewayEventTag, E, R>;
 
+type TriggerTuple = readonly [CommandTrigger, ...ReadonlyArray<CommandTrigger>];
+
+type ValidCommandNameForTriggers<
+  Name extends string,
+  Triggers extends TriggerTuple,
+> = "slash" extends Triggers[number] ? ValidSlashName<Name> : ValidContextMenuName<Name>;
+
+type EmptyCommandOptions = { readonly [K in never]: never };
+
 const DEFAULT_TRIGGERS: readonly [CommandTrigger] = ["slash"];
 
 const applyNonEmptyMiddleware = <Provides, MwE, MwR, E, R>(
@@ -130,19 +156,20 @@ const applyNonEmptyMiddleware = <Provides, MwE, MwR, E, R>(
   let inner: Effect.Effect<void, E | MwE, R | MwR> = terminal;
 
   for (let index = rest.length - 1; index >= 0; index -= 1) {
-    const mw = rest[index];
+    Option.match(Arr.get(rest, index), {
+      onNone: () => {},
+      onSome: (mw) => {
+        const next = inner;
 
-    if (mw !== undefined) {
-      const next = inner;
-
-      inner = Effect.suspend(() =>
-        mw.run<E | MwE, R | MwR>(invocation, next).pipe(
-          Effect.withSpan("conducord.middleware", {
-            attributes: { middleware: mw.name },
-          }),
-        ),
-      );
-    }
+        inner = Effect.suspend(() =>
+          mw.run<E | MwE, R | MwR>(invocation, next).pipe(
+            Effect.withSpan("conducord.middleware", {
+              attributes: { middleware: mw.name },
+            }),
+          ),
+        );
+      },
+    });
   }
 
   return Effect.suspend(() =>
@@ -157,8 +184,8 @@ const applyNonEmptyMiddleware = <Provides, MwE, MwR, E, R>(
 const compileCommandBodies = (
   name: string,
   description: string,
-  triggers: readonly [CommandTrigger, ...ReadonlyArray<CommandTrigger>],
-  options: CommandOptionsSchema | undefined,
+  triggers: TriggerTuple,
+  options: Option.Option<CommandOptionsSchema>,
 ): ReadonlyArray<CreateApplicationCommandBody> => {
   const bodies: Array<CreateApplicationCommandBody> = [];
 
@@ -191,20 +218,26 @@ const compileCommandBodies = (
 };
 
 interface CommandMakeBaseOptions<
+  Name extends string,
+  Desc extends string,
+  Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
   Policy extends AckPolicy,
   E,
   R,
 > {
-  readonly name: string;
-  readonly description: string;
-  readonly triggers?: readonly [CommandTrigger, ...ReadonlyArray<CommandTrigger>];
-  readonly options?: Opts;
+  readonly name: Name & ValidCommandNameForTriggers<Name, Triggers>;
+  readonly description: Desc & ValidCommandDescription<Desc>;
+  readonly triggers?: Triggers;
+  readonly options?: Opts & ValidOptionsMap<Opts>;
   readonly ackPolicy?: Policy;
-  readonly handler: (context: CommandHandlerContext) => Effect.Effect<void, E, R>;
+  readonly handler: (context: CommandHandlerContext<Opts>) => Effect.Effect<void, E, R>;
 }
 
 interface CommandMakeWithMiddlewareOptions<
+  Name extends string,
+  Desc extends string,
+  Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
   Policy extends AckPolicy,
   Provides,
@@ -212,7 +245,7 @@ interface CommandMakeWithMiddlewareOptions<
   MwR,
   E,
   R,
-> extends CommandMakeBaseOptions<Opts, Policy, E, R> {
+> extends CommandMakeBaseOptions<Name, Desc, Triggers, Opts, Policy, E, R> {
   readonly middleware: readonly [
     MiddlewareDefinition<Invocation, Provides, MwE, MwR>,
     ...ReadonlyArray<MiddlewareDefinition<Invocation, Provides, MwE, MwR>>,
@@ -220,15 +253,23 @@ interface CommandMakeWithMiddlewareOptions<
 }
 
 function makeCommand<
-  Opts extends CommandOptionsSchema = Readonly<Record<string, never>>,
+  const Name extends string,
+  const Desc extends string,
+  const Triggers extends TriggerTuple = readonly ["slash"],
+  Opts extends CommandOptionsSchema = EmptyCommandOptions,
   Policy extends AckPolicy = "Immediate",
   E = never,
   R = never,
 >(
-  config: CommandMakeBaseOptions<Opts, Policy, E, R> & { readonly middleware?: undefined },
+  config: CommandMakeBaseOptions<Name, Desc, Triggers, Opts, Policy, E, R> & {
+    readonly middleware?: undefined;
+  },
 ): CommandRouteDefinition<E, Exclude<R, AllResponders>>;
 function makeCommand<
-  Opts extends CommandOptionsSchema = Readonly<Record<string, never>>,
+  const Name extends string,
+  const Desc extends string,
+  const Triggers extends TriggerTuple = readonly ["slash"],
+  Opts extends CommandOptionsSchema = EmptyCommandOptions,
   Policy extends AckPolicy = "Immediate",
   Provides = never,
   MwE = never,
@@ -236,9 +277,23 @@ function makeCommand<
   E = never,
   R = never,
 >(
-  config: CommandMakeWithMiddlewareOptions<Opts, Policy, Provides, MwE, MwR, E, R>,
+  config: CommandMakeWithMiddlewareOptions<
+    Name,
+    Desc,
+    Triggers,
+    Opts,
+    Policy,
+    Provides,
+    MwE,
+    MwR,
+    E,
+    R
+  >,
 ): CommandRouteDefinition<E | MwE, Exclude<Exclude<R | MwR, Provides> | MwR, AllResponders>>;
 function makeCommand<
+  const Name extends string,
+  const Desc extends string,
+  const Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
   Policy extends AckPolicy,
   Provides = never,
@@ -248,15 +303,37 @@ function makeCommand<
   R = never,
 >(
   config:
-    | (CommandMakeBaseOptions<Opts, Policy, E, R> & { readonly middleware?: undefined })
-    | CommandMakeWithMiddlewareOptions<Opts, Policy, Provides, MwE, MwR, E, R>,
+    | (CommandMakeBaseOptions<Name, Desc, Triggers, Opts, Policy, E, R> & {
+        readonly middleware?: undefined;
+      })
+    | CommandMakeWithMiddlewareOptions<
+        Name,
+        Desc,
+        Triggers,
+        Opts,
+        Policy,
+        Provides,
+        MwE,
+        MwR,
+        E,
+        R
+      >,
 ): CommandRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>> {
-  const triggers = config.triggers ?? DEFAULT_TRIGGERS;
-  const ackPolicy: AckPolicy = config.ackPolicy ?? "Immediate";
-  const middleware = config.middleware;
+  const triggers: TriggerTuple = Option.getOrElse(
+    Option.fromUndefinedOr(config.triggers),
+    () => DEFAULT_TRIGGERS,
+  );
+
+  const ackPolicy: AckPolicy = Option.getOrElse(
+    Option.fromUndefinedOr(config.ackPolicy),
+    () => "Immediate",
+  );
+
+  const optionsSchema = Option.fromUndefinedOr(config.options);
+  const middleware = Option.fromUndefinedOr(config.middleware);
 
   const toCreateApplicationCommandBodies = (): ReadonlyArray<CreateApplicationCommandBody> =>
-    compileCommandBodies(config.name, config.description, triggers, config.options);
+    compileCommandBodies(config.name, config.description, triggers, optionsSchema);
 
   const execute = (
     invocation: Invocation,
@@ -264,20 +341,20 @@ function makeCommand<
   ): Effect.Effect<void, E | MwE, Exclude<R | MwR, AllResponders>> => {
     const rawOptions = Match.value(invocation).pipe(
       Match.tag("SlashInvocation", (slash) => slash.options),
-      Match.orElse(() => ({})),
+      Match.orElse(() => HashMap.empty()),
     );
 
-    const extracted = extractSlashOptions(rawOptions, config.options);
+    const extracted = extractSlashOptions(rawOptions, optionsSchema);
     const terminal = config.handler({ invocation, options: extracted });
 
-    if (middleware === undefined) {
-      return Effect.provide(terminal, responders);
-    }
-
-    return Effect.provide(
-      applyNonEmptyMiddleware<Provides, MwE, MwR, E, R>(middleware, invocation, terminal),
-      responders,
-    );
+    return Option.match(middleware, {
+      onNone: () => Effect.provide(terminal, responders),
+      onSome: (mws) =>
+        Effect.provide(
+          applyNonEmptyMiddleware<Provides, MwE, MwR, E, R>(mws, invocation, terminal),
+          responders,
+        ),
+    });
   };
 
   return {
@@ -302,16 +379,6 @@ export const Page = {
     render: config.render,
   }),
 } as const;
-
-interface MutableActionRouteDefinition<E, R> {
-  kind: "ActionRoute";
-  id?: string;
-  routePath: string;
-  ackPolicy: AckPolicy;
-  routeKey: Effect.Effect<string>;
-  link: ActionRouteDefinition<E, R>["link"];
-  execute: ActionRouteDefinition<E, R>["execute"];
-}
 
 interface ActionMakeBaseOptions<Policy extends AckPolicy, E, R> {
   readonly id?: string;
@@ -360,12 +427,25 @@ function makeAction<
     | (ActionMakeBaseOptions<Policy, E, R> & { readonly middleware?: undefined })
     | ActionMakeWithMiddlewareOptions<Policy, Provides, MwE, MwR, E, R>,
 ): ActionRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>> {
-  const routePath = config.routePath ?? config.id ?? "action/anonymous";
-  const ackPolicy: AckPolicy = config.ackPolicy ?? "DeferUpdate";
-  const middleware = config.middleware;
+  const id = Option.fromUndefinedOr(config.id);
 
-  const routeKey: Effect.Effect<string> =
-    config.id !== undefined ? Effect.succeed(config.id) : hashRoutePath(routePath);
+  const routePath = Option.getOrElse(
+    Option.orElse(Option.fromUndefinedOr(config.routePath), () => id),
+    () => "action/anonymous",
+  );
+
+  const ackPolicy: AckPolicy = Option.getOrElse(
+    Option.fromUndefinedOr(config.ackPolicy),
+    () => "DeferUpdate",
+  );
+
+  const paramCodecs = Option.fromUndefinedOr(config.params);
+  const middleware = Option.fromUndefinedOr(config.middleware);
+
+  const routeKey: Effect.Effect<string> = Option.match(id, {
+    onNone: () => hashRoutePath(routePath),
+    onSome: (explicitId) => Effect.succeed(explicitId),
+  });
 
   const link = (
     params: ReadonlyArray<ActionParamValue>,
@@ -374,13 +454,17 @@ function makeAction<
       const resolvedKey = yield* routeKey;
       const encodedParams: Array<string> = [];
 
-      if (config.params !== undefined) {
-        for (let index = 0; index < config.params.length; index += 1) {
-          const codec = config.params[index];
-          const value = params[index];
+      if (Option.isSome(paramCodecs)) {
+        const codecs = paramCodecs.value;
 
-          if (codec !== undefined && value !== undefined) {
-            const encoded = yield* Schema.encodeEffect(codec)(value).pipe(
+        for (let index = 0; index < codecs.length; index += 1) {
+          const codecOption = Arr.get(codecs, index);
+          const valueOption = Arr.get(params, index);
+
+          if (Option.isSome(codecOption) && Option.isSome(valueOption)) {
+            const value = valueOption.value;
+
+            const encoded = yield* Schema.encodeEffect(codecOption.value)(value).pipe(
               Effect.mapError(
                 (err) =>
                   new CustomIdDecodeError({
@@ -408,13 +492,15 @@ function makeAction<
     const terminal = Effect.gen(function* () {
       const decoded: Array<ActionParamValue> = [];
 
-      if (config.params !== undefined) {
-        for (let index = 0; index < config.params.length; index += 1) {
-          const codec = config.params[index];
-          const raw = rawParams[index] ?? "";
+      if (Option.isSome(paramCodecs)) {
+        const codecs = paramCodecs.value;
 
-          if (codec !== undefined) {
-            const value = yield* Schema.decodeEffect(codec)(raw).pipe(
+        for (let index = 0; index < codecs.length; index += 1) {
+          const codecOption = Arr.get(codecs, index);
+          const raw = Option.getOrElse(Arr.get(rawParams, index), () => "");
+
+          if (Option.isSome(codecOption)) {
+            const value = yield* Schema.decodeEffect(codecOption.value)(raw).pipe(
               Effect.mapError(
                 (err) =>
                   new CustomIdDecodeError({
@@ -435,34 +521,29 @@ function makeAction<
       });
     });
 
-    if (middleware === undefined) {
-      return Effect.provide(terminal, responders);
-    }
-
-    return Effect.provide(
-      applyNonEmptyMiddleware<Provides, MwE, MwR, E | CustomIdDecodeError, R>(
-        middleware,
-        invocation,
-        terminal,
-      ),
-      responders,
-    );
+    return Option.match(middleware, {
+      onNone: () => Effect.provide(terminal, responders),
+      onSome: (mws) =>
+        Effect.provide(
+          applyNonEmptyMiddleware<Provides, MwE, MwR, E | CustomIdDecodeError, R>(
+            mws,
+            invocation,
+            terminal,
+          ),
+          responders,
+        ),
+    });
   };
 
-  const definition: MutableActionRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>> = {
+  return {
     kind: "ActionRoute",
+    id,
     routePath,
     ackPolicy,
     routeKey,
     link,
     execute,
   };
-
-  if (config.id !== undefined) {
-    definition.id = config.id;
-  }
-
-  return definition;
 }
 
 export const Action = {

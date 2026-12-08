@@ -1,4 +1,4 @@
-import { Predicate } from "effect";
+import { Option, Predicate } from "effect";
 import type { SelectOption } from "effecord/model/message";
 import {
   normalizeChildren,
@@ -18,7 +18,7 @@ import {
   type TextInputVariant,
   type UiChild,
   type UserSelectNode,
-} from "./nodes";
+} from "#ui/nodes";
 
 export interface ActionRowProps {
   readonly children?: UiChild | ReadonlyArray<UiChild>;
@@ -38,43 +38,20 @@ export interface ButtonProps {
   readonly disabled?: boolean;
 }
 
-interface MutableButtonNode {
-  kind: "Button";
-  style: ButtonVariant;
-  label?: string;
-  customId?: string;
-  url?: string;
-  skuId?: string;
-  disabled?: boolean;
-}
-
 export const Button = (props: ButtonProps): ButtonNode => {
-  const node: MutableButtonNode = {
+  const url = Option.fromUndefinedOr(props.url);
+
+  return {
     kind: "Button",
-    style: props.style ?? (props.url !== undefined ? "link" : "primary"),
+    style: Option.getOrElse(Option.fromUndefinedOr(props.style), () =>
+      Option.isSome(url) ? "link" : "primary",
+    ),
+    label: Option.fromUndefinedOr(props.label),
+    customId: Option.fromUndefinedOr(props.customId),
+    url,
+    skuId: Option.fromUndefinedOr(props.skuId),
+    disabled: Option.fromUndefinedOr(props.disabled),
   };
-
-  if (props.label !== undefined) {
-    node.label = props.label;
-  }
-
-  if (props.customId !== undefined) {
-    node.customId = props.customId;
-  }
-
-  if (props.url !== undefined) {
-    node.url = props.url;
-  }
-
-  if (props.skuId !== undefined) {
-    node.skuId = props.skuId;
-  }
-
-  if (props.disabled !== undefined) {
-    node.disabled = props.disabled;
-  }
-
-  return node;
 };
 
 export interface StringSelectProps {
@@ -86,41 +63,15 @@ export interface StringSelectProps {
   readonly disabled?: boolean;
 }
 
-interface MutableStringSelectNode {
-  kind: "StringSelect";
-  customId: string;
-  options: ReadonlyArray<SelectOption>;
-  placeholder?: string;
-  minValues?: number;
-  maxValues?: number;
-  disabled?: boolean;
-}
-
-export const StringSelect = (props: StringSelectProps): StringSelectNode => {
-  const node: MutableStringSelectNode = {
-    kind: "StringSelect",
-    customId: props.customId,
-    options: props.options,
-  };
-
-  if (props.placeholder !== undefined) {
-    node.placeholder = props.placeholder;
-  }
-
-  if (props.minValues !== undefined) {
-    node.minValues = props.minValues;
-  }
-
-  if (props.maxValues !== undefined) {
-    node.maxValues = props.maxValues;
-  }
-
-  if (props.disabled !== undefined) {
-    node.disabled = props.disabled;
-  }
-
-  return node;
-};
+export const StringSelect = (props: StringSelectProps): StringSelectNode => ({
+  kind: "StringSelect",
+  customId: props.customId,
+  options: props.options,
+  placeholder: Option.fromUndefinedOr(props.placeholder),
+  minValues: Option.fromUndefinedOr(props.minValues),
+  maxValues: Option.fromUndefinedOr(props.maxValues),
+  disabled: Option.fromUndefinedOr(props.disabled),
+});
 
 export interface UserSelectProps {
   readonly customId: string;
@@ -130,39 +81,14 @@ export interface UserSelectProps {
   readonly disabled?: boolean;
 }
 
-interface MutableUserSelectNode {
-  kind: "UserSelect";
-  customId: string;
-  placeholder?: string;
-  minValues?: number;
-  maxValues?: number;
-  disabled?: boolean;
-}
-
-export const UserSelect = (props: UserSelectProps): UserSelectNode => {
-  const node: MutableUserSelectNode = {
-    kind: "UserSelect",
-    customId: props.customId,
-  };
-
-  if (props.placeholder !== undefined) {
-    node.placeholder = props.placeholder;
-  }
-
-  if (props.minValues !== undefined) {
-    node.minValues = props.minValues;
-  }
-
-  if (props.maxValues !== undefined) {
-    node.maxValues = props.maxValues;
-  }
-
-  if (props.disabled !== undefined) {
-    node.disabled = props.disabled;
-  }
-
-  return node;
-};
+export const UserSelect = (props: UserSelectProps): UserSelectNode => ({
+  kind: "UserSelect",
+  customId: props.customId,
+  placeholder: Option.fromUndefinedOr(props.placeholder),
+  minValues: Option.fromUndefinedOr(props.minValues),
+  maxValues: Option.fromUndefinedOr(props.maxValues),
+  disabled: Option.fromUndefinedOr(props.disabled),
+});
 
 export interface TextInputProps {
   readonly customId: string;
@@ -175,48 +101,17 @@ export interface TextInputProps {
   readonly required?: boolean;
 }
 
-interface MutableTextInputNode {
-  kind: "TextInput";
-  customId: string;
-  label: string;
-  style: TextInputVariant;
-  placeholder?: string;
-  value?: string;
-  minLength?: number;
-  maxLength?: number;
-  required?: boolean;
-}
-
-export const TextInput = (props: TextInputProps): TextInputNode => {
-  const node: MutableTextInputNode = {
-    kind: "TextInput",
-    customId: props.customId,
-    label: props.label,
-    style: props.style ?? "short",
-  };
-
-  if (props.placeholder !== undefined) {
-    node.placeholder = props.placeholder;
-  }
-
-  if (props.value !== undefined) {
-    node.value = props.value;
-  }
-
-  if (props.minLength !== undefined) {
-    node.minLength = props.minLength;
-  }
-
-  if (props.maxLength !== undefined) {
-    node.maxLength = props.maxLength;
-  }
-
-  if (props.required !== undefined) {
-    node.required = props.required;
-  }
-
-  return node;
-};
+export const TextInput = (props: TextInputProps): TextInputNode => ({
+  kind: "TextInput",
+  customId: props.customId,
+  label: props.label,
+  style: Option.getOrElse(Option.fromUndefinedOr(props.style), () => "short"),
+  placeholder: Option.fromUndefinedOr(props.placeholder),
+  value: Option.fromUndefinedOr(props.value),
+  minLength: Option.fromUndefinedOr(props.minLength),
+  maxLength: Option.fromUndefinedOr(props.maxLength),
+  required: Option.fromUndefinedOr(props.required),
+});
 
 export interface ModalProps {
   readonly customId: string;
@@ -237,14 +132,12 @@ export interface TextDisplayProps {
 }
 
 export const TextDisplay = (props: TextDisplayProps): TextDisplayNode => {
-  const content =
-    props.content !== undefined
-      ? props.content
-      : props.children === undefined
-        ? ""
-        : Predicate.isString(props.children)
-          ? props.children
-          : props.children.join("");
+  const content = Option.getOrElse(Option.fromUndefinedOr(props.content), () =>
+    Option.match(Option.fromUndefinedOr(props.children), {
+      onNone: () => "",
+      onSome: (children) => (Predicate.isString(children) ? children : children.join("")),
+    }),
+  );
 
   return {
     kind: "TextDisplay",
@@ -257,35 +150,31 @@ export interface SeparatorProps {
   readonly spacing?: SeparatorSize;
 }
 
-interface MutableSeparatorNode {
-  kind: "Separator";
-  divider?: boolean;
-  spacing?: SeparatorSize;
+export const Separator = (props: SeparatorProps = {}): SeparatorNode => ({
+  kind: "Separator",
+  divider: Option.fromUndefinedOr(props.divider),
+  spacing: Option.fromUndefinedOr(props.spacing),
+});
+
+export interface MediaGalleryItemProps {
+  readonly url: string;
+  readonly description?: string;
+  readonly spoiler?: boolean;
 }
-
-export const Separator = (props: SeparatorProps = {}): SeparatorNode => {
-  const node: MutableSeparatorNode = {
-    kind: "Separator",
-  };
-
-  if (props.divider !== undefined) {
-    node.divider = props.divider;
-  }
-
-  if (props.spacing !== undefined) {
-    node.spacing = props.spacing;
-  }
-
-  return node;
-};
 
 export interface MediaGalleryProps {
-  readonly items: ReadonlyArray<MediaGalleryEntry>;
+  readonly items: ReadonlyArray<MediaGalleryItemProps>;
 }
+
+const normalizeMediaGalleryItem = (item: MediaGalleryItemProps): MediaGalleryEntry => ({
+  url: item.url,
+  description: Option.fromUndefinedOr(item.description),
+  spoiler: Option.fromUndefinedOr(item.spoiler),
+});
 
 export const MediaGallery = (props: MediaGalleryProps): MediaGalleryNode => ({
   kind: "MediaGallery",
-  items: props.items,
+  items: props.items.map(normalizeMediaGalleryItem),
 });
 
 export interface SectionProps {
@@ -305,26 +194,9 @@ export interface ContainerProps {
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }
 
-interface MutableContainerNode {
-  kind: "Container";
-  accentColor?: number | null;
-  spoiler?: boolean;
-  children: ReadonlyArray<ContainerNode["children"][number]>;
-}
-
-export const Container = (props: ContainerProps): ContainerNode => {
-  const node: MutableContainerNode = {
-    kind: "Container",
-    children: normalizeChildren(props.children),
-  };
-
-  if (props.accentColor !== undefined) {
-    node.accentColor = props.accentColor;
-  }
-
-  if (props.spoiler !== undefined) {
-    node.spoiler = props.spoiler;
-  }
-
-  return node;
-};
+export const Container = (props: ContainerProps): ContainerNode => ({
+  kind: "Container",
+  accentColor: Option.fromNullishOr(props.accentColor),
+  spoiler: Option.fromUndefinedOr(props.spoiler),
+  children: normalizeChildren(props.children),
+});

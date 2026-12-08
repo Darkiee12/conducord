@@ -1,12 +1,25 @@
-import { Data } from "effect";
+import { Data, Option, Schema } from "effect";
 
-export type UiValidationErrorCode =
-  | "MAX_ACTION_ROWS"
-  | "MAX_BUTTONS_PER_ROW"
-  | "MIXED_ROW_CHILDREN"
-  | "MAX_V2_COMPONENTS"
-  | "DUPLICATE_CUSTOM_ID"
-  | "BUILDER_VALIDATION";
+export const UiValidationErrorCode = Schema.Literals([
+  "MAX_ACTION_ROWS",
+  "MAX_BUTTONS_PER_ROW",
+  "MIXED_ROW_CHILDREN",
+  "MAX_V2_COMPONENTS",
+  "DUPLICATE_CUSTOM_ID",
+  "BUILDER_VALIDATION",
+]);
+
+export type UiValidationErrorCode = typeof UiValidationErrorCode.Type;
+
+export const ResponderOperation = Schema.Literals([
+  "reply",
+  "modal",
+  "update",
+  "editReply",
+  "followup",
+]);
+
+export type ResponderOperation = typeof ResponderOperation.Type;
 
 export class CustomIdOverflowError extends Data.TaggedError("CustomIdOverflowError")<{
   readonly routeKey: string;
@@ -31,8 +44,8 @@ export class RouteCollisionError extends Data.TaggedError("RouteCollisionError")
 export class UiValidationError extends Data.TaggedError("UiValidationError")<{
   readonly code: UiValidationErrorCode;
   readonly path: string;
-  readonly limit?: number;
-  readonly actual?: number;
+  readonly limit: Option.Option<number>;
+  readonly actual: Option.Option<number>;
   readonly message: string;
 }> {}
 
@@ -43,6 +56,6 @@ export class AckPolicyViolationError extends Data.TaggedError("AckPolicyViolatio
 }> {}
 
 export class ResponderError extends Data.TaggedError("ResponderError")<{
-  readonly operation: "reply" | "modal" | "update" | "editReply" | "followup";
+  readonly operation: ResponderOperation;
   readonly reason: string;
 }> {}

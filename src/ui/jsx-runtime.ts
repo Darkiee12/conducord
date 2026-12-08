@@ -1,4 +1,4 @@
-import { normalizeChildren, type FragmentNode, type UiChild, type UiNode } from "./nodes";
+import { normalizeChildren, type FragmentNode, type UiChild, type UiNode } from "#ui/nodes";
 
 export type UiComponent<Props> = (props: Props) => UiNode;
 
@@ -20,7 +20,7 @@ export declare namespace JSX {
   export type Element = UiNode;
 
   export interface ElementChildrenAttribute {
-    readonly children: Record<never, never>;
+    readonly children: object;
   }
 
   export interface IntrinsicElements {}

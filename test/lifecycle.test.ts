@@ -18,10 +18,10 @@ import {
   InitialResponder,
   Middleware,
   RouteRegistry,
-  createInteractionDispatcher,
+  InteractionDispatcher,
   type FollowupAdapter,
 } from "../src/index";
-import { makeStructuredJsonLogger } from "../src/observability/index";
+import { StructuredJsonLogger } from "../src/observability/index";
 
 const decodeInteraction = Schema.decodeSync(Interaction);
 
@@ -137,7 +137,7 @@ describe("Phase 2 bot lifecycle", () => {
     expect(bodies[0]?.type).toBe(ApplicationCommandType.enums.ChatInput);
 
     const registry = await Effect.runPromise(RouteRegistry.make([ping, openModal]));
-    const dispatcher = createInteractionDispatcher(registry);
+    const dispatcher = InteractionDispatcher.make(registry);
 
     const replyResult = await Effect.runPromise(
       dispatcher.dispatch(
@@ -191,7 +191,7 @@ describe("Phase 2 bot lifecycle", () => {
 
     const registry = await Effect.runPromise(RouteRegistry.make([report]));
 
-    const dispatcher = createInteractionDispatcher(registry, {
+    const dispatcher = InteractionDispatcher.make(registry, {
       followupAdapter: () => adapter,
     });
 
@@ -217,7 +217,7 @@ describe("Phase 2 bot lifecycle", () => {
     const edits: Array<string> = [];
     const logLines: Array<string> = [];
 
-    const jsonLogger = makeStructuredJsonLogger({ service: "conducord-test" });
+    const jsonLogger = StructuredJsonLogger.make({ service: "conducord-test" });
 
     const collector = Logger.make((options) => {
       logLines.push(jsonLogger.log(options));
@@ -240,7 +240,7 @@ describe("Phase 2 bot lifecycle", () => {
 
     const registry = await Effect.runPromise(RouteRegistry.make([crash]));
 
-    const dispatcher = createInteractionDispatcher(registry, {
+    const dispatcher = InteractionDispatcher.make(registry, {
       followupAdapter: () => adapter,
     });
 
@@ -278,7 +278,7 @@ describe("Phase 2 bot lifecycle", () => {
     });
 
     const registry = await Effect.runPromise(RouteRegistry.make([invalidPolicy, silentImmediate]));
-    const dispatcher = createInteractionDispatcher(registry);
+    const dispatcher = InteractionDispatcher.make(registry);
 
     const policyExit = await Effect.runPromiseExit(
       dispatcher.dispatch(makeSlashInteraction("bad-policy")),
@@ -345,7 +345,7 @@ describe("Phase 2 bot lifecycle", () => {
     });
 
     const registry = await Effect.runPromise(RouteRegistry.make([allowed, blocked]));
-    const dispatcher = createInteractionDispatcher(registry);
+    const dispatcher = InteractionDispatcher.make(registry);
 
     await Effect.runPromise(dispatcher.dispatch(makeSlashInteraction("whoami")));
     expect(trace).toEqual(["before:enrich", "handler:admin", "after:enrich"]);
@@ -400,7 +400,7 @@ describe("Phase 2 bot lifecycle", () => {
     const customId = await Effect.runPromise(approve.link(["ticket:42"]));
     expect(customId).toBe("c1:approve:ticket\\:42");
 
-    const dispatcher = createInteractionDispatcher(app.registry, {
+    const dispatcher = InteractionDispatcher.make(app.registry, {
       followupAdapter: () => adapter,
     });
 
