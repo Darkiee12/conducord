@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { watch } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -14,10 +13,49 @@ import {
   Stdio,
   Terminal,
 } from "effect";
-import { Command, Flag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
+import { DevRunner } from "./dev";
 import { RouteCodegen } from "./generate";
-import { CommandSync } from "./sync";
+import { runInit } from "./init";
+import { CommandSync, CommandSyncCliError } from "./sync";
+
+const dirArgument = Argument.String("dir").pipe(
+  Argument.withDescription("Target directory for the new Conducord project (default: .)"),
+  Argument.withDefault("."),
+);
+
+const templateFlag = Flag.String("template").pipe(
+  Flag.withDescription("Project template to scaffold (vps or worker)"),
+  Flag.optional,
+);
+
+const yesFlag = Flag.Boolean("yes").pipe(
+  Flag.withDescription("Skip interactive prompts and use defaults"),
+  Flag.withDefault(false),
+);
+
+const forceFlag = Flag.Boolean("force").pipe(
+  Flag.withDescription("Allow scaffolding into a non-empty directory"),
+  Flag.withDefault(false),
+);
+
+const initCommand = Command.make(
+  "init",
+  {
+    dir: dirArgument,
+    template: templateFlag,
+    yes: yesFlag,
+    force: forceFlag,
+  },
+  ({ dir, template, yes, force }) =>
+    runInit({
+      dir,
+      template,
+      yes,
+      force,
+    }).pipe(Effect.asVoid),
+).pipe(Command.withDescription("Scaffold a new Conducord project (vps or worker)"));
 
 const routesFlag = Flag.String("routes").pipe(
   Flag.withDescription("Path to the routes directory containing bot/ and api/"),
@@ -57,38 +95,62 @@ const generateCommand = Command.make(
       );
 
       if (shouldWatch) {
-        const context = yield* Effect.context<never>();
-        const runFork = Effect.runForkWith(context);
-
         yield* Console.log(`Watching ${resolve(routes)} for route changes...`);
 
-        yield* Effect.callback<void>(() => {
-          const watcher = watch(resolve(routes), { recursive: true }, () => {
-            runFork(
-              RouteCodegen.emit({ routesDir: routes, outDir: out }).pipe(
-                Effect.andThen((updated) =>
-                  Console.log(
+        return yield* Effect.scoped(
+          RouteCodegen.watch({
+            routesDir: routes,
+            outDir: out,
+            onGenerated: (updated) =>
+              updated.botChanged || updated.apiChanged
+                ? Console.log(
                     `Regenerated ${String(updated.botRoutes.length)} bot / ${String(updated.apiRoutes.length)} api route(s)`,
-                  ),
-                ),
-                Effect.catchCause((cause) =>
-                  Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
-                ),
-              ),
-            );
-          });
-
-          return Effect.sync(() => {
-            watcher.close();
-          });
-        });
+                  )
+                : Effect.void,
+            onError: (cause) => Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
+          }).pipe(Effect.andThen(Effect.never)),
+        );
       }
     }),
 ).pipe(Command.withDescription("Generate static bot and API route manifests"));
 
+const entryFlag = Flag.String("entry").pipe(
+  Flag.withDescription("Entrypoint file for dev server (default: ./src/index.ts for vps)"),
+  Flag.optional,
+);
+
+const targetFlag = Flag.String("target").pipe(
+  Flag.withDescription("Runtime target (vps or worker); auto-detected if omitted"),
+  Flag.optional,
+);
+
+const devCommand = Command.make(
+  "dev",
+  {
+    routes: routesFlag,
+    out: outFlag,
+    entry: entryFlag,
+    target: targetFlag,
+  },
+  ({ routes, out, entry, target }) =>
+    DevRunner.run({
+      routesDir: routes,
+      outDir: out,
+      entry,
+      target,
+    }),
+).pipe(Command.withDescription("Run debounced route codegen alongside the local dev server"));
+
 const manifestFlag = Flag.String("manifest").pipe(
   Flag.withDescription("Path to the generated conducord.bot.gen.ts manifest"),
-  Flag.withDefault("./src/conducord.bot.gen.ts"),
+  Flag.optional,
+);
+
+const appFlag = Flag.String("app").pipe(
+  Flag.withDescription(
+    "Path to a Conducord app module exporting app or default (ConducordApp or Effect<ConducordApp>)",
+  ),
+  Flag.optional,
 );
 
 const dryRunFlag = Flag.Boolean("dry-run").pipe(
@@ -115,19 +177,37 @@ const syncCommand = Command.make(
   "sync",
   {
     manifest: manifestFlag,
+    app: appFlag,
     dryRun: dryRunFlag,
     global: globalFlag,
     guild: guildFlag,
     allowEmpty: allowEmptyFlag,
   },
-  ({ manifest, dryRun, global: isGlobal, guild, allowEmpty }) =>
+  ({ manifest, app, dryRun, global: isGlobal, guild, allowEmpty }) =>
     Effect.gen(function* () {
-      const report = yield* CommandSync.run({
-        manifestPath: manifest,
-        dryRun,
-        global: isGlobal,
-        guildId: guild,
-        allowEmpty,
+      if (Option.isSome(manifest) && Option.isSome(app)) {
+        return yield* new CommandSyncCliError({
+          reason: "Cannot specify both --manifest and --app. Choose one source.",
+        });
+      }
+
+      const report = yield* Option.match(app, {
+        onSome: (appPath) =>
+          CommandSync.run({
+            appPath: Option.some(appPath),
+            dryRun,
+            global: isGlobal,
+            guildId: guild,
+            allowEmpty,
+          }),
+        onNone: () =>
+          CommandSync.run({
+            manifestPath: Option.getOrElse(manifest, () => "./src/conducord.bot.gen.ts"),
+            dryRun,
+            global: isGlobal,
+            guildId: guild,
+            allowEmpty,
+          }),
       });
 
       yield* Console.log(
@@ -140,7 +220,7 @@ const syncCommand = Command.make(
 
 export const conducordCli = Command.make("conducord").pipe(
   Command.withDescription("Conducord framework CLI"),
-  Command.withSubcommands([generateCommand, syncCommand]),
+  Command.withSubcommands([initCommand, generateCommand, syncCommand, devCommand]),
 );
 
 const cliEnvironmentLayer = Layer.mergeAll(
@@ -182,7 +262,7 @@ const cliEnvironmentLayer = Layer.mergeAll(
 );
 
 export const runConducordCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(conducordCli, { version: "0.1.0" })(args).pipe(
+  Command.runWith(conducordCli, { version: "0.2.0" })(args).pipe(
     Effect.provide(cliEnvironmentLayer),
   );
 

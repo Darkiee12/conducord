@@ -1,4 +1,10 @@
-export { Conducord, WorkerHandler, type ConducordApp, type ConducordMakeOptions } from "#app";
+export {
+  Conducord,
+  WorkerHandler,
+  type ConducordApp,
+  type ConducordMakeOptions,
+  type ConducordMakeWithPluginsOptions,
+} from "#app";
 
 export { Invocation, SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
 
@@ -65,6 +71,22 @@ export {
 } from "#bot/options";
 
 export {
+  Plugin,
+  type AnyPlugin,
+  type PluginDefinition,
+  type PluginLayerE,
+  type PluginLayerR,
+  type PluginMakeOptions,
+  type PluginMiddlewareTuple,
+  type PluginMwE,
+  type PluginMwProvides,
+  type PluginMwR,
+  type PluginProvides,
+  type PluginRouteE,
+  type PluginRouteR,
+} from "#bot/plugin";
+
+export {
   AckPolicy,
   Action,
   Command,
@@ -120,6 +142,7 @@ export {
   AckPolicyViolationError,
   CustomIdDecodeError,
   CustomIdOverflowError,
+  PluginCollisionError,
   ResponderError,
   ResponderOperation,
   RouteCollisionError,
@@ -128,7 +151,7 @@ export {
   UiValidationErrorCode,
 } from "#errors";
 
-export { RouteRegistry } from "#registry";
+export { RouteRegistry, type RouteRegistryMakeOptions } from "#registry";
 
 export {
   GatewayCapability,

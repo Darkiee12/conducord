@@ -1,6 +1,7 @@
-import { readdir, writeFile } from "node:fs/promises";
+import { watch, type FSWatcher } from "node:fs";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { posix, relative, resolve, sep } from "node:path";
-import { Data, Effect, HashMap, Option } from "effect";
+import { Cause, Data, Effect, Fiber, HashMap, Option, Schema, type Scope } from "effect";
 import { CustomId } from "#custom-id/codec";
 import { RouteCollisionError } from "#errors";
 
@@ -36,6 +37,21 @@ export interface RouteCodegenResult {
   readonly apiManifestContent: string;
 }
 
+export interface RouteCodegenEmitResult extends RouteCodegenResult {
+  readonly botChanged: boolean;
+  readonly apiChanged: boolean;
+}
+
+export interface RouteCodegenWatchOptions extends RouteCodegenOptions {
+  readonly debounceMs?: number;
+  readonly onGenerated?: (result: RouteCodegenEmitResult) => Effect.Effect<void>;
+  readonly onError?: (
+    cause: Cause.Cause<CodegenIoError | RouteCollisionError>,
+  ) => Effect.Effect<void>;
+}
+
+const DEFAULT_WATCH_DEBOUNCE_MS = 100;
+
 const IGNORED_FILE_SUFFIXES = [
   ".d.ts",
   ".gen.ts",
@@ -46,6 +62,10 @@ const IGNORED_FILE_SUFFIXES = [
 ];
 
 const ALLOWED_EXTENSIONS = [".ts", ".tsx"];
+
+const RecursiveUnsupportedError = Schema.Struct({
+  code: Schema.Literal("ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"),
+});
 
 const toPosixPath = (filePath: string): string => filePath.split(sep).join(posix.sep);
 
@@ -302,6 +322,48 @@ const renderApiManifest = (
   return `${typeImport}${importBlock}export const apiRoutes = [\n${entries.join("\n")}${entries.length > 0 ? "\n" : ""}] as const;\n\n${contractBlock}`;
 };
 
+const writeFileIfChanged = async (filePath: string, content: string): Promise<boolean> => {
+  const nextBytes = Buffer.from(content, "utf8");
+  const existingBytes = await readFile(filePath).then(Option.some, () => Option.none<Buffer>());
+
+  if (Option.isSome(existingBytes) && existingBytes.value.equals(nextBytes)) {
+    return false;
+  }
+
+  await writeFile(filePath, nextBytes);
+
+  return true;
+};
+
+const openFsWatcher = (
+  directory: string,
+  listener: (eventType: string, filename: string | null) => void,
+): Effect.Effect<FSWatcher, CodegenIoError> =>
+  Effect.try({
+    try: () => {
+      try {
+        return watch(directory, { recursive: true }, listener);
+      } catch (err) {
+        if (Schema.is(RecursiveUnsupportedError)(err)) {
+          return watch(directory, listener);
+        }
+
+        throw err;
+      }
+    },
+    catch: (err) =>
+      new CodegenIoError({
+        path: directory,
+        reason: err instanceof Error ? err.message : String(err),
+      }),
+  });
+
+const isIgnoredWatchFilename = (filename: Option.Option<string>): boolean =>
+  Option.match(filename, {
+    onNone: () => false,
+    onSome: (name) => name.endsWith(".gen.ts"),
+  });
+
 export const RouteCodegen = {
   generate: (
     options: RouteCodegenOptions,
@@ -343,13 +405,26 @@ export const RouteCodegen = {
 
   emit: (
     options: RouteCodegenOptions,
-  ): Effect.Effect<RouteCodegenResult, CodegenIoError | RouteCollisionError> =>
+  ): Effect.Effect<RouteCodegenEmitResult, CodegenIoError | RouteCollisionError> =>
     RouteCodegen.generate(options).pipe(
-      Effect.tap((result) =>
+      Effect.flatMap((result) =>
         Effect.tryPromise({
           try: async () => {
-            await writeFile(result.botManifestPath, result.botManifestContent, "utf8");
-            await writeFile(result.apiManifestPath, result.apiManifestContent, "utf8");
+            const botChanged = await writeFileIfChanged(
+              result.botManifestPath,
+              result.botManifestContent,
+            );
+
+            const apiChanged = await writeFileIfChanged(
+              result.apiManifestPath,
+              result.apiManifestContent,
+            );
+
+            return {
+              ...result,
+              botChanged,
+              apiChanged,
+            };
           },
           catch: (err) =>
             new CodegenIoError({
@@ -359,4 +434,136 @@ export const RouteCodegen = {
         }),
       ),
     ),
+
+  watch: (options: RouteCodegenWatchOptions): Effect.Effect<void, CodegenIoError, Scope.Scope> =>
+    Effect.gen(function* () {
+      const resolvedRoutesDir = resolve(options.routesDir);
+
+      const debounceMs = Option.getOrElse(
+        Option.fromUndefinedOr(options.debounceMs),
+        () => DEFAULT_WATCH_DEBOUNCE_MS,
+      );
+
+      const onGenerated = Option.fromUndefinedOr(options.onGenerated);
+      const onError = Option.fromUndefinedOr(options.onError);
+      const services = yield* Effect.context<never>();
+      const runFork = Effect.runForkWith(services);
+
+      yield* Effect.acquireRelease(
+        Effect.gen(function* () {
+          let closed = false;
+          let running = false;
+          let pending = false;
+          let timer: Option.Option<ReturnType<typeof setTimeout>> = Option.none();
+          let activeFiber: Option.Option<Fiber.Fiber<void, never>> = Option.none();
+
+          const trigger = (): void => {
+            if (closed) {
+              return;
+            }
+
+            if (running) {
+              pending = true;
+
+              return;
+            }
+
+            running = true;
+            pending = false;
+
+            const pass = RouteCodegen.emit({
+              routesDir: options.routesDir,
+              outDir: options.outDir,
+            }).pipe(
+              Effect.flatMap((result) =>
+                Option.match(onGenerated, {
+                  onNone: () => Effect.void,
+                  onSome: (cb) => cb(result),
+                }),
+              ),
+              Effect.catchCause((cause) =>
+                Option.match(onError, {
+                  onNone: () => Effect.void,
+                  onSome: (cb) => cb(cause),
+                }),
+              ),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  running = false;
+                  activeFiber = Option.none();
+
+                  if (!closed && pending) {
+                    pending = false;
+                    trigger();
+                  }
+                }),
+              ),
+            );
+
+            activeFiber = Option.some(runFork(pass));
+          };
+
+          const schedule = (): void => {
+            if (closed) {
+              return;
+            }
+
+            if (Option.isSome(timer)) {
+              clearTimeout(timer.value);
+            }
+
+            timer = Option.some(
+              setTimeout(() => {
+                timer = Option.none();
+                trigger();
+              }, debounceMs),
+            );
+          };
+
+          const watcher = yield* openFsWatcher(resolvedRoutesDir, (_eventType, filename) => {
+            if (isIgnoredWatchFilename(Option.fromNullOr(filename))) {
+              return;
+            }
+
+            schedule();
+          });
+
+          watcher.on("error", (err) => {
+            if (closed) {
+              return;
+            }
+
+            const ioError = new CodegenIoError({
+              path: resolvedRoutesDir,
+              reason: err.message,
+            });
+
+            if (Option.isSome(onError)) {
+              runFork(onError.value(Cause.fail(ioError)));
+            }
+          });
+
+          return {
+            close: () =>
+              Effect.gen(function* () {
+                closed = true;
+                pending = false;
+
+                if (Option.isSome(timer)) {
+                  clearTimeout(timer.value);
+                  timer = Option.none();
+                }
+
+                watcher.close();
+
+                if (Option.isSome(activeFiber)) {
+                  yield* Fiber.interrupt(activeFiber.value);
+                  activeFiber = Option.none();
+                }
+              }),
+          };
+        }),
+        (handle) => handle.close(),
+      ).pipe(Effect.asVoid);
+    }),
 } as const;

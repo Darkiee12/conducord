@@ -1,0 +1,9 @@
+{
+  "rules": {
+    "conducord/no-invalid-child": "error",
+    "conducord/max-action-row-children": "error",
+    "conducord/max-top-level-rows": "error",
+    "conducord/no-v2-with-content": "error",
+    "conducord/no-duplicate-static-custom-id": "error"
+  }
+}

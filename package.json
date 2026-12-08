@@ -1,6 +1,6 @@
 {
   "name": "conducord",
-  "version": "0.1.0-alpha.0",
+  "version": "0.2.0",
   "description": "Effect v4-native, full-stack Discord framework for edge Workers and Bun/Node VPS deployments.",
   "repository": {
     "type": "git",
@@ -18,14 +18,16 @@
     "cloudflare-workers",
     "bun",
     "typescript",
-    "jsx"
+    "jsx",
+    "oxlint"
   ],
   "license": "MIT",
   "files": [
     "dist",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "llms.txt"
   ],
   "type": "module",
   "sideEffects": false,
@@ -56,6 +58,12 @@
       "types": "./dist/ui/jsx-dev-runtime.d.ts",
       "default": "./dist/ui/jsx-dev-runtime.js"
     },
+    "./lint": {
+      "types": "./dist/lint/index.d.ts",
+      "node": "./dist/lint/index.js",
+      "default": "./dist/lint/index.js"
+    },
+    "./lint/recommended.json": "./dist/lint/recommended.json",
     "./http": {
       "types": "./dist/http/index.d.ts",
       "workerd": "./dist/http/index.js",
@@ -111,7 +119,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p ./tsconfig.build.json",
+    "build": "tsc -p ./tsconfig.build.json && cp src/lint/recommended.json dist/lint/recommended.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test",
     "lint": "bun run --bun effect-tsgo oxlint --type-aware -c .oxlintrc.json src test",

@@ -1,4 +1,4 @@
-import { normalizeChildren, type FragmentNode, type UiChild, type UiNode } from "#ui/nodes";
+import { UiNode, normalizeChildren, type FragmentNode, type UiChild } from "#ui/nodes";
 
 export type UiComponent<Props> = (props: Props) => UiNode;
 
@@ -6,10 +6,10 @@ export interface FragmentProps {
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }
 
-export const Fragment = (props: FragmentProps): FragmentNode => ({
-  kind: "Fragment",
-  children: normalizeChildren(props.children),
-});
+export const Fragment = (props: FragmentProps): FragmentNode =>
+  UiNode.Fragment({
+    children: normalizeChildren(props.children),
+  });
 
 export const jsx = <Props>(component: UiComponent<Props>, props: Props): UiNode => component(props);
 

@@ -7,6 +7,9 @@ export const UiValidationErrorCode = Schema.Literals([
   "MAX_V2_COMPONENTS",
   "DUPLICATE_CUSTOM_ID",
   "BUILDER_VALIDATION",
+  "V2_INCOMPATIBLE_FIELDS",
+  "INVALID_NESTING",
+  "INVALID_TEXT_CHILD",
 ]);
 
 export type UiValidationErrorCode = typeof UiValidationErrorCode.Type;
@@ -39,6 +42,11 @@ export class RouteNotFoundError extends Data.TaggedError("RouteNotFoundError")<{
 export class RouteCollisionError extends Data.TaggedError("RouteCollisionError")<{
   readonly routeKey: string;
   readonly paths: ReadonlyArray<string>;
+}> {}
+
+export class PluginCollisionError extends Data.TaggedError("PluginCollisionError")<{
+  readonly pluginName: string;
+  readonly message: string;
 }> {}
 
 export class UiValidationError extends Data.TaggedError("UiValidationError")<{

@@ -109,6 +109,15 @@ export const BotRunner = {
       const interactionFiber = yield* Effect.forkChild(interactionsStream);
       const eventFiber = yield* Effect.forkChild(eventsStream);
 
+      yield* Effect.logInfo("Conducord bot started").pipe(
+        Effect.annotateLogs({
+          commands: app.registry.toApplicationCommands().length,
+          actions: app.registry.actions.size,
+          events: app.registry.events.length,
+          shards: gateway.shardCount,
+        }),
+      );
+
       yield* Fiber.joinAll([interactionFiber, eventFiber]);
     }).pipe(Effect.scoped);
 
