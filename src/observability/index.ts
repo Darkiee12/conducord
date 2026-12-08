@@ -76,10 +76,31 @@ const ANSI = {
   bgMagenta: "\u001b[45m",
 } as const;
 
+const DEFAULT_REDACT_KEYS: HashSet.HashSet<string> = HashSet.fromIterable([
+  "token",
+  "authorization",
+  "cookie",
+  "set-cookie",
+  "secret",
+  "password",
+  "api_key",
+  "apikey",
+  "access_token",
+  "refresh_token",
+  "bot_token",
+  "interaction_token",
+  "discord_token",
+  "discord_bot_token",
+]);
+
 const buildRedactedSet = (keys: Option.Option<ReadonlyArray<string>>): HashSet.HashSet<string> =>
   Option.match(keys, {
-    onNone: () => HashSet.empty(),
-    onSome: (list) => HashSet.fromIterable(list.map((key) => key.toLowerCase())),
+    onNone: () => DEFAULT_REDACT_KEYS,
+    onSome: (list) =>
+      HashSet.union(
+        DEFAULT_REDACT_KEYS,
+        HashSet.fromIterable(list.map((key) => key.toLowerCase())),
+      ),
   });
 
 const formatValue = <A>(value: A): string => {

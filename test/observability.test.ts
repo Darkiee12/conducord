@@ -185,4 +185,52 @@ describe("observability", () => {
       expect(lines[0]).toContain(`"trace_id":"${inside.value}"`);
     }
   });
+
+  it("redacts default sensitive keys automatically and merges custom redactKeys", async () => {
+    const defaultLines: Array<string> = [];
+    const mergedLines: Array<string> = [];
+
+    const defaultLogger = StructuredJsonLogger.make({
+      service: "conducord-test",
+      verbosity: "verbose",
+    });
+
+    const mergedLogger = StructuredJsonLogger.make({
+      service: "conducord-test",
+      verbosity: "verbose",
+      redactKeys: ["custom_key"],
+    });
+
+    const runWith = (logger: Logger.Logger<unknown, string>, out: Array<string>) =>
+      Effect.logInfo("sensitive check").pipe(
+        withCorrelation(
+          HashMap.make(
+            ["Authorization", "Bearer raw-secret"],
+            ["interaction_token", "int-tok-123"],
+            ["custom_key", "custom-secret"],
+            ["guild_id", "999"],
+          ),
+        ),
+        Effect.provide(
+          Logger.layer([
+            Logger.make((options) => {
+              out.push(logger.log(options));
+            }),
+          ]),
+        ),
+      );
+
+    await Effect.runPromise(runWith(defaultLogger, defaultLines));
+    await Effect.runPromise(runWith(mergedLogger, mergedLines));
+
+    expect(defaultLines[0]).toContain('"Authorization":"[REDACTED]"');
+    expect(defaultLines[0]).toContain('"interaction_token":"[REDACTED]"');
+    expect(defaultLines[0]).toContain('"guild_id":"999"');
+    expect(defaultLines[0]).not.toContain("Bearer raw-secret");
+    expect(defaultLines[0]).not.toContain("int-tok-123");
+
+    expect(mergedLines[0]).toContain('"Authorization":"[REDACTED]"');
+    expect(mergedLines[0]).toContain('"custom_key":"[REDACTED]"');
+    expect(mergedLines[0]).not.toContain("custom-secret");
+  });
 });
