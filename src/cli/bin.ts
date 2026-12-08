@@ -1,0 +1,212 @@
+#!/usr/bin/env bun
+import { watch } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  Cause,
+  Console,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Sink,
+  Stdio,
+  Terminal,
+} from "effect";
+import { Command, Flag } from "effect/cli";
+import { ChildProcessSpawner } from "effect/process";
+import { RouteCodegen } from "./generate";
+import { CommandSync } from "./sync";
+
+const routesFlag = Flag.String("routes").pipe(
+  Flag.withDescription("Path to the routes directory containing bot/ and api/"),
+  Flag.withDefault("./src/routes"),
+);
+
+const outFlag = Flag.String("out").pipe(
+  Flag.withDescription("Directory to emit conducord.bot.gen.ts and conducord.api.gen.ts"),
+  Flag.withDefault("./src"),
+);
+
+const watchFlag = Flag.Boolean("watch").pipe(
+  Flag.withDescription("Watch routes directory and regenerate manifests on change"),
+  Flag.withDefault(false),
+);
+
+const generateCommand = Command.make(
+  "generate",
+  {
+    routes: routesFlag,
+    out: outFlag,
+    watch: watchFlag,
+  },
+  ({ routes, out, watch: shouldWatch }) =>
+    Effect.gen(function* () {
+      const result = yield* RouteCodegen.emit({
+        routesDir: routes,
+        outDir: out,
+      });
+
+      yield* Console.log(
+        `Generated ${String(result.botRoutes.length)} bot route(s) -> ${result.botManifestPath}`,
+      );
+
+      yield* Console.log(
+        `Generated ${String(result.apiRoutes.length)} api route(s) -> ${result.apiManifestPath}`,
+      );
+
+      if (shouldWatch) {
+        const context = yield* Effect.context<never>();
+        const runFork = Effect.runForkWith(context);
+
+        yield* Console.log(`Watching ${resolve(routes)} for route changes...`);
+
+        yield* Effect.callback<void>(() => {
+          const watcher = watch(resolve(routes), { recursive: true }, () => {
+            runFork(
+              RouteCodegen.emit({ routesDir: routes, outDir: out }).pipe(
+                Effect.andThen((updated) =>
+                  Console.log(
+                    `Regenerated ${String(updated.botRoutes.length)} bot / ${String(updated.apiRoutes.length)} api route(s)`,
+                  ),
+                ),
+                Effect.catchCause((cause) =>
+                  Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
+                ),
+              ),
+            );
+          });
+
+          return Effect.sync(() => {
+            watcher.close();
+          });
+        });
+      }
+    }),
+).pipe(Command.withDescription("Generate static bot and API route manifests"));
+
+const manifestFlag = Flag.String("manifest").pipe(
+  Flag.withDescription("Path to the generated conducord.bot.gen.ts manifest"),
+  Flag.withDefault("./src/conducord.bot.gen.ts"),
+);
+
+const dryRunFlag = Flag.Boolean("dry-run").pipe(
+  Flag.withDescription("Preview command sync without calling Discord"),
+  Flag.withDefault(false),
+);
+
+const globalFlag = Flag.Boolean("global").pipe(
+  Flag.withDescription("Sync application commands globally"),
+  Flag.withDefault(false),
+);
+
+const guildFlag = Flag.String("guild").pipe(
+  Flag.withDescription("Sync application commands to a specific guild ID"),
+  Flag.optional,
+);
+
+const allowEmptyFlag = Flag.Boolean("allow-empty").pipe(
+  Flag.withDescription("Allow syncing 0 commands (clears all registered commands)"),
+  Flag.withDefault(false),
+);
+
+const syncCommand = Command.make(
+  "sync",
+  {
+    manifest: manifestFlag,
+    dryRun: dryRunFlag,
+    global: globalFlag,
+    guild: guildFlag,
+    allowEmpty: allowEmptyFlag,
+  },
+  ({ manifest, dryRun, global: isGlobal, guild, allowEmpty }) =>
+    Effect.gen(function* () {
+      const report = yield* CommandSync.run({
+        manifestPath: manifest,
+        dryRun,
+        global: isGlobal,
+        guildId: guild,
+        allowEmpty,
+      });
+
+      yield* Console.log(
+        `Sync [${report.scope}] (${String(report.commandCount)} command(s), updated=${String(report.updated)}):`,
+      );
+
+      yield* Console.log(report.summary);
+    }),
+).pipe(Command.withDescription("Sync compiled Discord application commands via Effecord"));
+
+export const conducordCli = Command.make("conducord").pipe(
+  Command.withDescription("Conducord framework CLI"),
+  Command.withSubcommands([generateCommand, syncCommand]),
+);
+
+const cliEnvironmentLayer = Layer.mergeAll(
+  FileSystem.layerNoop({}),
+  Path.layer,
+  Stdio.layerTest({
+    args: Effect.sync(() => process.argv.slice(2)),
+    stdout: () =>
+      Sink.forEach((chunk) =>
+        Effect.sync(() => {
+          process.stdout.write(chunk);
+        }),
+      ),
+    stderr: () =>
+      Sink.forEach((chunk) =>
+        Effect.sync(() => {
+          process.stderr.write(chunk);
+        }),
+      ),
+  }),
+  Layer.succeed(
+    Terminal.Terminal,
+    Terminal.make({
+      columns: Effect.sync(() => (process.stdout.columns > 0 ? process.stdout.columns : 80)),
+      rows: Effect.sync(() => (process.stdout.rows > 0 ? process.stdout.rows : 24)),
+      size: Effect.die("Terminal resize stream is not supported"),
+      readInput: Effect.die("Interactive terminal input is not supported"),
+      readLine: Effect.die("Interactive terminal input is not supported"),
+      display: (text) =>
+        Effect.sync(() => {
+          process.stdout.write(text);
+        }),
+    }),
+  ),
+  Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make(() => Effect.die("Child process spawning is not supported")),
+  ),
+);
+
+export const runConducordCli = (args: ReadonlyArray<string>) =>
+  Command.runWith(conducordCli, { version: "0.1.0" })(args).pipe(
+    Effect.provide(cliEnvironmentLayer),
+  );
+
+const isMainModule = (): boolean => {
+  const entry = Option.fromUndefinedOr(process.argv[1]);
+
+  return Option.match(entry, {
+    onNone: () => false,
+    onSome: (filePath) => pathToFileURL(resolve(filePath)).href === import.meta.url,
+  });
+};
+
+if (isMainModule()) {
+  void Effect.runPromise(
+    runConducordCli(process.argv.slice(2)).pipe(
+      Effect.catchCause((cause) =>
+        Console.error(Cause.pretty(cause)).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              process.exitCode = 1;
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+}

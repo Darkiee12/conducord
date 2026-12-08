@@ -6,6 +6,19 @@
     "module": "Preserve",
     "moduleDetection": "force",
     "jsx": "react-jsx",
+    "jsxImportSource": "conducord/ui",
+    "paths": {
+      "conducord/ui": ["./src/ui/index.ts"],
+      "conducord/ui/*": ["./src/ui/*"],
+      "#app": ["./src/app.ts"],
+      "#errors": ["./src/errors.ts"],
+      "#registry": ["./src/registry.ts"],
+      "#observability": ["./src/observability/index.ts"],
+      "#bot/*": ["./src/bot/*.ts"],
+      "#custom-id/*": ["./src/custom-id/*.ts"],
+      "#runtime/*": ["./src/runtime/*.ts"],
+      "#ui/*": ["./src/ui/*.ts"]
+    },
     "allowJs": true,
     "types": ["bun"],
     "moduleResolution": "bundler",
@@ -24,7 +37,17 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        "allowedUnstableApis": ["effect/http", "effect/socket"],
+        "allowedUnstableApis": [
+          "effect/http",
+          "effect/socket",
+          "effect/rpc",
+          "effect/cli",
+          "effect/FileSystem",
+          "effect/Path",
+          "effect/Stdio",
+          "effect/Terminal",
+          "effect/process/ChildProcessSpawner"
+        ],
         "diagnosticSeverity": {
           "floatingEffect": "error",
           "anyUnknownInErrorContext": "error",
