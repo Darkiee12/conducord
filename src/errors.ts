@@ -44,6 +44,11 @@ export class RouteCollisionError extends Data.TaggedError("RouteCollisionError")
   readonly paths: ReadonlyArray<string>;
 }> {}
 
+export class PluginCollisionError extends Data.TaggedError("PluginCollisionError")<{
+  readonly pluginName: string;
+  readonly message: string;
+}> {}
+
 export class UiValidationError extends Data.TaggedError("UiValidationError")<{
   readonly code: UiValidationErrorCode;
   readonly path: string;

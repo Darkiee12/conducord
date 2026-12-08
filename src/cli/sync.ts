@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { Config, Data, Effect, Option, Schema } from "effect";
+import { Cause, Config, Data, Effect, Option, Predicate, Schema } from "effect";
 import {
   diffApplicationCommands,
   syncGlobalIfChanged,
@@ -19,7 +19,8 @@ export class CommandSyncCliError extends Data.TaggedError("CommandSyncCliError")
 }> {}
 
 export interface CommandSyncOptions {
-  readonly manifestPath: string;
+  readonly manifestPath?: string;
+  readonly appPath?: Option.Option<string>;
   readonly dryRun: boolean;
   readonly global: boolean;
   readonly guildId: Option.Option<string>;
@@ -33,6 +34,8 @@ export interface CommandSyncReport {
   readonly scope: string;
   readonly summary: string;
 }
+
+const DEFAULT_MANIFEST_PATH = "./src/conducord.bot.gen.ts";
 
 const decodeApplicationId = Schema.decodeUnknownEffect(ApplicationId);
 
@@ -52,6 +55,32 @@ const ManifestModuleSchema = Schema.Struct({
 
 const decodeManifestModuleSync = Schema.decodeUnknownSync(ManifestModuleSchema);
 
+const AppModuleSchema = Schema.Struct({
+  app: Schema.optionalKey(Schema.Unknown),
+  default: Schema.optionalKey(Schema.Unknown),
+});
+
+const decodeAppModuleSync = Schema.decodeUnknownSync(AppModuleSchema);
+
+const ConducordAppSchema = Schema.Struct({
+  kind: Schema.Literal("ConducordApp"),
+  registry: Schema.Struct({
+    toApplicationCommands: Schema.declare(
+      (input): input is () => ReadonlyArray<CreateApplicationCommandBody> =>
+        Predicate.isFunction(input),
+    ),
+  }),
+});
+
+const decodeConducordAppSync = Schema.decodeUnknownSync(ConducordAppSchema);
+
+const RunnableAppEffectSchema = Schema.declare(
+  (input): input is Effect.Effect<typeof ConducordAppSchema.Type, Error, never> =>
+    Effect.isEffect(input),
+);
+
+const isRunnableAppEffect = Schema.is(RunnableAppEffectSchema);
+
 const loadManifestRoutes = (
   manifestPath: string,
 ): Effect.Effect<ReadonlyArray<AnyBotRoute>, CommandSyncCliError> =>
@@ -66,6 +95,57 @@ const loadManifestRoutes = (
       new CommandSyncCliError({
         reason: err instanceof Error ? err.message : String(err),
       }),
+  });
+
+const loadAppCommands = (
+  appPath: string,
+): Effect.Effect<ReadonlyArray<CreateApplicationCommandBody>, CommandSyncCliError> =>
+  Effect.gen(function* () {
+    const decodedModule = yield* Effect.tryPromise({
+      try: async () => {
+        const moduleUrl = pathToFileURL(resolve(appPath)).href;
+
+        return decodeAppModuleSync(await import(moduleUrl));
+      },
+      catch: (err) =>
+        new CommandSyncCliError({
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+    });
+
+    const candidate = Option.orElse(Option.fromUndefinedOr(decodedModule.app), () =>
+      Option.fromUndefinedOr(decodedModule.default),
+    );
+
+    if (Option.isNone(candidate)) {
+      return yield* new CommandSyncCliError({
+        reason: `App module "${appPath}" must export "app" or a default ConducordApp (or Effect<ConducordApp>).`,
+      });
+    }
+
+    const rawValue = candidate.value;
+
+    const resolvedApp = yield* isRunnableAppEffect(rawValue)
+      ? rawValue.pipe(
+          Effect.catchCause((cause) =>
+            Effect.fail(
+              new CommandSyncCliError({
+                reason: Cause.pretty(cause),
+              }),
+            ),
+          ),
+        )
+      : Effect.succeed(rawValue);
+
+    const decodedApp = yield* Effect.try({
+      try: () => decodeConducordAppSync(resolvedApp),
+      catch: (err) =>
+        new CommandSyncCliError({
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+    });
+
+    return decodedApp.registry.toApplicationCommands();
   });
 
 const formatDesiredList = (commands: ReadonlyArray<CreateApplicationCommandBody>): string => {
@@ -107,9 +187,28 @@ export const CommandSync = {
     options: CommandSyncOptions,
   ): Effect.Effect<CommandSyncReport, CommandSyncCliError | RouteCollisionError> =>
     Effect.gen(function* () {
-      const routes = yield* loadManifestRoutes(options.manifestPath);
-      const registry = yield* RouteRegistry.make(routes);
-      const commands = registry.toApplicationCommands();
+      const appPath = Option.flatten(Option.fromUndefinedOr(options.appPath));
+      const manifestPath = Option.fromUndefinedOr(options.manifestPath);
+
+      if (Option.isSome(appPath) && Option.isSome(manifestPath)) {
+        return yield* new CommandSyncCliError({
+          reason: "Cannot specify both --manifest and --app. Choose one source.",
+        });
+      }
+
+      const commands = yield* Option.match(appPath, {
+        onSome: (path) => loadAppCommands(path),
+        onNone: () =>
+          Effect.gen(function* () {
+            const routes = yield* loadManifestRoutes(
+              Option.getOrElse(manifestPath, () => DEFAULT_MANIFEST_PATH),
+            );
+
+            const registry = yield* RouteRegistry.make(routes);
+
+            return registry.toApplicationCommands();
+          }),
+      });
 
       if (commands.length === 0 && !options.allowEmpty) {
         return yield* new CommandSyncCliError({

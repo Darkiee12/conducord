@@ -17,7 +17,7 @@ import {
 import { Command, Flag } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
 import { RouteCodegen } from "./generate";
-import { CommandSync } from "./sync";
+import { CommandSync, CommandSyncCliError } from "./sync";
 
 const routesFlag = Flag.String("routes").pipe(
   Flag.withDescription("Path to the routes directory containing bot/ and api/"),
@@ -88,7 +88,14 @@ const generateCommand = Command.make(
 
 const manifestFlag = Flag.String("manifest").pipe(
   Flag.withDescription("Path to the generated conducord.bot.gen.ts manifest"),
-  Flag.withDefault("./src/conducord.bot.gen.ts"),
+  Flag.optional,
+);
+
+const appFlag = Flag.String("app").pipe(
+  Flag.withDescription(
+    "Path to a Conducord app module exporting app or default (ConducordApp or Effect<ConducordApp>)",
+  ),
+  Flag.optional,
 );
 
 const dryRunFlag = Flag.Boolean("dry-run").pipe(
@@ -115,19 +122,37 @@ const syncCommand = Command.make(
   "sync",
   {
     manifest: manifestFlag,
+    app: appFlag,
     dryRun: dryRunFlag,
     global: globalFlag,
     guild: guildFlag,
     allowEmpty: allowEmptyFlag,
   },
-  ({ manifest, dryRun, global: isGlobal, guild, allowEmpty }) =>
+  ({ manifest, app, dryRun, global: isGlobal, guild, allowEmpty }) =>
     Effect.gen(function* () {
-      const report = yield* CommandSync.run({
-        manifestPath: manifest,
-        dryRun,
-        global: isGlobal,
-        guildId: guild,
-        allowEmpty,
+      if (Option.isSome(manifest) && Option.isSome(app)) {
+        return yield* new CommandSyncCliError({
+          reason: "Cannot specify both --manifest and --app. Choose one source.",
+        });
+      }
+
+      const report = yield* Option.match(app, {
+        onSome: (appPath) =>
+          CommandSync.run({
+            appPath: Option.some(appPath),
+            dryRun,
+            global: isGlobal,
+            guildId: guild,
+            allowEmpty,
+          }),
+        onNone: () =>
+          CommandSync.run({
+            manifestPath: Option.getOrElse(manifest, () => "./src/conducord.bot.gen.ts"),
+            dryRun,
+            global: isGlobal,
+            guildId: guild,
+            allowEmpty,
+          }),
       });
 
       yield* Console.log(
