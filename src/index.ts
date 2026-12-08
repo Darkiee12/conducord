@@ -6,7 +6,13 @@ export {
   type ConducordMakeWithPluginsOptions,
 } from "#app";
 
-export { Invocation, SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
+export {
+  Invocation,
+  invocationInstallMetadata,
+  SlashOptionValue,
+  type InvocationInstallMetadata,
+  type SlashOptionMap,
+} from "#bot/invocation";
 
 export {
   ConducordMetrics,
@@ -100,8 +106,10 @@ export {
   type ActionParamValue,
   type ActionRouteDefinition,
   type AnyBotRoute,
+  type CommandDefaults,
   type CommandHandlerContext,
   type CommandRouteDefinition,
+  type CommandTopLevelMetadata,
   type EventMakeOptions,
   type EventRouteDefinition,
   type PageDefinition,
@@ -144,7 +152,9 @@ export {
   AckPolicyViolationError,
   CustomIdDecodeError,
   CustomIdOverflowError,
+  CommandHierarchyError,
   PluginCollisionError,
+  PreconditionError,
   ResponderError,
   ResponderOperation,
   RouteCollisionError,

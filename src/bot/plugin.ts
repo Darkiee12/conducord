@@ -15,7 +15,7 @@ export type PluginMiddlewareTuple<MwE = never, MwR = never> = ReadonlyArray<
   MiddlewareDefinition<Invocation, never, MwE, MwR>
 >;
 
-type DisallowRespondersInMiddleware<Mws> =
+export type DisallowRespondersInMiddleware<Mws> =
   Extract<
     MiddlewareRequirements<Mws extends ReadonlyArray<infer Item> ? Item : never>,
     AllResponders

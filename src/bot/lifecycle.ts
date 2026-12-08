@@ -38,7 +38,12 @@ import {
   type ResolvedData,
 } from "effecord/model/interaction";
 import { DiscordRest, type CreateInteractionResponseBody, type UploadFile } from "effecord/rest";
-import { Invocation, SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
+import {
+  Invocation,
+  invocationInstallMetadata,
+  SlashOptionValue,
+  type SlashOptionMap,
+} from "#bot/invocation";
 import type { SlashOptionError } from "#bot/options";
 import type { AckPolicy, AllResponders, CommandTrigger } from "#bot/primitives";
 import {
@@ -73,6 +78,8 @@ export interface ErrorFormatterContext<E = never> {
   readonly cause: Cause.Cause<E | LifecycleError>;
   readonly traceId: Option.Option<string>;
   readonly interaction: Interaction;
+  readonly routeKey: Option.Option<string>;
+  readonly invocation: Option.Option<Invocation>;
 }
 
 export type ErrorFormatter<E = never> = (context: ErrorFormatterContext<E>) => FollowupEditInput;
@@ -349,13 +356,19 @@ const resolveCommandTrigger = (type: ApplicationCommandType): Option.Option<Comm
   }
 };
 
-const buildCommandInvocation = (interaction: ApplicationCommandInteraction): Invocation => {
+const buildCommandInvocation = (
+  interaction: ApplicationCommandInteraction,
+  routeKey: string,
+): Invocation => {
   const data = interaction.data;
+  const installMeta = invocationInstallMetadata(interaction);
 
   if (data.type === ApplicationCommandType.enums.User) {
     return Invocation.UserMenuInvocation({
       interaction,
       commandName: data.name,
+      routeKey,
+      ...installMeta,
       targetId: data.targetId,
     });
   }
@@ -364,6 +377,8 @@ const buildCommandInvocation = (interaction: ApplicationCommandInteraction): Inv
     return Invocation.MessageMenuInvocation({
       interaction,
       commandName: data.name,
+      routeKey,
+      ...installMeta,
       targetId: data.targetId,
     });
   }
@@ -379,6 +394,10 @@ const buildCommandInvocation = (interaction: ApplicationCommandInteraction): Inv
   return Invocation.SlashInvocation({
     interaction,
     commandName: data.name,
+    subcommandGroup: Option.none(),
+    subcommand: Option.none(),
+    routeKey,
+    ...installMeta,
     options: slashOptions,
   });
 };
@@ -689,10 +708,11 @@ const resolveInteractionRoute = <E, R>(
       }
 
       const route = matched.value;
-      const invocation = buildCommandInvocation(cmdInteraction);
+      const routeKey = `${trigger}:${name}`;
+      const invocation = buildCommandInvocation(cmdInteraction, routeKey);
 
       return Effect.succeed({
-        routeKey: `${trigger}:${name}`,
+        routeKey,
         trigger,
         allowUpdate: false,
         ackPolicy: route.ackPolicy,
@@ -718,6 +738,7 @@ const resolveInteractionRoute = <E, R>(
           const invocation = Invocation.ComponentInvocation({
             interaction: compInteraction,
             routeKey: decoded.routeKey,
+            ...invocationInstallMetadata(compInteraction),
             customId: rawCustomId,
             rawParams: decoded.params,
           });
@@ -751,6 +772,7 @@ const resolveInteractionRoute = <E, R>(
           const invocation = Invocation.ModalInvocation({
             interaction: modalInteraction,
             routeKey: decoded.routeKey,
+            ...invocationInstallMetadata(modalInteraction),
             customId: rawCustomId,
             rawParams: decoded.params,
           });
@@ -837,6 +859,8 @@ export const InteractionDispatcher = {
                   cause,
                   traceId,
                   interaction,
+                  routeKey: Option.some(resolved.routeKey),
+                  invocation: Option.some(resolved.invocation),
                 });
 
                 return Option.some(toEphemeralResponsePayload(fallbackMessage));
@@ -915,6 +939,8 @@ export const InteractionDispatcher = {
                   cause,
                   traceId,
                   interaction,
+                  routeKey: Option.some(resolved.routeKey),
+                  invocation: Option.some(resolved.invocation),
                 });
 
                 yield* deferredResponders.deferred

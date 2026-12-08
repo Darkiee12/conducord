@@ -1,6 +1,12 @@
 import { Array as Arr, Effect, HashMap, type Layer, Match, Option, Schema } from "effect";
 import type { GatewayEvent, GatewayEventTag } from "effecord/model/gateway";
-import { ApplicationCommandType } from "effecord/model/interaction";
+import type { ApplicationIntegrationType } from "effecord/model/application";
+import {
+  ApplicationCommandType,
+  type InteractionContextType,
+  type LocalizationMap,
+} from "effecord/model/interaction";
+import type { PermissionFlags } from "effecord/model/permission";
 import type { CreateApplicationCommandBody } from "effecord/rest";
 import type { Invocation } from "#bot/invocation";
 import type {
@@ -60,13 +66,47 @@ export interface CommandHandlerContext<Opts extends CommandOptionsSchema = Comma
   readonly options: InferCommandOptions<Opts>;
 }
 
+export interface CommandDefaults {
+  readonly integrationTypes?: ReadonlyArray<ApplicationIntegrationType>;
+  readonly contexts?: ReadonlyArray<InteractionContextType>;
+  readonly defaultMemberPermissions?: PermissionFlags | null;
+  readonly nsfw?: boolean;
+}
+
+export interface CommandTopLevelMetadata extends CommandDefaults {
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
+}
+
+export interface NormalizedCommandMetadata {
+  readonly integrationTypes: Option.Option<ReadonlyArray<ApplicationIntegrationType>>;
+  readonly contexts: Option.Option<ReadonlyArray<InteractionContextType>>;
+  readonly defaultMemberPermissions: Option.Option<PermissionFlags | null>;
+  readonly nsfw: Option.Option<boolean>;
+  readonly nameLocalizations: Option.Option<LocalizationMap>;
+  readonly descriptionLocalizations: Option.Option<LocalizationMap>;
+}
+
+export const normalizeCommandMetadata = (
+  metadata: CommandTopLevelMetadata,
+): NormalizedCommandMetadata => ({
+  integrationTypes: Option.fromUndefinedOr(metadata.integrationTypes),
+  contexts: Option.fromUndefinedOr(metadata.contexts),
+  defaultMemberPermissions: Option.fromUndefinedOr(metadata.defaultMemberPermissions),
+  nsfw: Option.fromUndefinedOr(metadata.nsfw),
+  nameLocalizations: Option.fromUndefinedOr(metadata.nameLocalizations),
+  descriptionLocalizations: Option.fromUndefinedOr(metadata.descriptionLocalizations),
+});
+
 export interface CommandRouteDefinition<E = never, R = never> {
   readonly kind: "CommandRoute";
   readonly name: string;
   readonly description: string;
   readonly triggers: readonly [CommandTrigger, ...ReadonlyArray<CommandTrigger>];
   readonly ackPolicy: AckPolicy;
-  readonly toCreateApplicationCommandBodies: () => ReadonlyArray<CreateApplicationCommandBody>;
+  readonly toCreateApplicationCommandBodies: (
+    defaults?: Option.Option<CommandDefaults>,
+  ) => ReadonlyArray<CreateApplicationCommandBody>;
   readonly execute: (
     invocation: Invocation,
     responders: Layer.Layer<AllResponders>,
@@ -202,36 +242,139 @@ function applyNonEmptyMiddleware<MwE, MwR, E, R>(
   );
 }
 
+interface MutableCommandBodyCommon {
+  integrationTypes?: ReadonlyArray<ApplicationIntegrationType>;
+  contexts?: ReadonlyArray<InteractionContextType>;
+  defaultMemberPermissions?: PermissionFlags | null;
+  nsfw?: boolean;
+  nameLocalizations?: LocalizationMap;
+  descriptionLocalizations?: LocalizationMap;
+}
+
+const applyCommandMetadata = (
+  target: MutableCommandBodyCommon,
+  metadata: NormalizedCommandMetadata,
+  defaults: Option.Option<CommandDefaults>,
+  includeDescriptionLocalizations: boolean,
+): void => {
+  const effectiveIntegrationTypes = Option.orElse(metadata.integrationTypes, () =>
+    Option.flatMap(defaults, (d) => Option.fromUndefinedOr(d.integrationTypes)),
+  );
+
+  Option.match(effectiveIntegrationTypes, {
+    onNone: () => {},
+    onSome: (integrationTypes) => {
+      target.integrationTypes = integrationTypes;
+    },
+  });
+
+  const effectiveContexts = Option.orElse(metadata.contexts, () =>
+    Option.flatMap(defaults, (d) => Option.fromUndefinedOr(d.contexts)),
+  );
+
+  Option.match(effectiveContexts, {
+    onNone: () => {},
+    onSome: (contexts) => {
+      target.contexts = contexts;
+    },
+  });
+
+  const effectiveDefaultPerms = Option.orElse(metadata.defaultMemberPermissions, () =>
+    Option.flatMap(defaults, (d) => Option.fromUndefinedOr(d.defaultMemberPermissions)),
+  );
+
+  Option.match(effectiveDefaultPerms, {
+    onNone: () => {},
+    onSome: (defaultMemberPermissions) => {
+      target.defaultMemberPermissions = defaultMemberPermissions;
+    },
+  });
+
+  const effectiveNsfw = Option.orElse(metadata.nsfw, () =>
+    Option.flatMap(defaults, (d) => Option.fromUndefinedOr(d.nsfw)),
+  );
+
+  Option.match(effectiveNsfw, {
+    onNone: () => {},
+    onSome: (nsfw) => {
+      target.nsfw = nsfw;
+    },
+  });
+
+  Option.match(metadata.nameLocalizations, {
+    onNone: () => {},
+    onSome: (nameLocalizations) => {
+      target.nameLocalizations = nameLocalizations;
+    },
+  });
+
+  if (includeDescriptionLocalizations) {
+    Option.match(metadata.descriptionLocalizations, {
+      onNone: () => {},
+      onSome: (descriptionLocalizations) => {
+        target.descriptionLocalizations = descriptionLocalizations;
+      },
+    });
+  }
+};
+
 const compileCommandBodies = (
   name: string,
   description: string,
   triggers: TriggerTuple,
   options: Option.Option<CommandOptionsSchema>,
+  metadata: NormalizedCommandMetadata,
+  defaults: Option.Option<CommandDefaults>,
 ): ReadonlyArray<CreateApplicationCommandBody> => {
   const bodies: Array<CreateApplicationCommandBody> = [];
 
   for (const trigger of triggers) {
     switch (trigger) {
-      case "slash":
-        bodies.push({
+      case "slash": {
+        const body: MutableCommandBodyCommon & {
+          type: typeof ApplicationCommandType.enums.ChatInput;
+          name: string;
+          description: string;
+          options: ReturnType<typeof compileCommandOptions>;
+        } = {
           type: ApplicationCommandType.enums.ChatInput,
           name,
           description,
           options: compileCommandOptions(options),
-        });
+        };
+
+        applyCommandMetadata(body, metadata, defaults, true);
+        bodies.push(body);
         break;
-      case "user-menu":
-        bodies.push({
+      }
+
+      case "user-menu": {
+        const body: MutableCommandBodyCommon & {
+          type: typeof ApplicationCommandType.enums.User;
+          name: string;
+        } = {
           type: ApplicationCommandType.enums.User,
           name,
-        });
+        };
+
+        applyCommandMetadata(body, metadata, defaults, false);
+        bodies.push(body);
         break;
-      case "message-menu":
-        bodies.push({
+      }
+
+      case "message-menu": {
+        const body: MutableCommandBodyCommon & {
+          type: typeof ApplicationCommandType.enums.Message;
+          name: string;
+        } = {
           type: ApplicationCommandType.enums.Message,
           name,
-        });
+        };
+
+        applyCommandMetadata(body, metadata, defaults, false);
+        bodies.push(body);
         break;
+      }
     }
   }
 
@@ -246,7 +389,7 @@ interface CommandMakeBaseOptions<
   Policy extends AckPolicy,
   E,
   R,
-> {
+> extends CommandTopLevelMetadata {
   readonly name: Name & ValidCommandNameForTriggers<Name, Triggers>;
   readonly description: Desc & ValidCommandDescription<Desc>;
   readonly triggers?: Triggers;
@@ -333,8 +476,19 @@ function makeCommand<
   const optionsSchema = Option.fromUndefinedOr(config.options);
   const middleware = Option.fromUndefinedOr(config.middleware);
 
-  const toCreateApplicationCommandBodies = (): ReadonlyArray<CreateApplicationCommandBody> =>
-    compileCommandBodies(config.name, config.description, triggers, optionsSchema);
+  const metadata = normalizeCommandMetadata(config);
+
+  const toCreateApplicationCommandBodies = (
+    defaults: Option.Option<CommandDefaults> = Option.none(),
+  ): ReadonlyArray<CreateApplicationCommandBody> =>
+    compileCommandBodies(
+      config.name,
+      config.description,
+      triggers,
+      optionsSchema,
+      metadata,
+      defaults,
+    );
 
   const execute = (
     invocation: Invocation,

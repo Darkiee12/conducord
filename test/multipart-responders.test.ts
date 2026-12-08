@@ -81,7 +81,7 @@ const makeModalInteraction = (customId: string, includeMessage: boolean): Intera
     application_id: "200000000000000002",
     type: InteractionType.enums.ModalSubmit,
     token: "test-modal-token",
-    version: 1,
+    version: 1 as const,
     data: {
       custom_id: customId,
       components: [],

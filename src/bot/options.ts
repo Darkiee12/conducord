@@ -12,6 +12,7 @@ import type { ChannelType } from "effecord/model/channel";
 import {
   ApplicationCommandOptionType,
   type ApplicationCommandOption,
+  type LocalizationMap,
 } from "effecord/model/interaction";
 import { SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
 import type { CommandDescription, ValidCommandDescription } from "#bot/metadata";
@@ -28,6 +29,8 @@ export interface BaseOptionConfig<
 > {
   readonly description: Desc & ValidCommandDescription<Desc>;
   readonly required?: Required;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
 }
 
 export interface StringOptionConfig<
@@ -92,6 +95,8 @@ export type AttachmentOptionConfig<
 export interface BaseOptionDescriptor<Required extends boolean> {
   readonly description: string;
   readonly required: Required;
+  readonly nameLocalizations: Option.Option<LocalizationMap>;
+  readonly descriptionLocalizations: Option.Option<LocalizationMap>;
 }
 
 export interface StringOptionDescriptor<
@@ -201,6 +206,18 @@ export type InferCommandOptions<Opts extends CommandOptionsSchema> = {
 const normalizeRequired = (required: boolean | undefined): boolean =>
   Option.getOrElse(Option.fromUndefinedOr(required), () => false);
 
+const baseOptionFields = (config: {
+  readonly description: string;
+  readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
+}): BaseOptionDescriptor<boolean> => ({
+  description: config.description,
+  required: normalizeRequired(config.required),
+  nameLocalizations: Option.fromUndefinedOr(config.nameLocalizations),
+  descriptionLocalizations: Option.fromUndefinedOr(config.descriptionLocalizations),
+});
+
 function makeStringOption<const Desc extends string>(
   config: StringOptionConfig<true, Desc> & { readonly required: true },
 ): StringOptionDescriptor<true>;
@@ -213,14 +230,15 @@ function makeStringOption<const Desc extends string>(
 function makeStringOption(config: {
   readonly description: string;
   readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
   readonly minLength?: number;
   readonly maxLength?: number;
   readonly choices?: ReadonlyArray<StringOptionChoice>;
 }): StringOptionDescriptor<boolean> {
   return {
     kind: "string",
-    description: config.description,
-    required: normalizeRequired(config.required),
+    ...baseOptionFields(config),
     minLength: Option.fromUndefinedOr(config.minLength),
     maxLength: Option.fromUndefinedOr(config.maxLength),
     choices: Option.fromUndefinedOr(config.choices),
@@ -239,14 +257,15 @@ function makeIntegerOption<const Desc extends string>(
 function makeIntegerOption(config: {
   readonly description: string;
   readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
   readonly minValue?: number;
   readonly maxValue?: number;
   readonly choices?: ReadonlyArray<NumericOptionChoice>;
 }): IntegerOptionDescriptor<boolean> {
   return {
     kind: "integer",
-    description: config.description,
-    required: normalizeRequired(config.required),
+    ...baseOptionFields(config),
     minValue: Option.fromUndefinedOr(config.minValue),
     maxValue: Option.fromUndefinedOr(config.maxValue),
     choices: Option.fromUndefinedOr(config.choices),
@@ -265,14 +284,15 @@ function makeNumberOption<const Desc extends string>(
 function makeNumberOption(config: {
   readonly description: string;
   readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
   readonly minValue?: number;
   readonly maxValue?: number;
   readonly choices?: ReadonlyArray<NumericOptionChoice>;
 }): NumberOptionDescriptor<boolean> {
   return {
     kind: "number",
-    description: config.description,
-    required: normalizeRequired(config.required),
+    ...baseOptionFields(config),
     minValue: Option.fromUndefinedOr(config.minValue),
     maxValue: Option.fromUndefinedOr(config.maxValue),
     choices: Option.fromUndefinedOr(config.choices),
@@ -291,11 +311,12 @@ function makeBooleanOption<const Desc extends string>(
 function makeBooleanOption(config: {
   readonly description: string;
   readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
 }): BooleanOptionDescriptor<boolean> {
   return {
     kind: "boolean",
-    description: config.description,
-    required: normalizeRequired(config.required),
+    ...baseOptionFields(config),
   };
 }
 
@@ -311,11 +332,12 @@ function makeUserOption<const Desc extends string>(
 function makeUserOption(config: {
   readonly description: string;
   readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
 }): UserOptionDescriptor<boolean> {
   return {
     kind: "user",
-    description: config.description,
-    required: normalizeRequired(config.required),
+    ...baseOptionFields(config),
   };
 }
 
@@ -331,12 +353,13 @@ function makeChannelOption<const Desc extends string>(
 function makeChannelOption(config: {
   readonly description: string;
   readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
   readonly channelTypes?: ReadonlyArray<ChannelType>;
 }): ChannelOptionDescriptor<boolean> {
   return {
     kind: "channel",
-    description: config.description,
-    required: normalizeRequired(config.required),
+    ...baseOptionFields(config),
     channelTypes: Option.fromUndefinedOr(config.channelTypes),
   };
 }
@@ -353,11 +376,12 @@ function makeRoleOption<const Desc extends string>(
 function makeRoleOption(config: {
   readonly description: string;
   readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
 }): RoleOptionDescriptor<boolean> {
   return {
     kind: "role",
-    description: config.description,
-    required: normalizeRequired(config.required),
+    ...baseOptionFields(config),
   };
 }
 
@@ -373,11 +397,12 @@ function makeMentionableOption<const Desc extends string>(
 function makeMentionableOption(config: {
   readonly description: string;
   readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
 }): MentionableOptionDescriptor<boolean> {
   return {
     kind: "mentionable",
-    description: config.description,
-    required: normalizeRequired(config.required),
+    ...baseOptionFields(config),
   };
 }
 
@@ -393,15 +418,40 @@ function makeAttachmentOption<const Desc extends string>(
 function makeAttachmentOption(config: {
   readonly description: string;
   readonly required?: boolean;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
 }): AttachmentOptionDescriptor<boolean> {
   return {
     kind: "attachment",
-    description: config.description,
-    required: normalizeRequired(config.required),
+    ...baseOptionFields(config),
   };
 }
 
-interface MutableStringCommandOption {
+interface MutableLocalizedCommandOption {
+  nameLocalizations?: LocalizationMap;
+  descriptionLocalizations?: LocalizationMap;
+}
+
+const applyOptionLocalizations = (
+  target: MutableLocalizedCommandOption,
+  descriptor: BaseOptionDescriptor<boolean>,
+): void => {
+  Option.match(descriptor.nameLocalizations, {
+    onNone: () => {},
+    onSome: (nameLocalizations) => {
+      target.nameLocalizations = nameLocalizations;
+    },
+  });
+
+  Option.match(descriptor.descriptionLocalizations, {
+    onNone: () => {},
+    onSome: (descriptionLocalizations) => {
+      target.descriptionLocalizations = descriptionLocalizations;
+    },
+  });
+};
+
+interface MutableStringCommandOption extends MutableLocalizedCommandOption {
   type: typeof ApplicationCommandOptionType.enums.String;
   name: string;
   description: string;
@@ -411,7 +461,7 @@ interface MutableStringCommandOption {
   choices?: ReadonlyArray<StringOptionChoice>;
 }
 
-interface MutableNumericCommandOption {
+interface MutableNumericCommandOption extends MutableLocalizedCommandOption {
   type:
     | typeof ApplicationCommandOptionType.enums.Integer
     | typeof ApplicationCommandOptionType.enums.Number;
@@ -423,7 +473,7 @@ interface MutableNumericCommandOption {
   choices?: ReadonlyArray<NumericOptionChoice>;
 }
 
-interface MutableChannelCommandOption {
+interface MutableChannelCommandOption extends MutableLocalizedCommandOption {
   type: typeof ApplicationCommandOptionType.enums.Channel;
   name: string;
   description: string;
@@ -463,6 +513,8 @@ const compileStringOption = (
     },
   });
 
+  applyOptionLocalizations(option, descriptor);
+
   return option;
 };
 
@@ -501,6 +553,8 @@ const compileNumericOption = (
     },
   });
 
+  applyOptionLocalizations(option, descriptor);
+
   return option;
 };
 
@@ -522,6 +576,37 @@ const compileChannelOption = (
     },
   });
 
+  applyOptionLocalizations(option, descriptor);
+
+  return option;
+};
+
+type SimpleOptionType =
+  | typeof ApplicationCommandOptionType.enums.Boolean
+  | typeof ApplicationCommandOptionType.enums.User
+  | typeof ApplicationCommandOptionType.enums.Role
+  | typeof ApplicationCommandOptionType.enums.Mentionable
+  | typeof ApplicationCommandOptionType.enums.Attachment;
+
+const compileSimpleOption = (
+  type: SimpleOptionType,
+  name: string,
+  descriptor: BaseOptionDescriptor<boolean>,
+): ApplicationCommandOption => {
+  const option: MutableLocalizedCommandOption & {
+    type: SimpleOptionType;
+    name: string;
+    description: string;
+    required: boolean;
+  } = {
+    type,
+    name,
+    description: descriptor.description,
+    required: descriptor.required,
+  };
+
+  applyOptionLocalizations(option, descriptor);
+
   return option;
 };
 
@@ -536,42 +621,17 @@ const compileSingleOption = (
     case "number":
       return compileNumericOption(name, descriptor);
     case "boolean":
-      return {
-        type: ApplicationCommandOptionType.enums.Boolean,
-        name,
-        description: descriptor.description,
-        required: descriptor.required,
-      };
+      return compileSimpleOption(ApplicationCommandOptionType.enums.Boolean, name, descriptor);
     case "user":
-      return {
-        type: ApplicationCommandOptionType.enums.User,
-        name,
-        description: descriptor.description,
-        required: descriptor.required,
-      };
+      return compileSimpleOption(ApplicationCommandOptionType.enums.User, name, descriptor);
     case "channel":
       return compileChannelOption(name, descriptor);
     case "role":
-      return {
-        type: ApplicationCommandOptionType.enums.Role,
-        name,
-        description: descriptor.description,
-        required: descriptor.required,
-      };
+      return compileSimpleOption(ApplicationCommandOptionType.enums.Role, name, descriptor);
     case "mentionable":
-      return {
-        type: ApplicationCommandOptionType.enums.Mentionable,
-        name,
-        description: descriptor.description,
-        required: descriptor.required,
-      };
+      return compileSimpleOption(ApplicationCommandOptionType.enums.Mentionable, name, descriptor);
     case "attachment":
-      return {
-        type: ApplicationCommandOptionType.enums.Attachment,
-        name,
-        description: descriptor.description,
-        required: descriptor.required,
-      };
+      return compileSimpleOption(ApplicationCommandOptionType.enums.Attachment, name, descriptor);
   }
 };
 

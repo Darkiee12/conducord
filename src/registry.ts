@@ -14,6 +14,7 @@ import type { SlashOptionError } from "#bot/options";
 import type {
   ActionRouteDefinition,
   AnyBotRoute,
+  CommandDefaults,
   CommandRouteDefinition,
   CommandTrigger,
   EventRouteDefinition,
@@ -39,6 +40,7 @@ export interface RouteRegistry<E = never, R = never> {
 
 export interface RouteRegistryMakeOptions<MwE = never, MwR = never> {
   readonly middleware?: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+  readonly commandDefaults?: CommandDefaults;
 }
 
 const commandMapKey = (trigger: CommandTrigger, name: string): string => `${trigger}:${name}`;
@@ -83,6 +85,7 @@ const wrapActionRoute = <E, R, MwE, MwR>(
 
 function makeRouteRegistry<E = never, R = never>(
   routes: ReadonlyArray<AnyBotRoute<E, R>>,
+  options?: { readonly commandDefaults?: CommandDefaults; readonly middleware?: never },
 ): Effect.Effect<RouteRegistry<E, R>, RouteCollisionError>;
 function makeRouteRegistry<
   E = never,
@@ -92,7 +95,7 @@ function makeRouteRegistry<
   const Mws extends ReadonlyArray<MiddlewareDefinition<Invocation, never, MwE, MwR>> = readonly [],
 >(
   routes: ReadonlyArray<AnyBotRoute<E, R>>,
-  options: { readonly middleware: Mws },
+  options: { readonly middleware: Mws; readonly commandDefaults?: CommandDefaults },
 ): Effect.Effect<
   RouteRegistry<
     E | MiddlewareError<Mws[number]>,
@@ -114,6 +117,11 @@ function makeRouteRegistry<E = never, R = never, MwE = never, MwR = never>(
         Option.fromUndefinedOr(opts.middleware),
       ),
       () => [],
+    );
+
+    const commandDefaults: Option.Option<CommandDefaults> = Option.flatMap(
+      Option.fromUndefinedOr(options),
+      (opts) => Option.fromUndefinedOr(opts.commandDefaults),
     );
 
     const commands = new Map<string, CommandRouteDefinition<E | MwE, R | MwR>>();
@@ -197,7 +205,7 @@ function makeRouteRegistry<E = never, R = never, MwE = never, MwR = never>(
       const bodies: Array<CreateApplicationCommandBody> = [];
 
       for (const cmd of seenCommands) {
-        bodies.push(...cmd.toCreateApplicationCommandBodies());
+        bodies.push(...cmd.toCreateApplicationCommandBodies(commandDefaults));
       }
 
       return bodies;
