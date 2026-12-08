@@ -1,10 +1,31 @@
 {
   "name": "conducord",
   "version": "0.1.0-alpha.0",
+  "description": "Effect v4-native, full-stack Discord framework for edge Workers and Bun/Node VPS deployments.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Darkiee12/conducord.git"
+  },
+  "homepage": "https://github.com/Darkiee12/conducord#readme",
+  "bugs": {
+    "url": "https://github.com/Darkiee12/conducord/issues"
+  },
+  "keywords": [
+    "discord",
+    "discord-bot",
+    "effect",
+    "effecord",
+    "cloudflare-workers",
+    "bun",
+    "typescript",
+    "jsx"
+  ],
   "license": "MIT",
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "type": "module",
   "sideEffects": false,
@@ -99,7 +120,8 @@
     "fmt:check": "oxfmt --check src test",
     "check": "bun run typecheck && bun run lint && bun run fmt:check",
     "prepare": "[ -x ./node_modules/.bin/effect-tsgo ] && ./node_modules/.bin/effect-tsgo patch --typescript --oxlint || true",
-    "validate": "bun run check && bun test"
+    "validate": "bun run build && bun run check && bun test",
+    "prepublishOnly": "bun run validate"
   },
   "dependencies": {
     "effecord": "github:Darkiee12/effecord#main"
