@@ -1,29 +1,38 @@
-import { Effect, Option } from "effect";
+import { Effect, HashSet, Option } from "effect";
 import { GatewayEventBitSet, type GatewayEventTag } from "effecord/model/gateway";
 import type { CreateApplicationCommandBody } from "effecord/rest";
 import type { Invocation } from "#bot/invocation";
 import {
+  partitionMiddlewareByPhase,
   runMiddlewareChain,
   type AnyMiddleware,
-  type MiddlewareDefinition,
   type MiddlewareError,
   type MiddlewareProvides,
   type MiddlewareRequirements,
+  type MiddlewareTuple,
+  type PreAckMiddlewareProvides,
 } from "#bot/middleware";
 import type { SlashOptionError } from "#bot/options";
 import type {
   ActionRouteDefinition,
   AnyBotRoute,
   CommandDefaults,
+  CommandGroupRouteDefinition,
   CommandRouteDefinition,
   CommandTrigger,
   EventRouteDefinition,
+  LeafCommandRouteDefinition,
 } from "#bot/primitives";
-import { RouteCollisionError, type CustomIdDecodeError } from "#errors";
+import { CommandHierarchyError, RouteCollisionError, type CustomIdDecodeError } from "#errors";
+
+const SLASH_SLUG_PATTERN = /^[a-z0-9_-]{1,32}$/;
+
+const MAX_CHILDREN_PER_GROUP = 25;
 
 export interface RouteRegistry<E = never, R = never> {
-  readonly commands: ReadonlyMap<string, CommandRouteDefinition<E, R>>;
-  readonly actions: ReadonlyMap<string, ActionRouteDefinition<E, R>>;
+  readonly commands: ReadonlyMap<string, CommandRouteDefinition<E, R, R>>;
+  readonly commandGroups: ReadonlyMap<string, CommandGroupRouteDefinition<E, R, R>>;
+  readonly actions: ReadonlyMap<string, ActionRouteDefinition<E, R, never, R>>;
   readonly events: ReadonlyArray<EventRouteDefinition<GatewayEventTag, E, R>>;
   readonly eventsByTag: ReadonlyMap<
     GatewayEventTag,
@@ -32,8 +41,9 @@ export interface RouteRegistry<E = never, R = never> {
   readonly findCommand: (
     trigger: CommandTrigger,
     name: string,
-  ) => Option.Option<CommandRouteDefinition<E, R>>;
-  readonly findAction: (routeKey: string) => Option.Option<ActionRouteDefinition<E, R>>;
+  ) => Option.Option<CommandRouteDefinition<E, R, R>>;
+  readonly findCommandGroup: (name: string) => Option.Option<CommandGroupRouteDefinition<E, R, R>>;
+  readonly findAction: (routeKey: string) => Option.Option<ActionRouteDefinition<E, R, never, R>>;
   readonly toApplicationCommands: () => ReadonlyArray<CreateApplicationCommandBody>;
   readonly requiredGatewayEvents: () => GatewayEventBitSet;
 }
@@ -45,72 +55,221 @@ export interface RouteRegistryMakeOptions<MwE = never, MwR = never> {
 
 const commandMapKey = (trigger: CommandTrigger, name: string): string => `${trigger}:${name}`;
 
-const wrapCommandRoute = <E, R, MwE, MwR>(
-  route: CommandRouteDefinition<E, R>,
-  middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
-): CommandRouteDefinition<E | MwE, R | MwR> => {
-  if (middleware.length === 0) {
+const wrapCommandRoute = <E, R, AckR, MwE, MwR>(
+  route: CommandRouteDefinition<E, R, AckR>,
+  globalPreAck: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
+  globalPostAck: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
+): CommandRouteDefinition<E | MwE, R | MwR, AckR | MwR> => {
+  if (globalPreAck.length === 0 && globalPostAck.length === 0) {
     return route;
   }
 
   return {
     ...route,
+    preAckMiddleware: [...globalPreAck, ...route.preAckMiddleware],
+    postAckMiddleware: [...globalPostAck, ...route.postAckMiddleware],
     execute: (invocation, responders) =>
-      runMiddlewareChain<Invocation, E | MwE | SlashOptionError, R | MwR>(
-        middleware,
-        invocation,
-        route.execute(invocation, responders),
-      ),
+      globalPostAck.length === 0
+        ? route.execute(invocation, responders)
+        : runMiddlewareChain<Invocation, E | MwE | SlashOptionError, R | MwR>(
+            globalPostAck,
+            invocation,
+            route.execute(invocation, responders),
+          ),
   };
 };
 
-const wrapActionRoute = <E, R, MwE, MwR>(
-  route: ActionRouteDefinition<E, R>,
-  middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
-): ActionRouteDefinition<E | MwE, R | MwR> => {
-  if (middleware.length === 0) {
+const wrapCommandGroupRoute = <E, R, AckR, MwE, MwR>(
+  route: CommandGroupRouteDefinition<E, R, AckR>,
+  globalPreAck: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
+  globalPostAck: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
+): CommandGroupRouteDefinition<E | MwE, R | MwR, AckR | MwR> => {
+  if (globalPreAck.length === 0 && globalPostAck.length === 0) {
     return route;
   }
 
   return {
     ...route,
-    execute: (invocation, rawParams, responders) =>
-      runMiddlewareChain<Invocation, E | MwE | CustomIdDecodeError, R | MwR>(
-        middleware,
-        invocation,
-        route.execute(invocation, rawParams, responders),
-      ),
+    preAckMiddleware: [...globalPreAck, ...route.preAckMiddleware],
+    postAckMiddleware: [...globalPostAck, ...route.postAckMiddleware],
+    resolveSubcommand: (subcommandGroup, subcommand) =>
+      Option.map(route.resolveSubcommand(subcommandGroup, subcommand), (resolved) => ({
+        ...resolved,
+        preAckMiddleware: [...globalPreAck, ...resolved.preAckMiddleware],
+        postAckMiddleware: [...globalPostAck, ...resolved.postAckMiddleware],
+        execute: (invocation, responders) =>
+          globalPostAck.length === 0
+            ? resolved.execute(invocation, responders)
+            : runMiddlewareChain<Invocation, E | MwE | SlashOptionError, R | MwR>(
+                globalPostAck,
+                invocation,
+                resolved.execute(invocation, responders),
+              ),
+      })),
   };
 };
 
-function makeRouteRegistry<E = never, R = never>(
-  routes: ReadonlyArray<AnyBotRoute<E, R>>,
+const wrapActionRoute = <E, R, AckR, MwE, MwR>(
+  route: ActionRouteDefinition<E, R, never, AckR>,
+  globalPreAck: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
+  globalPostAck: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
+): ActionRouteDefinition<E | MwE, R | MwR, never, AckR | MwR> => {
+  if (globalPreAck.length === 0 && globalPostAck.length === 0) {
+    return route;
+  }
+
+  return {
+    ...route,
+    preAckMiddleware: [...globalPreAck, ...route.preAckMiddleware],
+    postAckMiddleware: [...globalPostAck, ...route.postAckMiddleware],
+    execute: (invocation, rawParams, responders) =>
+      globalPostAck.length === 0
+        ? route.execute(invocation, rawParams, responders)
+        : runMiddlewareChain<Invocation, E | MwE | CustomIdDecodeError, R | MwR>(
+            globalPostAck,
+            invocation,
+            route.execute(invocation, rawParams, responders),
+          ),
+  };
+};
+
+const validateLeafInGroup = <E, R, AckR>(
+  path: string,
+  leaf: LeafCommandRouteDefinition<E, R, AckR>,
+): Effect.Effect<void, CommandHierarchyError> => {
+  if (!SLASH_SLUG_PATTERN.test(leaf.name)) {
+    return Effect.fail(
+      new CommandHierarchyError({
+        path,
+        reason: `Subcommand name "${leaf.name}" must be 1-32 lowercase characters matching /^[a-z0-9_-]{1,32}$/.`,
+      }),
+    );
+  }
+
+  if (leaf.triggers.length !== 1 || leaf.triggers[0] !== "slash") {
+    return Effect.fail(
+      new CommandHierarchyError({
+        path,
+        reason: `Subcommand "${leaf.name}" must use slash-only triggers.`,
+      }),
+    );
+  }
+
+  if (leaf.hasTopLevelMetadata) {
+    return Effect.fail(
+      new CommandHierarchyError({
+        path,
+        reason: `Subcommand "${leaf.name}" cannot specify top-level-only metadata (integrationTypes, contexts, defaultMemberPermissions, nsfw).`,
+      }),
+    );
+  }
+
+  return Effect.void;
+};
+
+const validateCommandGroup = <E, R, AckR>(
+  group: CommandGroupRouteDefinition<E, R, AckR>,
+): Effect.Effect<void, CommandHierarchyError> =>
+  Effect.gen(function* () {
+    if (!SLASH_SLUG_PATTERN.test(group.name)) {
+      return yield* new CommandHierarchyError({
+        path: group.name,
+        reason: `Command group name "${group.name}" must be 1-32 lowercase characters matching /^[a-z0-9_-]{1,32}$/.`,
+      });
+    }
+
+    if (group.children.length === 0 || group.children.length > MAX_CHILDREN_PER_GROUP) {
+      return yield* new CommandHierarchyError({
+        path: group.name,
+        reason: `Command group "${group.name}" must contain between 1 and ${String(MAX_CHILDREN_PER_GROUP)} children (found ${String(group.children.length)}).`,
+      });
+    }
+
+    let seenChildNames = HashSet.empty<string>();
+
+    for (const child of group.children) {
+      if (HashSet.has(seenChildNames, child.name)) {
+        return yield* new CommandHierarchyError({
+          path: `${group.name}/${child.name}`,
+          reason: `Duplicate child name "${child.name}" in command group "${group.name}".`,
+        });
+      }
+
+      seenChildNames = HashSet.add(seenChildNames, child.name);
+
+      if (child.kind === "SubcommandGroup") {
+        const subGroupPath = `${group.name}/${child.name}`;
+
+        if (!SLASH_SLUG_PATTERN.test(child.name)) {
+          return yield* new CommandHierarchyError({
+            path: subGroupPath,
+            reason: `Subcommand group name "${child.name}" must be 1-32 lowercase characters matching /^[a-z0-9_-]{1,32}$/.`,
+          });
+        }
+
+        if (child.subcommands.length === 0 || child.subcommands.length > MAX_CHILDREN_PER_GROUP) {
+          return yield* new CommandHierarchyError({
+            path: subGroupPath,
+            reason: `Subcommand group "${subGroupPath}" must contain between 1 and ${String(MAX_CHILDREN_PER_GROUP)} subcommands (found ${String(child.subcommands.length)}).`,
+          });
+        }
+
+        let seenLeafNames = HashSet.empty<string>();
+
+        for (const leaf of child.subcommands) {
+          if (HashSet.has(seenLeafNames, leaf.name)) {
+            return yield* new CommandHierarchyError({
+              path: `${subGroupPath}/${leaf.name}`,
+              reason: `Duplicate subcommand name "${leaf.name}" in subcommand group "${subGroupPath}".`,
+            });
+          }
+
+          seenLeafNames = HashSet.add(seenLeafNames, leaf.name);
+          yield* validateLeafInGroup(`${subGroupPath}/${leaf.name}`, leaf);
+        }
+      } else {
+        yield* validateLeafInGroup(`${group.name}/${child.name}`, child);
+      }
+    }
+  });
+
+function makeRouteRegistry<E = never, R = never, AckR = never>(
+  routes: ReadonlyArray<AnyBotRoute<E, R, AckR>>,
   options?: { readonly commandDefaults?: CommandDefaults; readonly middleware?: never },
-): Effect.Effect<RouteRegistry<E, R>, RouteCollisionError>;
+): Effect.Effect<RouteRegistry<E, R | AckR>, RouteCollisionError | CommandHierarchyError>;
 function makeRouteRegistry<
   E = never,
   R = never,
+  AckR = never,
   MwE = never,
   MwR = never,
-  const Mws extends ReadonlyArray<MiddlewareDefinition<Invocation, never, MwE, MwR>> = readonly [],
+  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
 >(
-  routes: ReadonlyArray<AnyBotRoute<E, R>>,
+  routes: ReadonlyArray<AnyBotRoute<E, R, AckR>>,
   options: { readonly middleware: Mws; readonly commandDefaults?: CommandDefaults },
 ): Effect.Effect<
   RouteRegistry<
     E | MiddlewareError<Mws[number]>,
-    Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>
+    | Exclude<R, MiddlewareProvides<Mws[number]>>
+    | Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>
+    | MiddlewareRequirements<Mws[number]>
   >,
-  RouteCollisionError
+  RouteCollisionError | CommandHierarchyError
 >;
-function makeRouteRegistry<E = never, R = never, MwE = never, MwR = never>(
-  routes: ReadonlyArray<AnyBotRoute<E, R>>,
+function makeRouteRegistry<E = never, R = never, AckR = never, MwE = never, MwR = never>(
+  routes: ReadonlyArray<AnyBotRoute<E, R, AckR>>,
   options?: RouteRegistryMakeOptions<MwE, MwR>,
-): Effect.Effect<RouteRegistry<E | MwE, R | MwR>, RouteCollisionError>;
-function makeRouteRegistry<E = never, R = never, MwE = never, MwR = never>(
-  routes: ReadonlyArray<AnyBotRoute<E, R>>,
+): Effect.Effect<
+  RouteRegistry<E | MwE, R | AckR | MwR>,
+  RouteCollisionError | CommandHierarchyError
+>;
+function makeRouteRegistry<E = never, R = never, AckR = never, MwE = never, MwR = never>(
+  routes: ReadonlyArray<AnyBotRoute<E, R, AckR>>,
   options?: RouteRegistryMakeOptions<MwE, MwR>,
-): Effect.Effect<RouteRegistry<E | MwE, R | MwR>, RouteCollisionError> {
+): Effect.Effect<
+  RouteRegistry<E | MwE, R | AckR | MwR>,
+  RouteCollisionError | CommandHierarchyError
+> {
   return Effect.gen(function* () {
     const globalMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
       Option.flatMap(Option.fromUndefinedOr(options), (opts) =>
@@ -119,34 +278,54 @@ function makeRouteRegistry<E = never, R = never, MwE = never, MwR = never>(
       () => [],
     );
 
+    const partitionedGlobal = partitionMiddlewareByPhase(globalMiddleware);
+
     const commandDefaults: Option.Option<CommandDefaults> = Option.flatMap(
       Option.fromUndefinedOr(options),
       (opts) => Option.fromUndefinedOr(opts.commandDefaults),
     );
 
-    const commands = new Map<string, CommandRouteDefinition<E | MwE, R | MwR>>();
-    const actions = new Map<string, ActionRouteDefinition<E | MwE, R | MwR>>();
+    const commands = new Map<
+      string,
+      CommandRouteDefinition<E | MwE, R | AckR | MwR, R | AckR | MwR>
+    >();
+
+    const commandGroups = new Map<
+      string,
+      CommandGroupRouteDefinition<E | MwE, R | AckR | MwR, R | AckR | MwR>
+    >();
+
+    const actions = new Map<
+      string,
+      ActionRouteDefinition<E | MwE, R | AckR | MwR, never, R | AckR | MwR>
+    >();
+
     const actionPaths = new Map<string, string>();
-    const events: Array<EventRouteDefinition<GatewayEventTag, E | MwE, R | MwR>> = [];
+    const events: Array<EventRouteDefinition<GatewayEventTag, E | MwE, R | AckR | MwR>> = [];
 
     const eventsByTag = new Map<
       GatewayEventTag,
-      Array<EventRouteDefinition<GatewayEventTag, E | MwE, R | MwR>>
+      Array<EventRouteDefinition<GatewayEventTag, E | MwE, R | AckR | MwR>>
     >();
 
-    const seenCommands = new Set<CommandRouteDefinition<E | MwE, R | MwR>>();
+    const registeredCommandSources: Array<
+      | CommandRouteDefinition<E | MwE, R | AckR | MwR, R | AckR | MwR>
+      | CommandGroupRouteDefinition<E | MwE, R | AckR | MwR, R | AckR | MwR>
+    > = [];
 
     for (const route of routes) {
       switch (route.kind) {
         case "CommandRoute": {
-          const wrapped = wrapCommandRoute(route, globalMiddleware);
-
-          seenCommands.add(wrapped);
+          const wrapped = wrapCommandRoute(
+            route,
+            partitionedGlobal.preAck,
+            partitionedGlobal.postAck,
+          );
 
           for (const trigger of wrapped.triggers) {
             const key = commandMapKey(trigger, wrapped.name);
 
-            if (commands.has(key)) {
+            if (commands.has(key) || (trigger === "slash" && commandGroups.has(wrapped.name))) {
               return yield* new RouteCollisionError({
                 routeKey: key,
                 paths: [wrapped.name],
@@ -156,11 +335,40 @@ function makeRouteRegistry<E = never, R = never, MwE = never, MwR = never>(
             commands.set(key, wrapped);
           }
 
+          registeredCommandSources.push(wrapped);
+          break;
+        }
+
+        case "CommandGroupRoute": {
+          yield* validateCommandGroup(route);
+
+          const key = commandMapKey("slash", route.name);
+
+          if (commands.has(key) || commandGroups.has(route.name)) {
+            return yield* new RouteCollisionError({
+              routeKey: key,
+              paths: [route.name],
+            });
+          }
+
+          const wrapped = wrapCommandGroupRoute(
+            route,
+            partitionedGlobal.preAck,
+            partitionedGlobal.postAck,
+          );
+
+          commandGroups.set(wrapped.name, wrapped);
+          registeredCommandSources.push(wrapped);
           break;
         }
 
         case "ActionRoute": {
-          const wrapped = wrapActionRoute(route, globalMiddleware);
+          const wrapped = wrapActionRoute(
+            route,
+            partitionedGlobal.preAck,
+            partitionedGlobal.postAck,
+          );
+
           const routeKey = yield* wrapped.routeKey;
           const existingPath = Option.fromUndefinedOr(actionPaths.get(routeKey));
 
@@ -195,17 +403,24 @@ function makeRouteRegistry<E = never, R = never, MwE = never, MwR = never>(
     const findCommand = (
       trigger: CommandTrigger,
       name: string,
-    ): Option.Option<CommandRouteDefinition<E | MwE, R | MwR>> =>
+    ): Option.Option<CommandRouteDefinition<E | MwE, R | AckR | MwR, R | AckR | MwR>> =>
       Option.fromUndefinedOr(commands.get(commandMapKey(trigger, name)));
 
-    const findAction = (routeKey: string): Option.Option<ActionRouteDefinition<E | MwE, R | MwR>> =>
+    const findCommandGroup = (
+      name: string,
+    ): Option.Option<CommandGroupRouteDefinition<E | MwE, R | AckR | MwR, R | AckR | MwR>> =>
+      Option.fromUndefinedOr(commandGroups.get(name));
+
+    const findAction = (
+      routeKey: string,
+    ): Option.Option<ActionRouteDefinition<E | MwE, R | AckR | MwR, never, R | AckR | MwR>> =>
       Option.fromUndefinedOr(actions.get(routeKey));
 
     const toApplicationCommands = (): ReadonlyArray<CreateApplicationCommandBody> => {
       const bodies: Array<CreateApplicationCommandBody> = [];
 
-      for (const cmd of seenCommands) {
-        bodies.push(...cmd.toCreateApplicationCommandBodies(commandDefaults));
+      for (const source of registeredCommandSources) {
+        bodies.push(...source.toCreateApplicationCommandBodies(commandDefaults));
       }
 
       return bodies;
@@ -214,7 +429,7 @@ function makeRouteRegistry<E = never, R = never, MwE = never, MwR = never>(
     const requiredGatewayEvents = (): GatewayEventBitSet => {
       const tags = new Set<GatewayEventTag>();
 
-      if (commands.size > 0 || actions.size > 0) {
+      if (commands.size > 0 || commandGroups.size > 0 || actions.size > 0) {
         tags.add("InteractionCreate");
       }
 
@@ -227,10 +442,12 @@ function makeRouteRegistry<E = never, R = never, MwE = never, MwR = never>(
 
     return {
       commands,
+      commandGroups,
       actions,
       events,
       eventsByTag,
       findCommand,
+      findCommandGroup,
       findAction,
       toApplicationCommands,
       requiredGatewayEvents,

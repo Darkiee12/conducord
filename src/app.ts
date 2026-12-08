@@ -11,23 +11,30 @@ import type {
   MiddlewareError,
   MiddlewareProvides,
   MiddlewareRequirements,
+  PreAckMiddlewareProvides,
 } from "#bot/middleware";
 import type {
   AnyPlugin,
   DisallowRespondersInMiddleware,
   PluginDefinition,
-  PluginMiddlewareTuple,
   PluginLayerE,
   PluginLayerR,
+  PluginMiddlewareTuple,
   PluginMwE,
   PluginMwProvides,
   PluginMwR,
+  PluginPreMwProvides,
   PluginProvides,
+  PluginRouteAckR,
   PluginRouteE,
   PluginRouteR,
 } from "#bot/plugin";
 import type { AnyBotRoute, CommandDefaults } from "#bot/primitives";
-import { PluginCollisionError, type RouteCollisionError } from "#errors";
+import {
+  PluginCollisionError,
+  type CommandHierarchyError,
+  type RouteCollisionError,
+} from "#errors";
 import { RouteRegistry } from "#registry";
 
 export interface ConducordMakeOptions<
@@ -38,8 +45,9 @@ export interface ConducordMakeOptions<
   MwE = never,
   MwR = never,
   Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
+  RouteAckR = never,
 > {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR>>;
+  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR>>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
@@ -55,8 +63,9 @@ export interface ConducordMakeWithPluginsOptions<
   MwE = never,
   MwR = never,
   Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
+  RouteAckR = never,
 > {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR>>;
+  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR>>;
   readonly plugins: Plugins &
     ReadonlyArray<
       PluginDefinition<
@@ -66,6 +75,9 @@ export interface ConducordMakeWithPluginsOptions<
         never,
         unknown,
         AppR | PluginProvides<NoInfer<Plugins>[number]>,
+        unknown,
+        unknown,
+        unknown,
         unknown,
         unknown,
         unknown
@@ -94,7 +106,20 @@ function pluginLayersOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
 ): ReadonlyArray<Layer.Layer<never, PluginLayerE<Plugins[number]>, PluginLayerR<Plugins[number]>>>;
 function pluginLayersOf<LayerE, LayerR>(
   plugins: ReadonlyArray<
-    PluginDefinition<string, unknown, unknown, never, LayerE, LayerR, unknown, unknown, unknown>
+    PluginDefinition<
+      string,
+      unknown,
+      unknown,
+      never,
+      LayerE,
+      LayerR,
+      unknown,
+      unknown,
+      unknown,
+      unknown,
+      unknown,
+      unknown
+    >
   >,
 ): ReadonlyArray<Layer.Layer<never, LayerE, LayerR>> {
   return plugins.map((plugin) => plugin.layer);
@@ -102,12 +127,31 @@ function pluginLayersOf<LayerE, LayerR>(
 
 function pluginRoutesOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
   plugins: Plugins,
-): ReadonlyArray<AnyBotRoute<PluginRouteE<Plugins[number]>, PluginRouteR<Plugins[number]>>>;
-function pluginRoutesOf<RouteE, RouteR>(
+): ReadonlyArray<
+  AnyBotRoute<
+    PluginRouteE<Plugins[number]>,
+    PluginRouteR<Plugins[number]>,
+    PluginRouteAckR<Plugins[number]>
+  >
+>;
+function pluginRoutesOf<RouteE, RouteR, RouteAckR>(
   plugins: ReadonlyArray<
-    PluginDefinition<string, RouteE, RouteR, never, unknown, unknown, unknown, unknown, unknown>
+    PluginDefinition<
+      string,
+      RouteE,
+      RouteR,
+      never,
+      unknown,
+      unknown,
+      unknown,
+      unknown,
+      unknown,
+      RouteAckR,
+      unknown,
+      unknown
+    >
   >,
-): ReadonlyArray<AnyBotRoute<RouteE, RouteR>> {
+): ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR>> {
   return plugins.flatMap((plugin) => plugin.routes);
 }
 
@@ -116,7 +160,20 @@ function pluginMiddlewareOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
 ): ReadonlyArray<AnyMiddleware<Invocation, PluginMwE<Plugins[number]>, PluginMwR<Plugins[number]>>>;
 function pluginMiddlewareOf<MwE, MwR>(
   plugins: ReadonlyArray<
-    PluginDefinition<string, unknown, unknown, never, unknown, unknown, MwE, MwR, unknown>
+    PluginDefinition<
+      string,
+      unknown,
+      unknown,
+      never,
+      unknown,
+      unknown,
+      MwE,
+      MwR,
+      unknown,
+      unknown,
+      unknown,
+      unknown
+    >
   >,
 ): ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> {
   return plugins.flatMap((plugin) => plugin.middleware);
@@ -146,25 +203,31 @@ function composePluginLayers<const Plugins extends ReadonlyArray<AnyPlugin>, App
 function buildRegistryWithMiddleware<
   E,
   RouteR,
+  RouteAckR,
   MwE,
   MwR,
   const Mws extends PluginMiddlewareTuple<MwE, MwR>,
 >(
-  routes: ReadonlyArray<AnyBotRoute<E, RouteR>>,
+  routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR>>,
   middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   commandDefaults: Option.Option<CommandDefaults>,
 ): Effect.Effect<
   RouteRegistry<
     E | MiddlewareError<Mws[number]>,
-    Exclude<RouteR, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>
+    | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
+    | Exclude<RouteAckR, PreAckMiddlewareProvides<Mws[number]>>
+    | MiddlewareRequirements<Mws[number]>
   >,
-  RouteCollisionError
+  RouteCollisionError | CommandHierarchyError
 >;
-function buildRegistryWithMiddleware<E, RouteR, MwE, MwR>(
-  routes: ReadonlyArray<AnyBotRoute<E, RouteR>>,
+function buildRegistryWithMiddleware<E, RouteR, RouteAckR, MwE, MwR>(
+  routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR>>,
   middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   commandDefaults: Option.Option<CommandDefaults>,
-): Effect.Effect<RouteRegistry<E | MwE, RouteR | MwR>, RouteCollisionError> {
+): Effect.Effect<
+  RouteRegistry<E | MwE, RouteR | RouteAckR | MwR>,
+  RouteCollisionError | CommandHierarchyError
+> {
   return Option.match(commandDefaults, {
     onNone: () => RouteRegistry.make(routes, { middleware }),
     onSome: (defaults) => RouteRegistry.make(routes, { middleware, commandDefaults: defaults }),
@@ -174,13 +237,18 @@ function buildRegistryWithMiddleware<E, RouteR, MwE, MwR>(
 function buildRegistryWithPluginMiddleware<
   E,
   RouteR,
+  RouteAckR,
   const Plugins extends ReadonlyArray<AnyPlugin>,
   MwE,
   MwR,
   const Mws extends PluginMiddlewareTuple<MwE, MwR>,
 >(
   routes: ReadonlyArray<
-    AnyBotRoute<E | PluginRouteE<Plugins[number]>, RouteR | PluginRouteR<Plugins[number]>>
+    AnyBotRoute<
+      E | PluginRouteE<Plugins[number]>,
+      RouteR | PluginRouteR<Plugins[number]>,
+      RouteAckR | PluginRouteAckR<Plugins[number]>
+    >
   >,
   middleware: ReadonlyArray<
     AnyMiddleware<Invocation, PluginMwE<Plugins[number]> | MwE, PluginMwR<Plugins[number]> | MwR>
@@ -193,20 +261,29 @@ function buildRegistryWithPluginMiddleware<
         RouteR | PluginRouteR<Plugins[number]>,
         PluginMwProvides<Plugins[number]> | MiddlewareProvides<Mws[number]>
       >
+    | Exclude<
+        RouteAckR | PluginRouteAckR<Plugins[number]>,
+        PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
+      >
     | PluginMwR<Plugins[number]>
     | MiddlewareRequirements<Mws[number]>
   >,
-  RouteCollisionError
+  RouteCollisionError | CommandHierarchyError
 >;
 function buildRegistryWithPluginMiddleware<
   E,
   RouteR,
+  RouteAckR,
   const Plugins extends ReadonlyArray<AnyPlugin>,
   MwE,
   MwR,
 >(
   routes: ReadonlyArray<
-    AnyBotRoute<E | PluginRouteE<Plugins[number]>, RouteR | PluginRouteR<Plugins[number]>>
+    AnyBotRoute<
+      E | PluginRouteE<Plugins[number]>,
+      RouteR | PluginRouteR<Plugins[number]>,
+      RouteAckR | PluginRouteAckR<Plugins[number]>
+    >
   >,
   middleware: ReadonlyArray<
     AnyMiddleware<Invocation, PluginMwE<Plugins[number]> | MwE, PluginMwR<Plugins[number]> | MwR>
@@ -215,9 +292,14 @@ function buildRegistryWithPluginMiddleware<
 ): Effect.Effect<
   RouteRegistry<
     E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MwE,
-    RouteR | PluginRouteR<Plugins[number]> | PluginMwR<Plugins[number]> | MwR
+    | RouteR
+    | RouteAckR
+    | PluginRouteR<Plugins[number]>
+    | PluginRouteAckR<Plugins[number]>
+    | PluginMwR<Plugins[number]>
+    | MwR
   >,
-  RouteCollisionError
+  RouteCollisionError | CommandHierarchyError
 > {
   return Option.match(commandDefaults, {
     onNone: () => RouteRegistry.make(routes, { middleware }),
@@ -234,11 +316,24 @@ function hasPlugins<
   MwE,
   MwR,
   const Mws extends PluginMiddlewareTuple<MwE, MwR>,
+  RouteAckR,
 >(
   options:
-    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws> & { readonly plugins?: never })
-    | ConducordMakeWithPluginsOptions<Plugins, E, RouteR, AppR, AppE, MwE, MwR, Mws>,
-): options is ConducordMakeWithPluginsOptions<Plugins, E, RouteR, AppR, AppE, MwE, MwR, Mws> {
+    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR> & {
+        readonly plugins?: never;
+      })
+    | ConducordMakeWithPluginsOptions<Plugins, E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR>,
+): options is ConducordMakeWithPluginsOptions<
+  Plugins,
+  E,
+  RouteR,
+  AppR,
+  AppE,
+  MwE,
+  MwR,
+  Mws,
+  RouteAckR
+> {
   return Option.isSome(Option.fromUndefinedOr(options.plugins));
 }
 
@@ -250,18 +345,21 @@ function makeConducord<
   MwE = never,
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
+  RouteAckR = never,
 >(
-  options: ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws> & {
+  options: ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR> & {
     readonly plugins?: never;
   },
 ): Effect.Effect<
   ConducordApp<
     E | MiddlewareError<Mws[number]>,
-    Exclude<RouteR, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+    | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
+    | Exclude<RouteAckR, PreAckMiddlewareProvides<Mws[number]>>
+    | MiddlewareRequirements<Mws[number]>,
     AppR,
     AppE
   >,
-  RouteCollisionError
+  RouteCollisionError | CommandHierarchyError
 >;
 function makeConducord<
   const Plugins extends ReadonlyArray<AnyPlugin>,
@@ -272,8 +370,19 @@ function makeConducord<
   MwE = never,
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
+  RouteAckR = never,
 >(
-  options: ConducordMakeWithPluginsOptions<Plugins, E, RouteR, AppR, AppE, MwE, MwR, Mws>,
+  options: ConducordMakeWithPluginsOptions<
+    Plugins,
+    E,
+    RouteR,
+    AppR,
+    AppE,
+    MwE,
+    MwR,
+    Mws,
+    RouteAckR
+  >,
 ): Effect.Effect<
   ConducordApp<
     E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareError<Mws[number]>,
@@ -281,12 +390,16 @@ function makeConducord<
         RouteR | PluginRouteR<Plugins[number]>,
         PluginMwProvides<Plugins[number]> | MiddlewareProvides<Mws[number]>
       >
+    | Exclude<
+        RouteAckR | PluginRouteAckR<Plugins[number]>,
+        PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
+      >
     | PluginMwR<Plugins[number]>
     | MiddlewareRequirements<Mws[number]>,
     AppR | PluginProvides<Plugins[number]>,
     AppE | PluginLayerE<Plugins[number]>
   >,
-  RouteCollisionError | PluginCollisionError
+  RouteCollisionError | CommandHierarchyError | PluginCollisionError
 >;
 function makeConducord<
   const Plugins extends ReadonlyArray<AnyPlugin>,
@@ -297,14 +410,19 @@ function makeConducord<
   MwE = never,
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
+  RouteAckR = never,
 >(
   options:
-    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws> & { readonly plugins?: never })
-    | ConducordMakeWithPluginsOptions<Plugins, E, RouteR, AppR, AppE, MwE, MwR, Mws>,
+    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR> & {
+        readonly plugins?: never;
+      })
+    | ConducordMakeWithPluginsOptions<Plugins, E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR>,
 ): Effect.Effect<
   | ConducordApp<
       E | MiddlewareError<Mws[number]>,
-      Exclude<RouteR, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+      | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
+      | Exclude<RouteAckR, PreAckMiddlewareProvides<Mws[number]>>
+      | MiddlewareRequirements<Mws[number]>,
       AppR,
       AppE
     >
@@ -314,12 +432,16 @@ function makeConducord<
           RouteR | PluginRouteR<Plugins[number]>,
           PluginMwProvides<Plugins[number]> | MiddlewareProvides<Mws[number]>
         >
+      | Exclude<
+          RouteAckR | PluginRouteAckR<Plugins[number]>,
+          PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
+        >
       | PluginMwR<Plugins[number]>
       | MiddlewareRequirements<Mws[number]>,
       AppR | PluginProvides<Plugins[number]>,
       AppE | PluginLayerE<Plugins[number]>
     >,
-  RouteCollisionError | PluginCollisionError
+  RouteCollisionError | CommandHierarchyError | PluginCollisionError
 > {
   const commandDefaults = Option.fromUndefinedOr(options.commandDefaults);
 
@@ -329,7 +451,7 @@ function makeConducord<
   );
 
   if (!hasPlugins(options)) {
-    return buildRegistryWithMiddleware<E, RouteR, MwE, MwR, Mws>(
+    return buildRegistryWithMiddleware<E, RouteR, RouteAckR, MwE, MwR, Mws>(
       options.routes,
       appMiddleware,
       commandDefaults,
@@ -360,18 +482,26 @@ function makeConducord<
     }
 
     const mergedRoutes: ReadonlyArray<
-      AnyBotRoute<E | PluginRouteE<Plugins[number]>, RouteR | PluginRouteR<Plugins[number]>>
+      AnyBotRoute<
+        E | PluginRouteE<Plugins[number]>,
+        RouteR | PluginRouteR<Plugins[number]>,
+        RouteAckR | PluginRouteAckR<Plugins[number]>
+      >
     > = [...options.routes, ...pluginRoutesOf(plugins)];
 
     const mergedMiddleware: ReadonlyArray<
       AnyMiddleware<Invocation, PluginMwE<Plugins[number]> | MwE, PluginMwR<Plugins[number]> | MwR>
     > = [...appMiddleware, ...pluginMiddlewareOf(plugins)];
 
-    const registry = yield* buildRegistryWithPluginMiddleware<E, RouteR, Plugins, MwE, MwR, Mws>(
-      mergedRoutes,
-      mergedMiddleware,
-      commandDefaults,
-    );
+    const registry = yield* buildRegistryWithPluginMiddleware<
+      E,
+      RouteR,
+      RouteAckR,
+      Plugins,
+      MwE,
+      MwR,
+      Mws
+    >(mergedRoutes, mergedMiddleware, commandDefaults);
 
     const appLayer = composePluginLayers(options.appLayer, plugins);
 

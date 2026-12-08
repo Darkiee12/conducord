@@ -11,7 +11,7 @@ import { ApplicationId } from "effecord/model/application";
 import { GuildId } from "effecord/model/guild";
 import { DiscordRest, type CreateApplicationCommandBody } from "effecord/rest";
 import type { AnyBotRoute } from "#bot/primitives";
-import type { RouteCollisionError } from "#errors";
+import type { CommandHierarchyError, RouteCollisionError } from "#errors";
 import { RouteRegistry } from "#registry";
 
 export class CommandSyncCliError extends Data.TaggedError("CommandSyncCliError")<{
@@ -185,7 +185,10 @@ export const CommandSync = {
 
   run: (
     options: CommandSyncOptions,
-  ): Effect.Effect<CommandSyncReport, CommandSyncCliError | RouteCollisionError> =>
+  ): Effect.Effect<
+    CommandSyncReport,
+    CommandSyncCliError | RouteCollisionError | CommandHierarchyError
+  > =>
     Effect.gen(function* () {
       const appPath = Option.flatten(Option.fromUndefinedOr(options.appPath));
       const manifestPath = Option.fromUndefinedOr(options.manifestPath);

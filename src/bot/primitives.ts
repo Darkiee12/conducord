@@ -1,8 +1,19 @@
-import { Array as Arr, Effect, HashMap, type Layer, Match, Option, Schema } from "effect";
-import type { GatewayEvent, GatewayEventTag } from "effecord/model/gateway";
-import type { ApplicationIntegrationType } from "effecord/model/application";
 import {
+  Array as Arr,
+  Effect,
+  HashMap,
+  type Layer,
+  Match,
+  Option,
+  Predicate,
+  Schema,
+} from "effect";
+import type { ApplicationIntegrationType } from "effecord/model/application";
+import type { GatewayEvent, GatewayEventTag } from "effecord/model/gateway";
+import {
+  ApplicationCommandOptionType,
   ApplicationCommandType,
+  type ApplicationCommandOption,
   type InteractionContextType,
   type LocalizationMap,
 } from "effecord/model/interaction";
@@ -15,11 +26,18 @@ import type {
   ValidOptionsMap,
   ValidSlashName,
 } from "#bot/metadata";
-import type {
-  MiddlewareDefinition,
-  MiddlewareError,
-  MiddlewareProvides,
-  MiddlewareRequirements,
+import {
+  partitionMiddlewareByPhase,
+  runMiddlewareChain,
+  type AnyMiddleware,
+  type AutocompleteMiddlewareProvides,
+  type DisallowRespondersInMiddleware,
+  type MiddlewareError,
+  type MiddlewareProvides,
+  type MiddlewareRequirements,
+  type MiddlewareTuple,
+  type PostAckMiddlewareProvides,
+  type PreAckMiddlewareProvides,
 } from "#bot/middleware";
 import {
   compileCommandOptions,
@@ -39,6 +57,9 @@ import { encodeCustomId, hashRoutePath } from "#custom-id/codec";
 import { CustomIdDecodeError, type CustomIdOverflowError } from "#errors";
 import type { GatewayCapability } from "#runtime/context";
 
+const CommandGroupMetaTypeId: unique symbol = Symbol.for("conducord/CommandGroupMeta");
+const SubcommandGroupMetaTypeId: unique symbol = Symbol.for("conducord/SubcommandGroupMeta");
+
 export const CommandTrigger = Schema.Literals(["slash", "user-menu", "message-menu"]);
 
 export type CommandTrigger = typeof CommandTrigger.Type;
@@ -57,9 +78,19 @@ export type AllResponders =
   | DeferredResponder
   | FollowupResponder;
 
-export type ResponderRequirementsFor<Policy extends AckPolicy> = Policy extends "Immediate"
-  ? InitialResponder | UpdateResponder
-  : DeferredResponder | FollowupResponder;
+export type ResponderRequirementsFor<Policy extends AckPolicy> = [Policy] extends ["Immediate"]
+  ? InitialResponder | UpdateResponder | FollowupResponder
+  : [Policy] extends [Exclude<AckPolicy, "Immediate">]
+    ? DeferredResponder | FollowupResponder
+    : InitialResponder | UpdateResponder | DeferredResponder | FollowupResponder;
+
+export type AckPolicyResolver<Policy extends AckPolicy = AckPolicy, AckE = never, AckR = never> = (
+  invocation: Invocation,
+) => Effect.Effect<Policy, AckE, AckR>;
+
+export type AckPolicyConfig<Policy extends AckPolicy = AckPolicy, AckE = never, AckR = never> =
+  | Policy
+  | AckPolicyResolver<Policy, AckE, AckR>;
 
 export interface CommandHandlerContext<Opts extends CommandOptionsSchema = CommandOptionsSchema> {
   readonly invocation: Invocation;
@@ -73,10 +104,12 @@ export interface CommandDefaults {
   readonly nsfw?: boolean;
 }
 
-export interface CommandTopLevelMetadata extends CommandDefaults {
+export interface CommandLocalizationMetadata {
   readonly nameLocalizations?: LocalizationMap;
   readonly descriptionLocalizations?: LocalizationMap;
 }
+
+export interface CommandTopLevelMetadata extends CommandDefaults, CommandLocalizationMetadata {}
 
 export interface NormalizedCommandMetadata {
   readonly integrationTypes: Option.Option<ReadonlyArray<ApplicationIntegrationType>>;
@@ -87,8 +120,17 @@ export interface NormalizedCommandMetadata {
   readonly descriptionLocalizations: Option.Option<LocalizationMap>;
 }
 
+export interface CommandMetadataInput {
+  readonly integrationTypes?: ReadonlyArray<ApplicationIntegrationType> | undefined;
+  readonly contexts?: ReadonlyArray<InteractionContextType> | undefined;
+  readonly defaultMemberPermissions?: PermissionFlags | null | undefined;
+  readonly nsfw?: boolean | undefined;
+  readonly nameLocalizations?: LocalizationMap | undefined;
+  readonly descriptionLocalizations?: LocalizationMap | undefined;
+}
+
 export const normalizeCommandMetadata = (
-  metadata: CommandTopLevelMetadata,
+  metadata: CommandMetadataInput,
 ): NormalizedCommandMetadata => ({
   integrationTypes: Option.fromUndefinedOr(metadata.integrationTypes),
   contexts: Option.fromUndefinedOr(metadata.contexts),
@@ -98,19 +140,142 @@ export const normalizeCommandMetadata = (
   descriptionLocalizations: Option.fromUndefinedOr(metadata.descriptionLocalizations),
 });
 
-export interface CommandRouteDefinition<E = never, R = never> {
+const hasTopLevelOnlyMetadata = (metadata: NormalizedCommandMetadata): boolean =>
+  Option.isSome(metadata.integrationTypes) ||
+  Option.isSome(metadata.contexts) ||
+  Option.isSome(metadata.defaultMemberPermissions) ||
+  Option.isSome(metadata.nsfw);
+
+export type CommandRouteScope = "leaf" | "top-level";
+
+export interface CommandRouteDefinition<
+  E = never,
+  R = never,
+  AckR = never,
+  Scope extends CommandRouteScope = CommandRouteScope,
+> {
   readonly kind: "CommandRoute";
+  readonly scope: Scope;
   readonly name: string;
   readonly description: string;
   readonly triggers: readonly [CommandTrigger, ...ReadonlyArray<CommandTrigger>];
-  readonly ackPolicy: AckPolicy;
+  readonly hasTopLevelMetadata: boolean;
+  readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
+  readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
+  readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly toCreateApplicationCommandBodies: (
     defaults?: Option.Option<CommandDefaults>,
   ) => ReadonlyArray<CreateApplicationCommandBody>;
+  readonly toSubcommandOption: () => ApplicationCommandOption;
   readonly execute: (
     invocation: Invocation,
     responders: Layer.Layer<AllResponders>,
   ) => Effect.Effect<void, E | SlashOptionError, R>;
+}
+
+export type LeafCommandRouteDefinition<E = never, R = never, AckR = never> = CommandRouteDefinition<
+  E,
+  R,
+  AckR,
+  "leaf"
+>;
+
+export type TopLevelCommandRouteDefinition<
+  E = never,
+  R = never,
+  AckR = never,
+> = CommandRouteDefinition<E, R, AckR, "top-level">;
+
+export interface UnboundCommandRouteDefinition<
+  E = never,
+  R = never,
+  AckR = never,
+  Scope extends CommandRouteScope = "leaf",
+> {
+  readonly kind: "UnboundCommandRoute";
+  readonly scope: Scope;
+  readonly description: string;
+  readonly bind: (name: string) => CommandRouteDefinition<E, R, AckR, Scope>;
+}
+
+export interface CommandGroupMeta<
+  MwE = never,
+  MwR = never,
+  PreMwProvides = never,
+  PostMwProvides = never,
+  AutoMwProvides = never,
+> {
+  readonly [CommandGroupMetaTypeId]: {
+    readonly preMwProvides?: () => PreMwProvides;
+    readonly postMwProvides?: () => PostMwProvides;
+    readonly autoMwProvides?: () => AutoMwProvides;
+  };
+  readonly kind: "CommandGroupMeta";
+  readonly description: string;
+  readonly metadata: NormalizedCommandMetadata;
+  readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+  readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+}
+
+export interface SubcommandGroupMeta<
+  MwE = never,
+  MwR = never,
+  PreMwProvides = never,
+  PostMwProvides = never,
+  AutoMwProvides = never,
+> {
+  readonly [SubcommandGroupMetaTypeId]: {
+    readonly preMwProvides?: () => PreMwProvides;
+    readonly postMwProvides?: () => PostMwProvides;
+    readonly autoMwProvides?: () => AutoMwProvides;
+  };
+  readonly kind: "SubcommandGroupMeta";
+  readonly description: string;
+  readonly metadata: NormalizedCommandMetadata;
+  readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+  readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+}
+
+export interface SubcommandGroupDefinition<E = never, R = never, AckR = never> {
+  readonly kind: "SubcommandGroup";
+  readonly name: string;
+  readonly description: string;
+  readonly metadata: NormalizedCommandMetadata;
+  readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
+  readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR>>;
+  readonly toSubcommandGroupOption: () => ApplicationCommandOption;
+}
+
+export interface ResolvedSubcommandLeaf<E = never, R = never, AckR = never> {
+  readonly routeKey: string;
+  readonly leaf: LeafCommandRouteDefinition<E, R, AckR>;
+  readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
+  readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
+  readonly execute: (
+    invocation: Invocation,
+    responders: Layer.Layer<AllResponders>,
+  ) => Effect.Effect<void, E | SlashOptionError, R>;
+}
+
+export interface CommandGroupRouteDefinition<E = never, R = never, AckR = never> {
+  readonly kind: "CommandGroupRoute";
+  readonly name: string;
+  readonly description: string;
+  readonly metadata: NormalizedCommandMetadata;
+  readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
+  readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly children: ReadonlyArray<
+    LeafCommandRouteDefinition<E, R, AckR> | SubcommandGroupDefinition<E, R, AckR>
+  >;
+  readonly toCreateApplicationCommandBodies: (
+    defaults?: Option.Option<CommandDefaults>,
+  ) => ReadonlyArray<CreateApplicationCommandBody>;
+  readonly resolveSubcommand: (
+    subcommandGroup: Option.Option<string>,
+    subcommand: Option.Option<string>,
+  ) => Option.Option<ResolvedSubcommandLeaf<E, R, AckR>>;
 }
 
 export interface PageMakeOptions<Props> {
@@ -139,11 +304,13 @@ export interface ActionHandlerContext<
   readonly params: InferActionParams<Params>;
 }
 
-export interface ActionRouteDefinition<E = never, R = never, Params = never> {
+export interface ActionRouteDefinition<E = never, R = never, Params = never, AckR = never> {
   readonly kind: "ActionRoute";
   readonly id: Option.Option<string>;
   readonly routePath: string;
-  readonly ackPolicy: AckPolicy;
+  readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
+  readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
+  readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly routeKey: Effect.Effect<string>;
   readonly link: (
     params: Params,
@@ -172,9 +339,10 @@ export interface EventRouteDefinition<
   readonly execute: (event: GatewayEvent) => Effect.Effect<void, E, R | GatewayCapability>;
 }
 
-export type AnyBotRoute<E = never, R = never> =
-  | CommandRouteDefinition<E, R>
-  | ActionRouteDefinition<E, R>
+export type AnyBotRoute<E = never, R = never, AckR = never> =
+  | CommandRouteDefinition<E, R, AckR>
+  | CommandGroupRouteDefinition<E, R, AckR>
+  | ActionRouteDefinition<E, R, never, AckR>
   | EventRouteDefinition<GatewayEventTag, E, R>;
 
 type TriggerTuple = readonly [CommandTrigger, ...ReadonlyArray<CommandTrigger>];
@@ -186,61 +354,41 @@ type ValidCommandNameForTriggers<
 
 type EmptyCommandOptions = { readonly [K in never]: never };
 
-type NonEmptyMiddlewareTuple<MwE = never, MwR = never> = readonly [
-  MiddlewareDefinition<Invocation, never, MwE, MwR>,
-  ...ReadonlyArray<MiddlewareDefinition<Invocation, never, MwE, MwR>>,
-];
+type IsTopLevelOnlyMetadata<IntegrationTypes, Contexts, Perms, Nsfw> = [IntegrationTypes] extends [
+  undefined,
+]
+  ? [Contexts] extends [undefined]
+    ? [Perms] extends [undefined]
+      ? [Nsfw] extends [undefined]
+        ? false
+        : true
+      : true
+    : true
+  : true;
+
+type CommandScopeFor<
+  Triggers extends TriggerTuple,
+  IntegrationTypes,
+  Contexts,
+  Perms,
+  Nsfw,
+> = Triggers extends readonly ["slash"]
+  ? IsTopLevelOnlyMetadata<IntegrationTypes, Contexts, Perms, Nsfw> extends false
+    ? "leaf"
+    : "top-level"
+  : "top-level";
 
 const DEFAULT_TRIGGERS: readonly [CommandTrigger] = ["slash"];
 
-function applyNonEmptyMiddleware<
-  MwE,
-  MwR,
-  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR>,
-  E,
-  R,
->(
-  middlewares: Mws,
-  invocation: Invocation,
-  terminal: Effect.Effect<void, E, R>,
-): Effect.Effect<
-  void,
-  E | MiddlewareError<Mws[number]>,
-  Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>
->;
-function applyNonEmptyMiddleware<MwE, MwR, E, R>(
-  middlewares: NonEmptyMiddlewareTuple<MwE, MwR>,
-  invocation: Invocation,
-  terminal: Effect.Effect<void, E, R>,
-): Effect.Effect<void, E | MwE, R | MwR> {
-  const [first, ...rest] = middlewares;
-  let inner: Effect.Effect<void, E | MwE, R | MwR> = terminal;
-
-  for (let index = rest.length - 1; index >= 0; index -= 1) {
-    Option.match(Arr.get(rest, index), {
-      onNone: () => {},
-      onSome: (mw) => {
-        const next = inner;
-
-        inner = Effect.suspend(() =>
-          mw.run<E | MwE, R | MwR>(invocation, next).pipe(
-            Effect.withSpan("conducord.middleware", {
-              attributes: { middleware: mw.name },
-            }),
-          ),
-        );
-      },
-    });
-  }
-
-  return Effect.suspend(() =>
-    first.run<E | MwE, R | MwR>(invocation, inner).pipe(
-      Effect.withSpan("conducord.middleware", {
-        attributes: { middleware: first.name },
-      }),
-    ),
-  );
-}
+const toAckPolicyResolver = <Policy extends AckPolicy, AckE, AckR>(
+  config: Option.Option<AckPolicyConfig<Policy, AckE, AckR>>,
+  fallback: Policy,
+): AckPolicyResolver<Policy, AckE, AckR> =>
+  Option.match(config, {
+    onNone: () => () => Effect.succeed(fallback),
+    onSome: (policyOrFn) =>
+      Predicate.isFunction(policyOrFn) ? policyOrFn : () => Effect.succeed(policyOrFn),
+  });
 
 interface MutableCommandBodyCommon {
   integrationTypes?: ReadonlyArray<ApplicationIntegrationType>;
@@ -381,114 +529,180 @@ const compileCommandBodies = (
   return bodies;
 };
 
-interface CommandMakeBaseOptions<
-  Name extends string,
+interface MutableSubcommandOption {
+  type: typeof ApplicationCommandOptionType.enums.SubCommand;
+  name: string;
+  description: string;
+  nameLocalizations?: LocalizationMap;
+  descriptionLocalizations?: LocalizationMap;
+  options?: ReadonlyArray<ApplicationCommandOption>;
+}
+
+interface MutableSubcommandGroupOption {
+  type: typeof ApplicationCommandOptionType.enums.SubCommandGroup;
+  name: string;
+  description: string;
+  nameLocalizations?: LocalizationMap;
+  descriptionLocalizations?: LocalizationMap;
+  options: ReadonlyArray<ApplicationCommandOption>;
+}
+
+const buildSubcommandOption = (
+  name: string,
+  description: string,
+  options: Option.Option<CommandOptionsSchema>,
+  metadata: NormalizedCommandMetadata,
+): ApplicationCommandOption => {
+  const compiled = compileCommandOptions(options);
+
+  const option: MutableSubcommandOption = {
+    type: ApplicationCommandOptionType.enums.SubCommand,
+    name,
+    description,
+  };
+
+  if (compiled.length > 0) {
+    option.options = compiled;
+  }
+
+  Option.match(metadata.nameLocalizations, {
+    onNone: () => {},
+    onSome: (nameLocalizations) => {
+      option.nameLocalizations = nameLocalizations;
+    },
+  });
+
+  Option.match(metadata.descriptionLocalizations, {
+    onNone: () => {},
+    onSome: (descriptionLocalizations) => {
+      option.descriptionLocalizations = descriptionLocalizations;
+    },
+  });
+
+  return option;
+};
+
+interface CommandMakeCommonOptions<
   Desc extends string,
-  Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
   Policy extends AckPolicy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
-> extends CommandTopLevelMetadata {
-  readonly name: Name & ValidCommandNameForTriggers<Name, Triggers>;
+  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
+  Contexts extends ReadonlyArray<InteractionContextType> | undefined,
+  Perms extends PermissionFlags | null | undefined,
+  Nsfw extends boolean | undefined,
+> extends CommandLocalizationMetadata {
   readonly description: Desc & ValidCommandDescription<Desc>;
-  readonly triggers?: Triggers;
   readonly options?: Opts & ValidOptionsMap<Opts>;
-  readonly ackPolicy?: Policy;
+  readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
+  readonly middleware?: Mws;
+  readonly integrationTypes?: IntegrationTypes;
+  readonly contexts?: Contexts;
+  readonly defaultMemberPermissions?: Perms;
+  readonly nsfw?: Nsfw;
   readonly handler: (context: CommandHandlerContext<Opts>) => Effect.Effect<void, E, R>;
 }
 
-interface CommandMakeWithMiddlewareOptions<
+interface CommandMakeNamedOptions<
   Name extends string,
   Desc extends string,
   Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
   Policy extends AckPolicy,
+  AckE,
+  AckR,
   MwE,
   MwR,
-  Mws extends NonEmptyMiddlewareTuple<MwE, MwR>,
+  Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
-> extends CommandMakeBaseOptions<Name, Desc, Triggers, Opts, Policy, E, R> {
-  readonly middleware: Mws & NonEmptyMiddlewareTuple<MwE, MwR>;
+  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
+  Contexts extends ReadonlyArray<InteractionContextType> | undefined,
+  Perms extends PermissionFlags | null | undefined,
+  Nsfw extends boolean | undefined,
+> extends CommandMakeCommonOptions<
+  Desc,
+  Opts,
+  Policy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  Mws,
+  E,
+  R,
+  IntegrationTypes,
+  Contexts,
+  Perms,
+  Nsfw
+> {
+  readonly name: Name & ValidCommandNameForTriggers<Name, Triggers>;
+  readonly triggers?: Triggers;
 }
 
-function makeCommand<
-  const Name extends string,
-  const Desc extends string,
-  const Triggers extends TriggerTuple = readonly ["slash"],
-  Opts extends CommandOptionsSchema = EmptyCommandOptions,
-  Policy extends AckPolicy = "Immediate",
-  E = never,
-  R = never,
->(
-  config: CommandMakeBaseOptions<Name, Desc, Triggers, Opts, Policy, E, R> & {
-    readonly middleware?: undefined;
-  },
-): CommandRouteDefinition<E, Exclude<R, ResponderRequirementsFor<Policy>>>;
-function makeCommand<
-  const Name extends string,
-  const Desc extends string,
-  const Triggers extends TriggerTuple = readonly ["slash"],
-  Opts extends CommandOptionsSchema = EmptyCommandOptions,
-  Policy extends AckPolicy = "Immediate",
-  MwE = never,
-  MwR = never,
-  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR> = NonEmptyMiddlewareTuple<MwE, MwR>,
-  E = never,
-  R = never,
->(
-  config: CommandMakeWithMiddlewareOptions<Name, Desc, Triggers, Opts, Policy, MwE, MwR, Mws, E, R>,
-): CommandRouteDefinition<
-  E | MiddlewareError<Mws[number]>,
-  Exclude<
-    Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
-    ResponderRequirementsFor<Policy>
-  >
->;
-function makeCommand<
-  const Name extends string,
-  const Desc extends string,
-  const Triggers extends TriggerTuple,
+interface CommandMakeUnnamedOptions<
+  Desc extends string,
   Opts extends CommandOptionsSchema,
-  MwE = never,
-  MwR = never,
-  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR> = NonEmptyMiddlewareTuple<MwE, MwR>,
-  E = never,
-  R = never,
->(
-  config:
-    | (CommandMakeBaseOptions<Name, Desc, Triggers, Opts, AckPolicy, E, R> & {
-        readonly middleware?: undefined;
-      })
-    | CommandMakeWithMiddlewareOptions<Name, Desc, Triggers, Opts, AckPolicy, MwE, MwR, Mws, E, R>,
-): CommandRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>> {
-  const triggers: TriggerTuple = Option.getOrElse(
-    Option.fromUndefinedOr(config.triggers),
-    () => DEFAULT_TRIGGERS,
-  );
+  Policy extends AckPolicy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  Mws extends MiddlewareTuple<MwE, MwR>,
+  E,
+  R,
+  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
+  Contexts extends ReadonlyArray<InteractionContextType> | undefined,
+  Perms extends PermissionFlags | null | undefined,
+  Nsfw extends boolean | undefined,
+> extends CommandMakeCommonOptions<
+  Desc,
+  Opts,
+  Policy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  Mws,
+  E,
+  R,
+  IntegrationTypes,
+  Contexts,
+  Perms,
+  Nsfw
+> {
+  readonly name?: never;
+  readonly triggers?: readonly ["slash"];
+}
 
-  const ackPolicy: AckPolicy = Option.getOrElse(
-    Option.fromUndefinedOr(config.ackPolicy),
-    () => "Immediate",
-  );
-
-  const optionsSchema = Option.fromUndefinedOr(config.options);
-  const middleware = Option.fromUndefinedOr(config.middleware);
-
-  const metadata = normalizeCommandMetadata(config);
+const buildCommandRoute = <E, R, AckR, MwE, MwR, Opts extends CommandOptionsSchema>(
+  name: string,
+  description: string,
+  triggers: TriggerTuple,
+  optionsSchema: Option.Option<Opts>,
+  metadata: NormalizedCommandMetadata,
+  resolveAckPolicy: AckPolicyResolver<AckPolicy, E, AckR>,
+  middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
+  handler: (context: CommandHandlerContext<Opts>) => Effect.Effect<void, E, R>,
+): CommandRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>, AckR> => {
+  const partitioned = partitionMiddlewareByPhase<Invocation, MwE, MwR>(middleware);
+  const topLevelMeta = hasTopLevelOnlyMetadata(metadata);
+  const isSlashOnly = triggers.length === 1 && triggers[0] === "slash";
+  const scope: CommandRouteScope = isSlashOnly && !topLevelMeta ? "leaf" : "top-level";
 
   const toCreateApplicationCommandBodies = (
     defaults: Option.Option<CommandDefaults> = Option.none(),
   ): ReadonlyArray<CreateApplicationCommandBody> =>
-    compileCommandBodies(
-      config.name,
-      config.description,
-      triggers,
-      optionsSchema,
-      metadata,
-      defaults,
-    );
+    compileCommandBodies(name, description, triggers, optionsSchema, metadata, defaults);
+
+  const toSubcommandOption = (): ApplicationCommandOption =>
+    buildSubcommandOption(name, description, optionsSchema, metadata);
 
   const execute = (
     invocation: Invocation,
@@ -497,45 +711,883 @@ function makeCommand<
     const terminal: Effect.Effect<void, E | SlashOptionError, R> = Match.value(invocation).pipe(
       Match.tag("SlashInvocation", (slash) =>
         extractSlashOptions(slash.options, optionsSchema).pipe(
-          Effect.flatMap((extracted) => config.handler({ invocation, options: extracted })),
+          Effect.flatMap((extracted) => handler({ invocation, options: extracted })),
         ),
       ),
       Match.orElse(() =>
         extractSlashOptions<Opts>(HashMap.empty(), Option.none()).pipe(
-          Effect.flatMap((extracted) => config.handler({ invocation, options: extracted })),
+          Effect.flatMap((extracted) => handler({ invocation, options: extracted })),
         ),
       ),
     );
 
-    return Option.match(middleware, {
-      onNone: () => Effect.provide(terminal, responders),
-      onSome: (mws) =>
-        Effect.provide(
-          applyNonEmptyMiddleware<
-            MwE,
-            MwR,
-            NonEmptyMiddlewareTuple<MwE, MwR>,
-            E | SlashOptionError,
-            R
-          >(mws, invocation, terminal),
-          responders,
-        ),
-    });
+    if (partitioned.postAck.length === 0) {
+      return Effect.provide(terminal, responders);
+    }
+
+    return Effect.provide(
+      runMiddlewareChain<Invocation, E | MwE | SlashOptionError, R | MwR>(
+        partitioned.postAck,
+        invocation,
+        terminal,
+      ),
+      responders,
+    );
   };
 
   return {
     kind: "CommandRoute",
-    name: config.name,
-    description: config.description,
+    scope,
+    name,
+    description,
     triggers,
-    ackPolicy,
+    hasTopLevelMetadata: topLevelMeta,
+    resolveAckPolicy,
+    preAckMiddleware: partitioned.preAck,
+    postAckMiddleware: partitioned.postAck,
     toCreateApplicationCommandBodies,
+    toSubcommandOption,
     execute,
+  };
+};
+
+function makeCommand<
+  const Name extends string,
+  const Desc extends string,
+  const Triggers extends TriggerTuple = readonly ["slash"],
+  Opts extends CommandOptionsSchema = EmptyCommandOptions,
+  Policy extends AckPolicy = "Immediate",
+  AckE = never,
+  AckR = never,
+  MwE = never,
+  MwR = never,
+  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+  E = never,
+  R = never,
+  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined = undefined,
+  Contexts extends ReadonlyArray<InteractionContextType> | undefined = undefined,
+  Perms extends PermissionFlags | null | undefined = undefined,
+  Nsfw extends boolean | undefined = undefined,
+>(
+  config: CommandMakeNamedOptions<
+    Name,
+    Desc,
+    Triggers,
+    Opts,
+    Policy,
+    AckE,
+    AckR,
+    MwE,
+    MwR,
+    Mws,
+    E,
+    R,
+    IntegrationTypes,
+    Contexts,
+    Perms,
+    Nsfw
+  >,
+): CommandScopeFor<Triggers, IntegrationTypes, Contexts, Perms, Nsfw> extends "leaf"
+  ? LeafCommandRouteDefinition<
+      E | AckE | MiddlewareError<Mws[number]>,
+      Exclude<
+        Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+        ResponderRequirementsFor<Policy>
+      >,
+      Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>
+    >
+  : TopLevelCommandRouteDefinition<
+      E | AckE | MiddlewareError<Mws[number]>,
+      Exclude<
+        Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+        ResponderRequirementsFor<Policy>
+      >,
+      Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>
+    >;
+function makeCommand<
+  const Desc extends string,
+  Opts extends CommandOptionsSchema = EmptyCommandOptions,
+  Policy extends AckPolicy = "Immediate",
+  AckE = never,
+  AckR = never,
+  MwE = never,
+  MwR = never,
+  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+  E = never,
+  R = never,
+  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined = undefined,
+  Contexts extends ReadonlyArray<InteractionContextType> | undefined = undefined,
+  Perms extends PermissionFlags | null | undefined = undefined,
+  Nsfw extends boolean | undefined = undefined,
+>(
+  config: CommandMakeUnnamedOptions<
+    Desc,
+    Opts,
+    Policy,
+    AckE,
+    AckR,
+    MwE,
+    MwR,
+    Mws,
+    E,
+    R,
+    IntegrationTypes,
+    Contexts,
+    Perms,
+    Nsfw
+  >,
+): UnboundCommandRouteDefinition<
+  E | AckE | MiddlewareError<Mws[number]>,
+  Exclude<
+    Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+    ResponderRequirementsFor<Policy>
+  >,
+  Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
+  CommandScopeFor<readonly ["slash"], IntegrationTypes, Contexts, Perms, Nsfw>
+>;
+function makeCommand<
+  const Name extends string,
+  const Desc extends string,
+  const Triggers extends TriggerTuple,
+  Opts extends CommandOptionsSchema,
+  Policy extends AckPolicy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  const Mws extends MiddlewareTuple<MwE, MwR>,
+  E,
+  R,
+  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
+  Contexts extends ReadonlyArray<InteractionContextType> | undefined,
+  Perms extends PermissionFlags | null | undefined,
+  Nsfw extends boolean | undefined,
+>(
+  config:
+    | CommandMakeNamedOptions<
+        Name,
+        Desc,
+        Triggers,
+        Opts,
+        Policy,
+        AckE,
+        AckR,
+        MwE,
+        MwR,
+        Mws,
+        E,
+        R,
+        IntegrationTypes,
+        Contexts,
+        Perms,
+        Nsfw
+      >
+    | CommandMakeUnnamedOptions<
+        Desc,
+        Opts,
+        Policy,
+        AckE,
+        AckR,
+        MwE,
+        MwR,
+        Mws,
+        E,
+        R,
+        IntegrationTypes,
+        Contexts,
+        Perms,
+        Nsfw
+      >,
+):
+  | CommandRouteDefinition<E | AckE | MwE, Exclude<R | MwR, AllResponders>, AckR>
+  | UnboundCommandRouteDefinition<
+      E | AckE | MwE,
+      Exclude<R | MwR, AllResponders>,
+      AckR,
+      CommandRouteScope
+    > {
+  const triggers: TriggerTuple = Option.getOrElse(
+    Option.fromUndefinedOr(config.triggers),
+    () => DEFAULT_TRIGGERS,
+  );
+
+  const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
+    Option.fromUndefinedOr(config.ackPolicy),
+    "Immediate",
+  );
+
+  const optionsSchema = Option.fromUndefinedOr(config.options);
+
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
+    Option.fromUndefinedOr(config.middleware),
+    () => [],
+  );
+
+  const metadata = normalizeCommandMetadata(config);
+  const explicitName = Option.fromUndefinedOr(config.name);
+
+  if (Option.isSome(explicitName)) {
+    return buildCommandRoute<E | AckE, R, AckR, MwE, MwR, Opts>(
+      explicitName.value,
+      config.description,
+      triggers,
+      optionsSchema,
+      metadata,
+      resolveAckPolicy,
+      middleware,
+      config.handler,
+    );
+  }
+
+  const scope: CommandRouteScope = hasTopLevelOnlyMetadata(metadata) ? "top-level" : "leaf";
+
+  return {
+    kind: "UnboundCommandRoute",
+    scope,
+    description: config.description,
+    bind: (name: string) =>
+      buildCommandRoute<E | AckE, R, AckR, MwE, MwR, Opts>(
+        name,
+        config.description,
+        DEFAULT_TRIGGERS,
+        optionsSchema,
+        metadata,
+        resolveAckPolicy,
+        middleware,
+        config.handler,
+      ),
+  };
+}
+
+function bindCommandName<const Name extends string, E, R, AckR, Scope extends CommandRouteScope>(
+  route: UnboundCommandRouteDefinition<E, R, AckR, Scope>,
+  name: Name & ValidSlashName<Name>,
+): Scope extends "leaf"
+  ? LeafCommandRouteDefinition<E, R, AckR>
+  : TopLevelCommandRouteDefinition<E, R, AckR>;
+function bindCommandName<E, R, AckR>(
+  route: LeafCommandRouteDefinition<E, R, AckR>,
+  name: string,
+): LeafCommandRouteDefinition<E, R, AckR>;
+function bindCommandName<E, R, AckR>(
+  route: TopLevelCommandRouteDefinition<E, R, AckR>,
+  name: string,
+): TopLevelCommandRouteDefinition<E, R, AckR>;
+function bindCommandName<E, R, AckR>(
+  route: CommandRouteDefinition<E, R, AckR>,
+  name: string,
+): CommandRouteDefinition<E, R, AckR>;
+function bindCommandName<E, R, AckR>(
+  route:
+    | UnboundCommandRouteDefinition<E, R, AckR, CommandRouteScope>
+    | CommandRouteDefinition<E, R, AckR>,
+  name: string,
+): CommandRouteDefinition<E, R, AckR> {
+  if (route.kind === "UnboundCommandRoute") {
+    return route.bind(name);
+  }
+
+  return route;
+}
+
+export interface CommandGroupMetaOptions<
+  Desc extends string,
+  MwE = never,
+  MwR = never,
+  Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+> extends CommandTopLevelMetadata {
+  readonly description: Desc & ValidCommandDescription<Desc>;
+  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
+}
+
+export interface SubcommandGroupMetaOptions<
+  Desc extends string,
+  MwE = never,
+  MwR = never,
+  Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+> extends CommandLocalizationMetadata {
+  readonly description: Desc & ValidCommandDescription<Desc>;
+  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
+}
+
+function makeCommandGroupMeta<
+  const Desc extends string,
+  MwE = never,
+  MwR = never,
+  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+>(
+  options: CommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
+): CommandGroupMeta<
+  MiddlewareError<Mws[number]>,
+  MiddlewareRequirements<Mws[number]>,
+  PreAckMiddlewareProvides<Mws[number]>,
+  PostAckMiddlewareProvides<Mws[number]>,
+  AutocompleteMiddlewareProvides<Mws[number]>
+>;
+function makeCommandGroupMeta<
+  const Desc extends string,
+  MwE = never,
+  MwR = never,
+  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+>(
+  options: CommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
+): CommandGroupMeta<MwE, MwR, never, never, never> {
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
+    Option.fromUndefinedOr(options.middleware),
+    () => [],
+  );
+
+  const partitioned = partitionMiddlewareByPhase(middleware);
+
+  return {
+    [CommandGroupMetaTypeId]: {},
+    kind: "CommandGroupMeta",
+    description: options.description,
+    metadata: normalizeCommandMetadata(options),
+    preAckMiddleware: partitioned.preAck,
+    postAckMiddleware: partitioned.postAck,
+  };
+}
+
+function makeSubcommandGroupMeta<
+  const Desc extends string,
+  MwE = never,
+  MwR = never,
+  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+>(
+  options: SubcommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
+): SubcommandGroupMeta<
+  MiddlewareError<Mws[number]>,
+  MiddlewareRequirements<Mws[number]>,
+  PreAckMiddlewareProvides<Mws[number]>,
+  PostAckMiddlewareProvides<Mws[number]>,
+  AutocompleteMiddlewareProvides<Mws[number]>
+>;
+function makeSubcommandGroupMeta<
+  const Desc extends string,
+  MwE = never,
+  MwR = never,
+  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+>(
+  options: SubcommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
+): SubcommandGroupMeta<MwE, MwR, never, never, never> {
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
+    Option.fromUndefinedOr(options.middleware),
+    () => [],
+  );
+
+  const partitioned = partitionMiddlewareByPhase(middleware);
+
+  return {
+    [SubcommandGroupMetaTypeId]: {},
+    kind: "SubcommandGroupMeta",
+    description: options.description,
+    metadata: normalizeCommandMetadata(options),
+    preAckMiddleware: partitioned.preAck,
+    postAckMiddleware: partitioned.postAck,
+  };
+}
+
+type AnyLeafCommandRoute = LeafCommandRouteDefinition<unknown, unknown, unknown>;
+
+type AnyGroupChild =
+  | LeafCommandRouteDefinition<unknown, unknown, unknown>
+  | SubcommandGroupDefinition<unknown, unknown, unknown>;
+
+type NonEmptyLeafSubcommands = readonly [
+  AnyLeafCommandRoute,
+  ...ReadonlyArray<AnyLeafCommandRoute>,
+];
+
+type NonEmptyGroupChildren = readonly [AnyGroupChild, ...ReadonlyArray<AnyGroupChild>];
+
+type ChildError<C> =
+  C extends CommandRouteDefinition<infer E, infer _R, infer _AckR, infer _Scope>
+    ? E
+    : C extends SubcommandGroupDefinition<infer E, infer _R, infer _AckR>
+      ? E
+      : never;
+
+type ChildRequirements<C> =
+  C extends CommandRouteDefinition<infer _E, infer R, infer _AckR, infer _Scope>
+    ? R
+    : C extends SubcommandGroupDefinition<infer _E, infer R, infer _AckR>
+      ? R
+      : never;
+
+type ChildAckRequirements<C> =
+  C extends CommandRouteDefinition<infer _E, infer _R, infer AckR, infer _Scope>
+    ? AckR
+    : C extends SubcommandGroupDefinition<infer _E, infer _R, infer AckR>
+      ? AckR
+      : never;
+
+export interface SubcommandGroupWithMetaOptions<
+  Name extends string,
+  Subcommands extends NonEmptyLeafSubcommands,
+  MwE,
+  MwR,
+  PreMwProvides,
+  PostMwProvides,
+  AutoMwProvides,
+> {
+  readonly name: Name & ValidSlashName<Name>;
+  readonly meta: SubcommandGroupMeta<MwE, MwR, PreMwProvides, PostMwProvides, AutoMwProvides>;
+  readonly description?: never;
+  readonly subcommands: Subcommands;
+}
+
+export interface SubcommandGroupInlineOptions<
+  Name extends string,
+  Desc extends string,
+  Subcommands extends NonEmptyLeafSubcommands,
+> extends CommandLocalizationMetadata {
+  readonly name: Name & ValidSlashName<Name>;
+  readonly description: Desc & ValidCommandDescription<Desc>;
+  readonly meta?: never;
+  readonly subcommands: Subcommands;
+}
+
+function narrowLeafSubcommands<const Subcommands extends NonEmptyLeafSubcommands>(
+  subcommands: Subcommands,
+): ReadonlyArray<
+  LeafCommandRouteDefinition<
+    ChildError<Subcommands[number]>,
+    ChildRequirements<Subcommands[number]>,
+    ChildAckRequirements<Subcommands[number]>
+  >
+>;
+function narrowLeafSubcommands<E, R, AckR>(
+  subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR>>,
+): ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR>> {
+  return subcommands;
+}
+
+function narrowGroupChildren<const Children extends NonEmptyGroupChildren>(
+  children: Children,
+): ReadonlyArray<
+  | LeafCommandRouteDefinition<
+      ChildError<Children[number]>,
+      ChildRequirements<Children[number]>,
+      ChildAckRequirements<Children[number]>
+    >
+  | SubcommandGroupDefinition<
+      ChildError<Children[number]>,
+      ChildRequirements<Children[number]>,
+      ChildAckRequirements<Children[number]>
+    >
+>;
+function narrowGroupChildren<E, R, AckR>(
+  children: ReadonlyArray<
+    LeafCommandRouteDefinition<E, R, AckR> | SubcommandGroupDefinition<E, R, AckR>
+  >,
+): ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR> | SubcommandGroupDefinition<E, R, AckR>> {
+  return children;
+}
+
+function makeSubcommandGroup<
+  const Name extends string,
+  const Subcommands extends NonEmptyLeafSubcommands,
+  MwE = never,
+  MwR = never,
+  PreMwProvides = never,
+  PostMwProvides = never,
+  AutoMwProvides = never,
+>(
+  options: SubcommandGroupWithMetaOptions<
+    Name,
+    Subcommands,
+    MwE,
+    MwR,
+    PreMwProvides,
+    PostMwProvides,
+    AutoMwProvides
+  >,
+): SubcommandGroupDefinition<
+  ChildError<Subcommands[number]> | MwE,
+  Exclude<ChildRequirements<Subcommands[number]>, PreMwProvides | PostMwProvides> | MwR,
+  Exclude<ChildAckRequirements<Subcommands[number]>, PreMwProvides>
+>;
+function makeSubcommandGroup<
+  const Name extends string,
+  const Desc extends string,
+  const Subcommands extends NonEmptyLeafSubcommands,
+>(
+  options: SubcommandGroupInlineOptions<Name, Desc, Subcommands>,
+): SubcommandGroupDefinition<
+  ChildError<Subcommands[number]>,
+  ChildRequirements<Subcommands[number]>,
+  ChildAckRequirements<Subcommands[number]>
+>;
+function makeSubcommandGroup<
+  const Name extends string,
+  const Desc extends string,
+  const Subcommands extends NonEmptyLeafSubcommands,
+  MwE,
+  MwR,
+  PreMwProvides,
+  PostMwProvides,
+  AutoMwProvides,
+>(
+  options:
+    | SubcommandGroupWithMetaOptions<
+        Name,
+        Subcommands,
+        MwE,
+        MwR,
+        PreMwProvides,
+        PostMwProvides,
+        AutoMwProvides
+      >
+    | SubcommandGroupInlineOptions<Name, Desc, Subcommands>,
+): SubcommandGroupDefinition<
+  ChildError<Subcommands[number]> | MwE,
+  ChildRequirements<Subcommands[number]> | MwR,
+  ChildAckRequirements<Subcommands[number]>
+> {
+  type GroupE = ChildError<Subcommands[number]> | MwE;
+
+  type GroupR = ChildRequirements<Subcommands[number]> | MwR;
+
+  type GroupAckR = ChildAckRequirements<Subcommands[number]>;
+
+  const maybeMeta = Option.fromUndefinedOr(options.meta);
+
+  const description = Option.match(maybeMeta, {
+    onSome: (meta) => meta.description,
+    onNone: () => Option.getOrElse(Option.fromUndefinedOr(options.description), () => ""),
+  });
+
+  const metadata = Option.match(maybeMeta, {
+    onSome: (meta) => meta.metadata,
+    onNone: () =>
+      normalizeCommandMetadata(
+        "nameLocalizations" in options || "descriptionLocalizations" in options ? options : {},
+      ),
+  });
+
+  const preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> =
+    Option.match(maybeMeta, {
+      onSome: (meta) => meta.preAckMiddleware,
+      onNone: () => [],
+    });
+
+  const postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR>> = Option.match(
+    maybeMeta,
+    {
+      onSome: (meta) => meta.postAckMiddleware,
+      onNone: () => [],
+    },
+  );
+
+  const subcommands: ReadonlyArray<LeafCommandRouteDefinition<GroupE, GroupR, GroupAckR>> =
+    narrowLeafSubcommands(options.subcommands);
+
+  const toSubcommandGroupOption = (): ApplicationCommandOption => {
+    const option: MutableSubcommandGroupOption = {
+      type: ApplicationCommandOptionType.enums.SubCommandGroup,
+      name: options.name,
+      description,
+      options: subcommands.map((leaf) => leaf.toSubcommandOption()),
+    };
+
+    Option.match(metadata.nameLocalizations, {
+      onNone: () => {},
+      onSome: (nameLocalizations) => {
+        option.nameLocalizations = nameLocalizations;
+      },
+    });
+
+    Option.match(metadata.descriptionLocalizations, {
+      onNone: () => {},
+      onSome: (descriptionLocalizations) => {
+        option.descriptionLocalizations = descriptionLocalizations;
+      },
+    });
+
+    return option;
+  };
+
+  return {
+    kind: "SubcommandGroup",
+    name: options.name,
+    description,
+    metadata,
+    preAckMiddleware,
+    postAckMiddleware,
+    subcommands,
+    toSubcommandGroupOption,
+  };
+}
+
+export interface CommandGroupWithMetaOptions<
+  Name extends string,
+  Children extends NonEmptyGroupChildren,
+  MwE,
+  MwR,
+  PreMwProvides,
+  PostMwProvides,
+  AutoMwProvides,
+> {
+  readonly name: Name & ValidSlashName<Name>;
+  readonly meta: CommandGroupMeta<MwE, MwR, PreMwProvides, PostMwProvides, AutoMwProvides>;
+  readonly description?: never;
+  readonly subcommands: Children;
+}
+
+export interface CommandGroupInlineOptions<
+  Name extends string,
+  Desc extends string,
+  Children extends NonEmptyGroupChildren,
+> extends CommandTopLevelMetadata {
+  readonly name: Name & ValidSlashName<Name>;
+  readonly description: Desc & ValidCommandDescription<Desc>;
+  readonly meta?: never;
+  readonly subcommands: Children;
+}
+
+function makeCommandGroup<
+  const Name extends string,
+  const Children extends NonEmptyGroupChildren,
+  MwE = never,
+  MwR = never,
+  PreMwProvides = never,
+  PostMwProvides = never,
+  AutoMwProvides = never,
+>(
+  options: CommandGroupWithMetaOptions<
+    Name,
+    Children,
+    MwE,
+    MwR,
+    PreMwProvides,
+    PostMwProvides,
+    AutoMwProvides
+  >,
+): CommandGroupRouteDefinition<
+  ChildError<Children[number]> | MwE,
+  Exclude<ChildRequirements<Children[number]>, PreMwProvides | PostMwProvides> | MwR,
+  Exclude<ChildAckRequirements<Children[number]>, PreMwProvides>
+>;
+function makeCommandGroup<
+  const Name extends string,
+  const Desc extends string,
+  const Children extends NonEmptyGroupChildren,
+>(
+  options: CommandGroupInlineOptions<Name, Desc, Children>,
+): CommandGroupRouteDefinition<
+  ChildError<Children[number]>,
+  ChildRequirements<Children[number]>,
+  ChildAckRequirements<Children[number]>
+>;
+function makeCommandGroup<
+  const Name extends string,
+  const Desc extends string,
+  const Children extends NonEmptyGroupChildren,
+  MwE,
+  MwR,
+  PreMwProvides,
+  PostMwProvides,
+  AutoMwProvides,
+>(
+  options:
+    | CommandGroupWithMetaOptions<
+        Name,
+        Children,
+        MwE,
+        MwR,
+        PreMwProvides,
+        PostMwProvides,
+        AutoMwProvides
+      >
+    | CommandGroupInlineOptions<Name, Desc, Children>,
+): CommandGroupRouteDefinition<
+  ChildError<Children[number]> | MwE,
+  ChildRequirements<Children[number]> | MwR,
+  ChildAckRequirements<Children[number]>
+> {
+  type GroupE = ChildError<Children[number]> | MwE;
+
+  type GroupR = ChildRequirements<Children[number]> | MwR;
+
+  type GroupAckR = ChildAckRequirements<Children[number]>;
+
+  const maybeMeta = Option.fromUndefinedOr(options.meta);
+
+  const description = Option.match(maybeMeta, {
+    onSome: (meta) => meta.description,
+    onNone: () => Option.getOrElse(Option.fromUndefinedOr(options.description), () => ""),
+  });
+
+  const metadata = Option.match(maybeMeta, {
+    onSome: (meta) => meta.metadata,
+    onNone: () =>
+      normalizeCommandMetadata({
+        integrationTypes: "integrationTypes" in options ? options.integrationTypes : undefined,
+        contexts: "contexts" in options ? options.contexts : undefined,
+        defaultMemberPermissions:
+          "defaultMemberPermissions" in options ? options.defaultMemberPermissions : undefined,
+        nsfw: "nsfw" in options ? options.nsfw : undefined,
+        nameLocalizations: "nameLocalizations" in options ? options.nameLocalizations : undefined,
+        descriptionLocalizations:
+          "descriptionLocalizations" in options ? options.descriptionLocalizations : undefined,
+      }),
+  });
+
+  const preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> =
+    Option.match(maybeMeta, {
+      onSome: (meta) => meta.preAckMiddleware,
+      onNone: () => [],
+    });
+
+  const postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR>> = Option.match(
+    maybeMeta,
+    {
+      onSome: (meta) => meta.postAckMiddleware,
+      onNone: () => [],
+    },
+  );
+
+  const children: ReadonlyArray<
+    | LeafCommandRouteDefinition<GroupE, GroupR, GroupAckR>
+    | SubcommandGroupDefinition<GroupE, GroupR, GroupAckR>
+  > = narrowGroupChildren(options.subcommands);
+
+  const toCreateApplicationCommandBodies = (
+    defaults: Option.Option<CommandDefaults> = Option.none(),
+  ): ReadonlyArray<CreateApplicationCommandBody> => {
+    const childOptions: ReadonlyArray<ApplicationCommandOption> = children.map((child) =>
+      child.kind === "SubcommandGroup"
+        ? child.toSubcommandGroupOption()
+        : child.toSubcommandOption(),
+    );
+
+    const body: MutableCommandBodyCommon & {
+      type: typeof ApplicationCommandType.enums.ChatInput;
+      name: string;
+      description: string;
+      options: ReadonlyArray<ApplicationCommandOption>;
+    } = {
+      type: ApplicationCommandType.enums.ChatInput,
+      name: options.name,
+      description,
+      options: childOptions,
+    };
+
+    applyCommandMetadata(body, metadata, defaults, true);
+
+    return [body];
+  };
+
+  const resolveSubcommand = (
+    subcommandGroup: Option.Option<string>,
+    subcommand: Option.Option<string>,
+  ): Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR>> => {
+    if (Option.isNone(subcommand)) {
+      return Option.none();
+    }
+
+    const leafName = subcommand.value;
+
+    if (Option.isSome(subcommandGroup)) {
+      const groupName = subcommandGroup.value;
+
+      const matchingSubGroup = Arr.findFirst(
+        children,
+        (child): child is SubcommandGroupDefinition<GroupE, GroupR, GroupAckR> =>
+          child.kind === "SubcommandGroup" && child.name === groupName,
+      );
+
+      if (Option.isNone(matchingSubGroup)) {
+        return Option.none();
+      }
+
+      const subGroup = matchingSubGroup.value;
+
+      return Option.map(
+        Arr.findFirst(subGroup.subcommands, (leaf) => leaf.name === leafName),
+        (leaf) => {
+          const combinedPre: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> =
+            [...preAckMiddleware, ...subGroup.preAckMiddleware, ...leaf.preAckMiddleware];
+
+          const combinedPost: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR>> = [
+            ...postAckMiddleware,
+            ...subGroup.postAckMiddleware,
+          ];
+
+          return {
+            routeKey: `slash:${options.name} ${groupName} ${leafName}`,
+            leaf,
+            preAckMiddleware: combinedPre,
+            postAckMiddleware: [...combinedPost, ...leaf.postAckMiddleware],
+            resolveAckPolicy: leaf.resolveAckPolicy,
+            execute: (invocation, responders) =>
+              combinedPost.length === 0
+                ? leaf.execute(invocation, responders)
+                : runMiddlewareChain<Invocation, GroupE | SlashOptionError, GroupR>(
+                    combinedPost,
+                    invocation,
+                    leaf.execute(invocation, responders),
+                  ),
+          };
+        },
+      );
+    }
+
+    for (const child of children) {
+      if (child.kind === "CommandRoute" && child.name === leafName) {
+        const combinedPre: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> = [
+          ...preAckMiddleware,
+          ...child.preAckMiddleware,
+        ];
+
+        return Option.some({
+          routeKey: `slash:${options.name} ${leafName}`,
+          leaf: child,
+          preAckMiddleware: combinedPre,
+          postAckMiddleware: [...postAckMiddleware, ...child.postAckMiddleware],
+          resolveAckPolicy: child.resolveAckPolicy,
+          execute: (invocation, responders) =>
+            postAckMiddleware.length === 0
+              ? child.execute(invocation, responders)
+              : runMiddlewareChain<Invocation, GroupE | SlashOptionError, GroupR>(
+                  postAckMiddleware,
+                  invocation,
+                  child.execute(invocation, responders),
+                ),
+        });
+      }
+    }
+
+    return Option.none();
+  };
+
+  return {
+    kind: "CommandGroupRoute",
+    name: options.name,
+    description,
+    metadata,
+    preAckMiddleware,
+    postAckMiddleware,
+    children,
+    toCreateApplicationCommandBodies,
+    resolveSubcommand,
   };
 }
 
 export const Command = {
   make: makeCommand,
+  bindName: bindCommandName,
+} as const;
+
+export const CommandGroup = {
+  make: makeCommandGroup,
+  meta: makeCommandGroupMeta,
+} as const;
+
+export const SubcommandGroup = {
+  make: makeSubcommandGroup,
+  meta: makeSubcommandGroupMeta,
 } as const;
 
 export const Page = {
@@ -626,73 +1678,64 @@ function decodeActionParams(
   });
 }
 
-interface ActionMakeBaseOptions<
+interface ActionMakeOptions<
   Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
   Policy extends AckPolicy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
 > {
   readonly id?: string;
   readonly routePath?: string;
   readonly params?: Params;
-  readonly ackPolicy?: Policy;
+  readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
+  readonly middleware?: Mws;
   readonly handler: (context: ActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
 }
 
-interface ActionMakeWithMiddlewareOptions<
-  Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
-  Policy extends AckPolicy,
-  MwE,
-  MwR,
-  Mws extends NonEmptyMiddlewareTuple<MwE, MwR>,
-  E,
-  R,
-> extends ActionMakeBaseOptions<Params, Policy, E, R> {
-  readonly middleware: Mws & NonEmptyMiddlewareTuple<MwE, MwR>;
-}
-
 function makeAction<
   const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
   Policy extends AckPolicy = "DeferUpdate",
-  E = never,
-  R = never,
->(
-  config: ActionMakeBaseOptions<Params, Policy, E, R> & { readonly middleware?: undefined },
-): ActionRouteDefinition<
-  E,
-  Exclude<R, ResponderRequirementsFor<Policy>>,
-  InferActionParams<Params>
->;
-function makeAction<
-  const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
-  Policy extends AckPolicy = "DeferUpdate",
+  AckE = never,
+  AckR = never,
   MwE = never,
   MwR = never,
-  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR> = NonEmptyMiddlewareTuple<MwE, MwR>,
+  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
   E = never,
   R = never,
 >(
-  config: ActionMakeWithMiddlewareOptions<Params, Policy, MwE, MwR, Mws, E, R>,
+  config: ActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
 ): ActionRouteDefinition<
-  E | MiddlewareError<Mws[number]>,
+  E | AckE | MiddlewareError<Mws[number]>,
   Exclude<
     Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
     ResponderRequirementsFor<Policy>
   >,
-  InferActionParams<Params>
+  InferActionParams<Params>,
+  Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>
 >;
 function makeAction<
-  const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
-  MwE = never,
-  MwR = never,
-  const Mws extends NonEmptyMiddlewareTuple<MwE, MwR> = NonEmptyMiddlewareTuple<MwE, MwR>,
-  E = never,
-  R = never,
+  const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
+  Policy extends AckPolicy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  const Mws extends MiddlewareTuple<MwE, MwR>,
+  E,
+  R,
 >(
-  config:
-    | (ActionMakeBaseOptions<Params, AckPolicy, E, R> & { readonly middleware?: undefined })
-    | ActionMakeWithMiddlewareOptions<Params, AckPolicy, MwE, MwR, Mws, E, R>,
-): ActionRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>, InferActionParams<Params>> {
+  config: ActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+): ActionRouteDefinition<
+  E | AckE | MwE,
+  Exclude<R | MwR, AllResponders>,
+  InferActionParams<Params>,
+  AckR
+> {
   const id = Option.fromUndefinedOr(config.id);
 
   const routePath = Option.getOrElse(
@@ -700,13 +1743,19 @@ function makeAction<
     () => "action/anonymous",
   );
 
-  const ackPolicy: AckPolicy = Option.getOrElse(
+  const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
     Option.fromUndefinedOr(config.ackPolicy),
-    () => "DeferUpdate",
+    "DeferUpdate",
   );
 
   const paramCodecs = Option.fromUndefinedOr(config.params);
-  const middleware = Option.fromUndefinedOr(config.middleware);
+
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
+    Option.fromUndefinedOr(config.middleware),
+    () => [],
+  );
+
+  const partitioned = partitionMiddlewareByPhase(middleware);
 
   const routeKey: Effect.Effect<string> = Option.match(id, {
     onNone: () => hashRoutePath(routePath),
@@ -727,7 +1776,7 @@ function makeAction<
     invocation: Invocation,
     rawParams: ReadonlyArray<string>,
     responders: Layer.Layer<AllResponders>,
-  ): Effect.Effect<void, E | MwE | CustomIdDecodeError, Exclude<R | MwR, AllResponders>> => {
+  ): Effect.Effect<void, E | AckE | MwE | CustomIdDecodeError, Exclude<R | MwR, AllResponders>> => {
     const terminal = Effect.gen(function* () {
       const decoded = yield* decodeActionParams<Params>(paramCodecs, rawParams);
 
@@ -737,27 +1786,27 @@ function makeAction<
       });
     });
 
-    return Option.match(middleware, {
-      onNone: () => Effect.provide(terminal, responders),
-      onSome: (mws) =>
-        Effect.provide(
-          applyNonEmptyMiddleware<
-            MwE,
-            MwR,
-            NonEmptyMiddlewareTuple<MwE, MwR>,
-            E | CustomIdDecodeError,
-            R
-          >(mws, invocation, terminal),
-          responders,
-        ),
-    });
+    if (partitioned.postAck.length === 0) {
+      return Effect.provide(terminal, responders);
+    }
+
+    return Effect.provide(
+      runMiddlewareChain<Invocation, E | AckE | MwE | CustomIdDecodeError, R | MwR>(
+        partitioned.postAck,
+        invocation,
+        terminal,
+      ),
+      responders,
+    );
   };
 
   return {
     kind: "ActionRoute",
     id,
     routePath,
-    ackPolicy,
+    resolveAckPolicy,
+    preAckMiddleware: partitioned.preAck,
+    postAckMiddleware: partitioned.postAck,
     routeKey,
     link,
     execute,
