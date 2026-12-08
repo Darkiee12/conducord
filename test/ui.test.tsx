@@ -27,6 +27,7 @@ import {
   UserSelect,
   serializeModal,
   serializeUi,
+  UiNode,
   type TextDisplayNode,
 } from "../src/ui/index";
 
@@ -402,11 +403,10 @@ describe("conducord/ui TSX runtime and serializer", () => {
       expect(typed.content).toBe("Count: 42");
     }
 
-    const invalidNode: TextDisplayNode = {
-      kind: "TextDisplay",
+    const invalidNode: TextDisplayNode = UiNode.TextDisplay({
       content: "",
       invalidChild: true,
-    };
+    });
 
     const invalidExit = await Effect.runPromiseExit(serializeUi(invalidNode));
     expect(Exit.isFailure(invalidExit)).toBe(true);

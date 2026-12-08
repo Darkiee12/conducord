@@ -33,6 +33,7 @@ import {
 
 const MAX_ACTION_ROW_BUTTONS = 5;
 const MAX_ACTION_ROW_SELECTS = 1;
+const MAX_ACTION_ROW_TEXT_INPUTS = 1;
 const MAX_CLASSIC_TOP_LEVEL_ROWS = 5;
 
 const getAllowedChildren = (
@@ -183,16 +184,17 @@ export const noInvalidChildRule: OxlintRule = {
 interface RowBranch {
   readonly buttons: number;
   readonly selects: number;
+  readonly textInputs: number;
 }
 
-const ZERO_ROW_BRANCHES: ReadonlyArray<RowBranch> = [{ buttons: 0, selects: 0 }];
+const ZERO_ROW_BRANCHES: ReadonlyArray<RowBranch> = [{ buttons: 0, selects: 0, textInputs: 0 }];
 
 const dedupeRowBranches = (branches: ReadonlyArray<RowBranch>): ReadonlyArray<RowBranch> => {
   const seen = new Set<string>();
   const unique: Array<RowBranch> = [];
 
   for (const branch of branches) {
-    const key = `${String(branch.buttons)}:${String(branch.selects)}`;
+    const key = `${String(branch.buttons)}:${String(branch.selects)}:${String(branch.textInputs)}`;
 
     if (!seen.has(key)) {
       seen.add(key);
@@ -214,6 +216,7 @@ const combineSequentialRowBranches = (
       combined.push({
         buttons: l.buttons + r.buttons,
         selects: l.selects + r.selects,
+        textInputs: l.textInputs + r.textInputs,
       });
     }
   }
@@ -237,11 +240,15 @@ const countRowElement = (
   }
 
   if (component === "Button") {
-    return [{ buttons: 1, selects: 0 }];
+    return [{ buttons: 1, selects: 0, textInputs: 0 }];
+  }
+
+  if (component === "TextInput") {
+    return [{ buttons: 0, selects: 0, textInputs: 1 }];
   }
 
   if (component !== undefined && SELECT_COMPONENTS.has(component)) {
-    return [{ buttons: 0, selects: 1 }];
+    return [{ buttons: 0, selects: 1, textInputs: 0 }];
   }
 
   return ZERO_ROW_BRANCHES;
@@ -304,12 +311,19 @@ const countRowChildren = (
   return acc;
 };
 
+const isMixedRowBranch = (branch: RowBranch): boolean => {
+  const kinds =
+    (branch.buttons > 0 ? 1 : 0) + (branch.selects > 0 ? 1 : 0) + (branch.textInputs > 0 ? 1 : 0);
+
+  return kinds > 1;
+};
+
 export const maxActionRowChildrenRule: OxlintRule = {
   meta: {
     type: "problem",
     docs: {
       description:
-        "Enforce Discord ActionRow child limits: at most 5 Buttons, at most 1 select menu, and no mixing Buttons with select menus.",
+        "Enforce Discord ActionRow child limits: at most 5 Buttons, at most 1 select menu, at most 1 TextInput, and no mixing component kinds.",
     },
   },
   create(context) {
@@ -325,7 +339,11 @@ export const maxActionRowChildrenRule: OxlintRule = {
         }
 
         const branches = countRowChildren(tracker, node.children);
-        const hasMixed = branches.some((branch) => branch.buttons > 0 && branch.selects > 0);
+        const hasMixed = branches.some(isMixedRowBranch);
+
+        const hasTooManyTextInputs = branches.some(
+          (branch) => branch.textInputs > MAX_ACTION_ROW_TEXT_INPUTS,
+        );
 
         const hasTooManySelects = branches.some(
           (branch) => branch.selects > MAX_ACTION_ROW_SELECTS,
@@ -338,7 +356,12 @@ export const maxActionRowChildrenRule: OxlintRule = {
         if (hasMixed) {
           context.report({
             node,
-            message: "ActionRow cannot mix Button and select menu components.",
+            message: "ActionRow cannot mix Button, select menu, and TextInput components.",
+          });
+        } else if (hasTooManyTextInputs) {
+          context.report({
+            node,
+            message: "ActionRow can contain at most 1 TextInput component.",
           });
         } else if (hasTooManySelects) {
           context.report({

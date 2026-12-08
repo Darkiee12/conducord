@@ -49,10 +49,18 @@ export {
 } from "#ui/jsx-runtime";
 
 export {
+  ButtonKind,
   ButtonVariant,
+  InteractiveButtonStyle,
+  LinkButtonStyle,
+  PremiumButtonStyle,
   SeparatorSize,
   TextInputVariant,
+  ThumbnailAccessory,
+  UiEmoji,
+  UiNode,
   normalizeChildren,
+  normalizeEmoji,
   type ActionRowNode,
   type ButtonNode,
   type ChannelSelectNode,
@@ -67,15 +75,14 @@ export {
   type RoleSelectNode,
   type SectionNode,
   type SelectOptionInput,
+  type SelectOptionNode,
   type SeparatorNode,
   type StringSelectNode,
   type TextDisplayChild,
   type TextDisplayNode,
   type TextInputNode,
-  type ThumbnailAccessory,
   type UiChild,
   type UiEmojiInput,
-  type UiNode,
   type UserSelectNode,
 } from "#ui/nodes";
 

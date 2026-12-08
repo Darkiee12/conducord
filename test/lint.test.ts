@@ -308,6 +308,81 @@ describe("conducord/lint", () => {
       expect(result.diagnostics).toEqual([]);
       expect(result.exitCode).toBe(0);
     });
+
+    it("flags >1 TextInput or mixed TextInput in a modal ActionRow, and allows 1 TextInput", async () => {
+      const invalidResult = await lintFixture(`
+        import { ActionRow, Button, Modal, StringSelect, TextInput } from "conducord/ui";
+
+        export const twoInputs = () => (
+          <Modal customId="m1" title="Form">
+            <ActionRow>
+              <TextInput customId="f1" label="One" />
+              <TextInput customId="f2" label="Two" />
+            </ActionRow>
+          </Modal>
+        );
+
+        export const conditionalSecondInput = (extra: boolean) => (
+          <Modal customId="m2" title="Form">
+            <ActionRow>
+              <TextInput customId="f3" label="One" />
+              {extra && <TextInput customId="f4" label="Two" />}
+            </ActionRow>
+          </Modal>
+        );
+
+        export const mixedInputAndButton = () => (
+          <Modal customId="m3" title="Form">
+            <ActionRow>
+              <TextInput customId="f5" label="One" />
+              <Button customId="b1" label="Submit" />
+            </ActionRow>
+          </Modal>
+        );
+
+        export const mixedInputAndSelect = () => (
+          <Modal customId="m4" title="Form">
+            <ActionRow>
+              <TextInput customId="f6" label="One" />
+              <StringSelect customId="s1" options={[]} />
+            </ActionRow>
+          </Modal>
+        );
+      `);
+
+      const codes = diagnosticCodes(invalidResult).filter(
+        (code) => code === "conducord(max-action-row-children)",
+      );
+
+      expect(codes).toHaveLength(4);
+
+      const validResult = await lintFixture(`
+        import { ActionRow, Modal, TextInput } from "conducord/ui";
+
+        export const singleInput = () => (
+          <Modal customId="m1" title="Form">
+            <ActionRow>
+              <TextInput customId="f1" label="One" />
+            </ActionRow>
+          </Modal>
+        );
+
+        export const exclusiveInputs = (long: boolean) => (
+          <Modal customId="m2" title="Form">
+            <ActionRow>
+              {long ? (
+                <TextInput customId="f2" label="Long" style="paragraph" />
+              ) : (
+                <TextInput customId="f3" label="Short" style="short" />
+              )}
+            </ActionRow>
+          </Modal>
+        );
+      `);
+
+      expect(validResult.diagnostics).toEqual([]);
+      expect(validResult.exitCode).toBe(0);
+    });
   });
 
   describe("conducord/max-top-level-rows", () => {

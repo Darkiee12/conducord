@@ -7,20 +7,28 @@ import type {
   SelectDefaultValue,
 } from "effecord/model/message";
 import {
+  ButtonKind,
+  ThumbnailAccessory,
+  UiNode,
   normalizeChildren,
+  normalizeEmoji,
   type ActionRowNode,
   type ButtonNode,
   type ChannelSelectNode,
   type ContainerNode,
   type FileNode,
+  type InteractiveButtonStyle,
+  type LinkButtonStyle,
   type MediaGalleryEntry,
   type MediaGalleryNode,
   type MentionableSelectNode,
   type MessageNode,
   type ModalNode,
+  type PremiumButtonStyle,
   type RoleSelectNode,
   type SectionNode,
   type SelectOptionInput,
+  type SelectOptionNode,
   type SeparatorNode,
   type SeparatorSize,
   type StringSelectNode,
@@ -28,7 +36,6 @@ import {
   type TextDisplayNode,
   type TextInputNode,
   type TextInputVariant,
-  type ThumbnailAccessory,
   type UiChild,
   type UiEmojiInput,
   type UserSelectNode,
@@ -38,10 +45,10 @@ export interface ActionRowProps {
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }
 
-export const ActionRow = (props: ActionRowProps): ActionRowNode => ({
-  kind: "ActionRow",
-  children: normalizeChildren(props.children),
-});
+export const ActionRow = (props: ActionRowProps): ActionRowNode =>
+  UiNode.ActionRow({
+    children: normalizeChildren(props.children),
+  });
 
 type LabelOrEmoji =
   | {
@@ -54,7 +61,7 @@ type LabelOrEmoji =
     };
 
 export type InteractiveButtonProps = LabelOrEmoji & {
-  readonly style?: "primary" | "secondary" | "success" | "danger";
+  readonly style?: InteractiveButtonStyle;
   readonly customId: string;
   readonly url?: never;
   readonly skuId?: never;
@@ -62,7 +69,7 @@ export type InteractiveButtonProps = LabelOrEmoji & {
 };
 
 export type LinkButtonProps = LabelOrEmoji & {
-  readonly style?: "link";
+  readonly style?: LinkButtonStyle;
   readonly url: string;
   readonly customId?: never;
   readonly skuId?: never;
@@ -70,7 +77,7 @@ export type LinkButtonProps = LabelOrEmoji & {
 };
 
 export interface PremiumButtonProps {
-  readonly style: "premium";
+  readonly style: PremiumButtonStyle;
   readonly skuId: string;
   readonly customId?: never;
   readonly url?: never;
@@ -81,22 +88,36 @@ export interface PremiumButtonProps {
 
 export type ButtonProps = InteractiveButtonProps | LinkButtonProps | PremiumButtonProps;
 
-export const Button = (props: ButtonProps): ButtonNode => {
-  const url = Option.fromUndefinedOr(props.url);
+const isLinkButtonProps = (
+  props: InteractiveButtonProps | LinkButtonProps,
+): props is LinkButtonProps => Predicate.isString(props.url);
 
-  return {
-    kind: "Button",
-    style: Option.getOrElse(Option.fromUndefinedOr(props.style), () =>
-      Option.isSome(url) ? "link" : "primary",
-    ),
+const toButtonKind = (props: ButtonProps): ButtonKind => {
+  if (props.style === "premium") {
+    return ButtonKind.Premium({ skuId: props.skuId });
+  }
+
+  if (isLinkButtonProps(props)) {
+    return ButtonKind.Link({
+      url: props.url,
+      label: Option.fromUndefinedOr(props.label),
+      emoji: Option.map(Option.fromUndefinedOr(props.emoji), normalizeEmoji),
+    });
+  }
+
+  return ButtonKind.Interactive({
+    style: Option.getOrElse(Option.fromUndefinedOr(props.style), () => "primary"),
+    customId: props.customId,
     label: Option.fromUndefinedOr(props.label),
-    emoji: Option.fromUndefinedOr(props.emoji),
-    customId: Option.fromUndefinedOr(props.customId),
-    url,
-    skuId: Option.fromUndefinedOr(props.skuId),
-    disabled: Option.fromUndefinedOr(props.disabled),
-  };
+    emoji: Option.map(Option.fromUndefinedOr(props.emoji), normalizeEmoji),
+  });
 };
+
+export const Button = (props: ButtonProps): ButtonNode =>
+  UiNode.Button({
+    variant: toButtonKind(props),
+    disabled: Option.fromUndefinedOr(props.disabled),
+  });
 
 export interface StringSelectProps {
   readonly customId: string;
@@ -108,16 +129,24 @@ export interface StringSelectProps {
   readonly disabled?: boolean;
 }
 
-export const StringSelect = (props: StringSelectProps): StringSelectNode => ({
-  kind: "StringSelect",
-  customId: props.customId,
-  options: props.options,
-  placeholder: Option.fromUndefinedOr(props.placeholder),
-  minValues: Option.fromUndefinedOr(props.minValues),
-  maxValues: Option.fromUndefinedOr(props.maxValues),
-  required: Option.fromUndefinedOr(props.required),
-  disabled: Option.fromUndefinedOr(props.disabled),
+const normalizeSelectOption = (option: SelectOptionInput): SelectOptionNode => ({
+  label: option.label,
+  value: option.value,
+  description: Option.fromUndefinedOr(option.description),
+  emoji: Option.map(Option.fromUndefinedOr(option.emoji), normalizeEmoji),
+  default: Option.fromUndefinedOr(option.default),
 });
+
+export const StringSelect = (props: StringSelectProps): StringSelectNode =>
+  UiNode.StringSelect({
+    customId: props.customId,
+    options: props.options.map(normalizeSelectOption),
+    placeholder: Option.fromUndefinedOr(props.placeholder),
+    minValues: Option.fromUndefinedOr(props.minValues),
+    maxValues: Option.fromUndefinedOr(props.maxValues),
+    required: Option.fromUndefinedOr(props.required),
+    disabled: Option.fromUndefinedOr(props.disabled),
+  });
 
 export interface UserSelectProps {
   readonly customId: string;
@@ -129,16 +158,16 @@ export interface UserSelectProps {
   readonly disabled?: boolean;
 }
 
-export const UserSelect = (props: UserSelectProps): UserSelectNode => ({
-  kind: "UserSelect",
-  customId: props.customId,
-  placeholder: Option.fromUndefinedOr(props.placeholder),
-  defaultValues: Option.fromUndefinedOr(props.defaultValues),
-  minValues: Option.fromUndefinedOr(props.minValues),
-  maxValues: Option.fromUndefinedOr(props.maxValues),
-  required: Option.fromUndefinedOr(props.required),
-  disabled: Option.fromUndefinedOr(props.disabled),
-});
+export const UserSelect = (props: UserSelectProps): UserSelectNode =>
+  UiNode.UserSelect({
+    customId: props.customId,
+    placeholder: Option.fromUndefinedOr(props.placeholder),
+    defaultValues: Option.fromUndefinedOr(props.defaultValues),
+    minValues: Option.fromUndefinedOr(props.minValues),
+    maxValues: Option.fromUndefinedOr(props.maxValues),
+    required: Option.fromUndefinedOr(props.required),
+    disabled: Option.fromUndefinedOr(props.disabled),
+  });
 
 export interface RoleSelectProps {
   readonly customId: string;
@@ -150,16 +179,16 @@ export interface RoleSelectProps {
   readonly disabled?: boolean;
 }
 
-export const RoleSelect = (props: RoleSelectProps): RoleSelectNode => ({
-  kind: "RoleSelect",
-  customId: props.customId,
-  placeholder: Option.fromUndefinedOr(props.placeholder),
-  defaultValues: Option.fromUndefinedOr(props.defaultValues),
-  minValues: Option.fromUndefinedOr(props.minValues),
-  maxValues: Option.fromUndefinedOr(props.maxValues),
-  required: Option.fromUndefinedOr(props.required),
-  disabled: Option.fromUndefinedOr(props.disabled),
-});
+export const RoleSelect = (props: RoleSelectProps): RoleSelectNode =>
+  UiNode.RoleSelect({
+    customId: props.customId,
+    placeholder: Option.fromUndefinedOr(props.placeholder),
+    defaultValues: Option.fromUndefinedOr(props.defaultValues),
+    minValues: Option.fromUndefinedOr(props.minValues),
+    maxValues: Option.fromUndefinedOr(props.maxValues),
+    required: Option.fromUndefinedOr(props.required),
+    disabled: Option.fromUndefinedOr(props.disabled),
+  });
 
 export interface ChannelSelectProps {
   readonly customId: string;
@@ -172,17 +201,17 @@ export interface ChannelSelectProps {
   readonly disabled?: boolean;
 }
 
-export const ChannelSelect = (props: ChannelSelectProps): ChannelSelectNode => ({
-  kind: "ChannelSelect",
-  customId: props.customId,
-  channelTypes: Option.fromUndefinedOr(props.channelTypes),
-  placeholder: Option.fromUndefinedOr(props.placeholder),
-  defaultValues: Option.fromUndefinedOr(props.defaultValues),
-  minValues: Option.fromUndefinedOr(props.minValues),
-  maxValues: Option.fromUndefinedOr(props.maxValues),
-  required: Option.fromUndefinedOr(props.required),
-  disabled: Option.fromUndefinedOr(props.disabled),
-});
+export const ChannelSelect = (props: ChannelSelectProps): ChannelSelectNode =>
+  UiNode.ChannelSelect({
+    customId: props.customId,
+    channelTypes: Option.fromUndefinedOr(props.channelTypes),
+    placeholder: Option.fromUndefinedOr(props.placeholder),
+    defaultValues: Option.fromUndefinedOr(props.defaultValues),
+    minValues: Option.fromUndefinedOr(props.minValues),
+    maxValues: Option.fromUndefinedOr(props.maxValues),
+    required: Option.fromUndefinedOr(props.required),
+    disabled: Option.fromUndefinedOr(props.disabled),
+  });
 
 export interface MentionableSelectProps {
   readonly customId: string;
@@ -194,16 +223,16 @@ export interface MentionableSelectProps {
   readonly disabled?: boolean;
 }
 
-export const MentionableSelect = (props: MentionableSelectProps): MentionableSelectNode => ({
-  kind: "MentionableSelect",
-  customId: props.customId,
-  placeholder: Option.fromUndefinedOr(props.placeholder),
-  defaultValues: Option.fromUndefinedOr(props.defaultValues),
-  minValues: Option.fromUndefinedOr(props.minValues),
-  maxValues: Option.fromUndefinedOr(props.maxValues),
-  required: Option.fromUndefinedOr(props.required),
-  disabled: Option.fromUndefinedOr(props.disabled),
-});
+export const MentionableSelect = (props: MentionableSelectProps): MentionableSelectNode =>
+  UiNode.MentionableSelect({
+    customId: props.customId,
+    placeholder: Option.fromUndefinedOr(props.placeholder),
+    defaultValues: Option.fromUndefinedOr(props.defaultValues),
+    minValues: Option.fromUndefinedOr(props.minValues),
+    maxValues: Option.fromUndefinedOr(props.maxValues),
+    required: Option.fromUndefinedOr(props.required),
+    disabled: Option.fromUndefinedOr(props.disabled),
+  });
 
 export interface TextInputProps {
   readonly customId: string;
@@ -216,17 +245,17 @@ export interface TextInputProps {
   readonly required?: boolean;
 }
 
-export const TextInput = (props: TextInputProps): TextInputNode => ({
-  kind: "TextInput",
-  customId: props.customId,
-  label: props.label,
-  style: Option.getOrElse(Option.fromUndefinedOr(props.style), () => "short"),
-  placeholder: Option.fromUndefinedOr(props.placeholder),
-  value: Option.fromUndefinedOr(props.value),
-  minLength: Option.fromUndefinedOr(props.minLength),
-  maxLength: Option.fromUndefinedOr(props.maxLength),
-  required: Option.fromUndefinedOr(props.required),
-});
+export const TextInput = (props: TextInputProps): TextInputNode =>
+  UiNode.TextInput({
+    customId: props.customId,
+    label: props.label,
+    style: Option.getOrElse(Option.fromUndefinedOr(props.style), () => "short"),
+    placeholder: Option.fromUndefinedOr(props.placeholder),
+    value: Option.fromUndefinedOr(props.value),
+    minLength: Option.fromUndefinedOr(props.minLength),
+    maxLength: Option.fromUndefinedOr(props.maxLength),
+    required: Option.fromUndefinedOr(props.required),
+  });
 
 export interface ModalProps {
   readonly customId: string;
@@ -234,12 +263,12 @@ export interface ModalProps {
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }
 
-export const Modal = (props: ModalProps): ModalNode => ({
-  kind: "Modal",
-  customId: props.customId,
-  title: props.title,
-  children: normalizeChildren(props.children),
-});
+export const Modal = (props: ModalProps): ModalNode =>
+  UiNode.Modal({
+    customId: props.customId,
+    title: props.title,
+    children: normalizeChildren(props.children),
+  });
 
 export type TextDisplayProps =
   | {
@@ -295,19 +324,18 @@ const flattenTextDisplayChild = (child: TextDisplayChild): FlattenedText =>
 
 export const TextDisplay = (props: TextDisplayProps): TextDisplayNode =>
   Option.match(Option.fromUndefinedOr(props.content), {
-    onSome: (content) => ({
-      kind: "TextDisplay",
-      content,
-      invalidChild: false,
-    }),
+    onSome: (content) =>
+      UiNode.TextDisplay({
+        content,
+        invalidChild: false,
+      }),
     onNone: () => {
       const flattened = flattenTextDisplayChild(props.children);
 
-      return {
-        kind: "TextDisplay",
+      return UiNode.TextDisplay({
         content: flattened.text,
         invalidChild: flattened.invalidChild,
-      };
+      });
     },
   });
 
@@ -316,11 +344,11 @@ export interface SeparatorProps {
   readonly spacing?: SeparatorSize;
 }
 
-export const Separator = (props: SeparatorProps = {}): SeparatorNode => ({
-  kind: "Separator",
-  divider: Option.fromUndefinedOr(props.divider),
-  spacing: Option.fromUndefinedOr(props.spacing),
-});
+export const Separator = (props: SeparatorProps = {}): SeparatorNode =>
+  UiNode.Separator({
+    divider: Option.fromUndefinedOr(props.divider),
+    spacing: Option.fromUndefinedOr(props.spacing),
+  });
 
 export interface MediaGalleryItemProps {
   readonly url: string;
@@ -338,21 +366,21 @@ const normalizeMediaGalleryItem = (item: MediaGalleryItemProps): MediaGalleryEnt
   spoiler: Option.fromUndefinedOr(item.spoiler),
 });
 
-export const MediaGallery = (props: MediaGalleryProps): MediaGalleryNode => ({
-  kind: "MediaGallery",
-  items: props.items.map(normalizeMediaGalleryItem),
-});
+export const MediaGallery = (props: MediaGalleryProps): MediaGalleryNode =>
+  UiNode.MediaGallery({
+    items: props.items.map(normalizeMediaGalleryItem),
+  });
 
 export interface FileProps {
   readonly url: `attachment://${string}`;
   readonly spoiler?: boolean;
 }
 
-export const File = (props: FileProps): FileNode => ({
-  kind: "File",
-  url: props.url,
-  spoiler: Option.fromUndefinedOr(props.spoiler),
-});
+export const File = (props: FileProps): FileNode =>
+  UiNode.File({
+    url: props.url,
+    spoiler: Option.fromUndefinedOr(props.spoiler),
+  });
 
 export interface ThumbnailProps {
   readonly url: string;
@@ -360,23 +388,23 @@ export interface ThumbnailProps {
   readonly spoiler?: boolean;
 }
 
-export const Thumbnail = (props: ThumbnailProps): ThumbnailAccessory => ({
-  kind: "Thumbnail",
-  url: props.url,
-  description: Option.fromUndefinedOr(props.description),
-  spoiler: Option.fromUndefinedOr(props.spoiler),
-});
+export const Thumbnail = (props: ThumbnailProps): ThumbnailAccessory =>
+  ThumbnailAccessory.Thumbnail({
+    url: props.url,
+    description: Option.fromUndefinedOr(props.description),
+    spoiler: Option.fromUndefinedOr(props.spoiler),
+  });
 
 export interface SectionProps {
   readonly accessory: SectionNode["accessory"];
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }
 
-export const Section = (props: SectionProps): SectionNode => ({
-  kind: "Section",
-  accessory: props.accessory,
-  children: normalizeChildren(props.children),
-});
+export const Section = (props: SectionProps): SectionNode =>
+  UiNode.Section({
+    accessory: props.accessory,
+    children: normalizeChildren(props.children),
+  });
 
 export interface ContainerProps {
   readonly accentColor?: number | null;
@@ -384,12 +412,12 @@ export interface ContainerProps {
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }
 
-export const Container = (props: ContainerProps): ContainerNode => ({
-  kind: "Container",
-  accentColor: Option.fromNullishOr(props.accentColor),
-  spoiler: Option.fromUndefinedOr(props.spoiler),
-  children: normalizeChildren(props.children),
-});
+export const Container = (props: ContainerProps): ContainerNode =>
+  UiNode.Container({
+    accentColor: Option.fromNullishOr(props.accentColor),
+    spoiler: Option.fromUndefinedOr(props.spoiler),
+    children: normalizeChildren(props.children),
+  });
 
 export interface MessageProps {
   readonly content?: string;
@@ -401,13 +429,13 @@ export interface MessageProps {
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }
 
-export const Message = (props: MessageProps): MessageNode => ({
-  kind: "Message",
-  content: Option.fromUndefinedOr(props.content),
-  embeds: Option.fromUndefinedOr(props.embeds),
-  ephemeral: Option.fromUndefinedOr(props.ephemeral),
-  tts: Option.fromUndefinedOr(props.tts),
-  allowedMentions: Option.fromUndefinedOr(props.allowedMentions),
-  flags: Option.fromUndefinedOr(props.flags),
-  children: normalizeChildren(props.children),
-});
+export const Message = (props: MessageProps): MessageNode =>
+  UiNode.Message({
+    content: Option.fromUndefinedOr(props.content),
+    embeds: Option.fromUndefinedOr(props.embeds),
+    ephemeral: Option.fromUndefinedOr(props.ephemeral),
+    tts: Option.fromUndefinedOr(props.tts),
+    allowedMentions: Option.fromUndefinedOr(props.allowedMentions),
+    flags: Option.fromUndefinedOr(props.flags),
+    children: normalizeChildren(props.children),
+  });
