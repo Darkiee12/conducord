@@ -4,6 +4,27 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-09
+
+### Added
+- **Subcommand Trees & File-Based Tree-Walking Codegen**:
+  - `CommandGroup.make` / `CommandGroup.fromMeta` / `CommandGroup.meta` and `SubcommandGroup.make` / `SubcommandGroup.fromMeta` / `SubcommandGroup.meta` for depth-2 (`/mod wordcount`) and depth-3 (`/mod role add`) slash command hierarchies.
+  - `Command.bindName` for binding filename-derived slash command names while preserving context-menu names.
+  - Tree-walking `RouteCodegen` across `src/routes/bot/commands/` (up to 3 levels via `_group.ts` / `_group.tsx`), plus `CommandHierarchyError` validation and `CommandSync` support for `CommandGroupRoute` manifests.
+- **Typed Autocomplete Interactions**:
+  - `autocomplete: true` option descriptors (mutually exclusive with `choices`) with compile-time required `autocomplete` handler maps, raw partial numeric focused values, best-effort `Option` sibling values, automatic choice sanitization (<=25 choices, <=100 chars, finite numbers), and fail-soft timeout/error fallback to `[]`.
+- **Phased & Scoped Middleware + Dynamic `ackPolicy`**:
+  - `Middleware.make` supports `phase: "pre-ack" | "post-ack"` and `scope: "all" | "execute"` (enforcing `scope: "execute"` whenever a responder is required and forbidding responders in `pre-ack` middleware).
+  - Dynamic `ackPolicy` closures `(invocation) => Effect.Effect<AckPolicy, E, AckR>` on `Command.make` and `Action.make`, resolved after `pre-ack` middleware with services propagated into Phase 2.
+  - App-level global `middleware` and `commandDefaults` (`contexts`, `integrationTypes`, `defaultMemberPermissions` with explicit `null` public override, `nsfw`) on `Conducord.make`, plus enriched `Invocation` metadata (`context`, `authorizingIntegrationOwners`, `routeKey`) and `ErrorFormatterContext`.
+- **Native Multipart Responders & Modal Updates**:
+  - Adopted `effecord` `InteractionResponseInput` with native `files` and `MessageBuilder` support on `InitialResponder.reply` and `UpdateResponder.update`.
+  - Enabled `UpdateResponder` on component-triggered `ModalSubmit` interactions and `FollowupResponder` during `"Immediate"` handling, plus `FollowupEditOptions` / `FollowupSendOptions` forwarding.
+
+### Fixed
+- Preserved Phase 2 `"conducord.handler"` -> `"conducord.interaction"` span parentage by omitting Phase 1's ended `Tracer.ParentSpan` from `capturedContext` and providing `phase2ContextLayer` outside Phase 2's spans.
+- Aligned `Middleware.make` overload 4 with runtime scope defaults by rejecting omitted `scope` when `R` requires a `ResponderService`.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

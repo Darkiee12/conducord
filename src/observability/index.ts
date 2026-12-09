@@ -10,7 +10,7 @@ import {
   Match,
   Option,
   Predicate,
-  type Record as EffectRecord,
+  Record as EffectRecord,
   References,
   Schema,
   Tracer,
@@ -169,58 +169,42 @@ const collectRedactedAnnotations = (
   raw: EffectRecord.ReadonlyRecord<string, unknown>,
   redactedKeys: HashSet.HashSet<string>,
 ): Option.Option<ReadonlyMap<string, string>> => {
-  let result: Option.Option<Map<string, string>> = Option.none();
-  const hasRedactions = HashSet.size(redactedKeys) > 0;
-
-  for (const key in raw) {
-    if (Object.hasOwn(raw, key)) {
-      let map: Map<string, string>;
-
-      if (Option.isSome(result)) {
-        map = result.value;
-      } else {
-        map = new Map<string, string>();
-        result = Option.some(map);
-      }
-
-      map.set(
-        key,
-        hasRedactions && HashSet.has(redactedKeys, key.toLowerCase())
-          ? REDACTED_VALUE
-          : formatValue(raw[key]),
-      );
-    }
+  if (EffectRecord.isEmptyRecord(raw)) {
+    return Option.none();
   }
 
-  return result;
+  const hasRedactions = HashSet.size(redactedKeys) > 0;
+  const map = new Map<string, string>();
+
+  for (const [key, value] of EffectRecord.toEntries(raw)) {
+    map.set(
+      key,
+      hasRedactions && HashSet.has(redactedKeys, key.toLowerCase())
+        ? REDACTED_VALUE
+        : formatValue(value),
+    );
+  }
+
+  return Option.some(map);
 };
 
 const collectRedactedAnnotationsRecord = (
   raw: EffectRecord.ReadonlyRecord<string, unknown>,
   redactedKeys: HashSet.HashSet<string>,
 ): Option.Option<EffectRecord.ReadonlyRecord<string, string>> => {
-  let result: Option.Option<Record<string, string>> = Option.none();
-  const hasRedactions = HashSet.size(redactedKeys) > 0;
-
-  for (const key in raw) {
-    if (Object.hasOwn(raw, key)) {
-      let record: Record<string, string>;
-
-      if (Option.isSome(result)) {
-        record = result.value;
-      } else {
-        record = {};
-        result = Option.some(record);
-      }
-
-      record[key] =
-        hasRedactions && HashSet.has(redactedKeys, key.toLowerCase())
-          ? REDACTED_VALUE
-          : formatValue(raw[key]);
-    }
+  if (EffectRecord.isEmptyRecord(raw)) {
+    return Option.none();
   }
 
-  return result;
+  const hasRedactions = HashSet.size(redactedKeys) > 0;
+
+  return Option.some(
+    EffectRecord.map(raw, (value, key) =>
+      hasRedactions && HashSet.has(redactedKeys, key.toLowerCase())
+        ? REDACTED_VALUE
+        : formatValue(value),
+    ),
+  );
 };
 
 const formatClockTime = (date: Date): string => {
@@ -293,7 +277,7 @@ const readAnnotationString = (
   key: string,
   redactedKeys: HashSet.HashSet<string>,
 ): Option.Option<string> =>
-  Object.hasOwn(raw, key) ? Option.some(redactValue(key, raw[key], redactedKeys)) : Option.none();
+  Option.map(EffectRecord.get(raw, key), (value) => redactValue(key, value, redactedKeys));
 
 const formatContextSegment = (
   raw: EffectRecord.ReadonlyRecord<string, unknown>,
@@ -445,7 +429,7 @@ export const withCorrelation =
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     HashMap.isEmpty(fields)
       ? effect
-      : Effect.annotateLogs(effect, Object.fromEntries(HashMap.entries(fields)));
+      : Effect.annotateLogs(effect, EffectRecord.fromEntries(HashMap.entries(fields)));
 
 export const Observability = {
   layer: (options: ObservabilityOptions): Layer.Layer<never> =>

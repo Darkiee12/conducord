@@ -1,6 +1,6 @@
 # conducord
 
-Effect v4-native, full-stack Discord framework built on [`effecord`](https://github.com/Darkiee12/effecord) and `effect` (`^4.1.7`).
+Effect v4-native, full-stack Discord framework built on [`effecord`](https://github.com/Darkiee12/effecord) and `effect` (`^4.2.0`).
 
 `conducord` provides one typed application model for both serverless HTTP-only edge runtimes (Cloudflare Workers, Vercel, Supabase Edge) and long-running Bun/Node VPS deployments (Gateway + HTTP/RPC dashboard edge).
 
@@ -10,7 +10,7 @@ Effect v4-native, full-stack Discord framework built on [`effecord`](https://git
 
 | Subpath | Contents | Runtime Notes |
 | --- | --- | --- |
-| `conducord` | `Conducord`, `Plugin`, `WorkerHandler`, `BotRunner`, `Command`, `Action`, `Page`, `Event`, `Middleware`, `CommandOption`, `CustomId`, `SnowflakeBase62`, `RuntimeBindings`, `GatewayCapability`, responders, typed errors (`RouteCollisionError`, `PluginCollisionError`, ...) | Edge Workers, Bun, Node (`BotRunner` tree-shakes out of Worker bundles) |
+| `conducord` | `Conducord`, `Plugin`, `WorkerHandler`, `BotRunner`, `Command`, `CommandGroup`, `SubcommandGroup`, `Action`, `Page`, `Event`, `Middleware`, `CommandOption`, `Invocation`, `CustomId`, `SnowflakeBase62`, `RuntimeBindings`, `GatewayCapability`, responders, typed errors (`RouteCollisionError`, `PluginCollisionError`, `CommandHierarchyError`, ...) | Edge Workers, Bun, Node (`BotRunner` tree-shakes out of Worker bundles) |
 | `conducord/ui` | `jsxImportSource` TSX runtime, `<Message>` root, discriminated `<Button>`, entity selects (`UserSelect`, `RoleSelect`, `ChannelSelect`, `MentionableSelect`), Components v2 (`Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File`), `<Modal>`, `Ui.serialize` / `Ui.serializeModal`, `UiValidationError` | Edge Workers, Bun, Node |
 | `conducord/lint` | Zero-dependency `oxlint` JS plugin (`conducordLintPlugin`, `recommendedRules`) with 5 import-aware Discord JSX rules | Dev / CI (`oxlint`) |
 | `conducord/lint/recommended.json` | Static `oxlint` preset for `.oxlintrc.json` `"extends"` | Dev / CI (`oxlint`) |
@@ -34,7 +34,7 @@ bunx conducord init my-worker-bot --template worker --yes
 
 `conducord init` scaffolds `package.json`, `tsconfig.json`, `.oxlintrc.json` (with `conducord/lint`), `.vscode/settings.json`, starter `ping` command + `hello` action, template-specific `AGENTS.md`, `.agents/skills/conducord/SKILL.md`, `.env.example`, and runs initial route codegen immediately.
 
-### 1. Define a Command, Action, and TSX UI
+### 1. Define Commands, Subcommand Trees, Autocomplete, and Actions
 
 Configure `tsconfig.json` for `conducord/ui`:
 
@@ -47,7 +47,56 @@ Configure `tsconfig.json` for `conducord/ui`:
 }
 ```
 
-File-routed modules under `src/routes/bot/` and `src/routes/api/` use default exports so `conducord generate` can emit static manifests.
+File-routed modules under `src/routes/bot/commands/` support tree-walking up to 3 levels deep via `_group.ts` metadata files and `Command.bindName` for filename-derived slash commands:
+
+- `src/routes/bot/commands/ping.tsx` -> `/ping`
+- `src/routes/bot/commands/mod/_group.ts` (`CommandGroup.meta(...)`) + `src/routes/bot/commands/mod/wordcount.ts` -> `/mod wordcount`
+- `src/routes/bot/commands/mod/role/_group.ts` (`SubcommandGroup.meta(...)`) + `src/routes/bot/commands/mod/role/add.ts` -> `/mod role add`
+
+`src/routes/bot/commands/mod/_group.ts`:
+
+```ts
+import { CommandGroup, Middleware } from "conducord";
+
+export default CommandGroup.meta({
+  description: "Moderation commands",
+  defaultMemberPermissions: "ManageRoles",
+  middleware: [
+    Middleware.make({
+      name: "mod-guard",
+      phase: "pre-ack",
+      scope: "execute",
+      run: (_invocation, next) => next,
+    }),
+  ],
+});
+```
+
+`src/routes/bot/commands/mod/wordcount.ts`:
+
+```ts
+import { Effect } from "effect";
+import { Command, CommandOption, DeferredResponder } from "conducord";
+
+export default Command.make({
+  description: "Count words in a message",
+  options: {
+    topic: CommandOption.string({ description: "Topic filter", autocomplete: true }),
+  },
+  autocomplete: {
+    topic: ({ focused }) =>
+      Effect.succeed([{ name: `Match: ${focused}`, value: focused || "general" }]),
+  },
+  ackPolicy: (invocation) =>
+    Effect.succeed(invocation.guildId._tag === "Some" ? "DeferEphemeral" : "Defer"),
+  handler: ({ options }) =>
+    Effect.gen(function* () {
+      const deferred = yield* DeferredResponder;
+      const words = options.topic.trim().split(/\s+/).filter(Boolean).length;
+      yield* deferred.editReply(`Word count: ${String(words)}`);
+    }),
+});
+```
 
 `src/routes/bot/actions/confirm.ts`:
 
@@ -56,8 +105,9 @@ import { Effect, Schema } from "effect";
 import { Action, InitialResponder, SnowflakeBase62 } from "conducord";
 
 export default Action.make({
-  routePath: "actions/confirm",
+  id: "confirm",
   params: [SnowflakeBase62, Schema.FiniteFromString] as const,
+  ackPolicy: "Immediate",
   handler: ({ params: [guildId, page] }) =>
     Effect.gen(function* () {
       const responder = yield* InitialResponder;
@@ -97,13 +147,13 @@ export default Command.make({
 });
 ```
 
-### 2. Compose Reusable Plugins (`Plugin.make`)
+### 2. Compose Plugins, App Middleware, and `commandDefaults`
 
-Bundle routes, `Layer.scoped` lifecycle services, and interaction-scoped global middleware:
+Bundle routes, `Layer.scoped` lifecycle services, and phased (`pre-ack` / `post-ack`) + scoped (`all` / `execute`) middleware:
 
 ```ts
-import { Effect, Layer } from "effect";
-import { Conducord, Plugin } from "conducord";
+import { Layer } from "effect";
+import { Conducord, Middleware, Plugin } from "conducord";
 import { botRoutes } from "./conducord.bot.gen";
 
 const metricsPlugin = Plugin.make({
@@ -115,6 +165,18 @@ const metricsPlugin = Plugin.make({
 const app = Conducord.make({
   routes: botRoutes,
   plugins: [metricsPlugin],
+  middleware: [
+    Middleware.make({
+      name: "request-timer",
+      phase: "pre-ack",
+      scope: "all",
+      run: (_invocation, next) => next,
+    }),
+  ],
+  commandDefaults: {
+    contexts: ["Guild", "BotDM", "PrivateChannel"],
+    integrationTypes: ["GuildInstall", "UserInstall"],
+  },
   appLayer: Layer.empty,
 });
 ```
@@ -221,7 +283,7 @@ conducord dev [--routes ./src/routes] [--out ./src] [--entry ./src/index.ts] [--
 # Generate split static manifests (conducord.bot.gen.ts & conducord.api.gen.ts)
 conducord generate --routes ./src/routes --out ./src [--watch]
 
-# Preview command sync against Discord (manifest or full ConducordApp with plugins)
+# Preview command sync against Discord (manifest or full ConducordApp with plugins & commandDefaults)
 conducord sync --manifest ./src/conducord.bot.gen.ts --guild <GUILD_ID> --dry-run
 conducord sync --app ./src/app.ts --guild <GUILD_ID> --dry-run
 
@@ -236,7 +298,7 @@ conducord sync --app ./src/app.ts --global
 
 ## Architecture & Development
 
-See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md) and [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md) for the full design specifications.
+See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md), [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md), and [`docs/designs/v0.3.0-architecture.md`](./docs/designs/v0.3.0-architecture.md) for the full design specifications.
 
 ```bash
 bun run validate

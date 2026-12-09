@@ -38,6 +38,7 @@ import {
   Action,
   BotRunner,
   Command,
+  CommandHierarchyError,
   Conducord,
   DeferredResponder,
   Event,
@@ -284,7 +285,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
         AppConfig | MetricsService | AuditService,
         never
       >,
-      RouteCollisionError | PluginCollisionError
+      RouteCollisionError | CommandHierarchyError | PluginCollisionError
     > = appEffect;
 
     const app = await Effect.runPromise(typedAppEffect);
@@ -343,7 +344,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
 
     const appWithoutPlugins: Effect.Effect<
       ConducordApp<AckPolicyViolationError, never, never, never>,
-      RouteCollisionError
+      RouteCollisionError | CommandHierarchyError
     > = Conducord.make({
       routes: [ping],
       appLayer: Layer.empty,
@@ -356,6 +357,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
       const responderMiddleware = Middleware.make<never, AckPolicyViolationError, InitialResponder>(
         {
           name: "bad-responder-mw",
+          scope: "execute",
           run: (_invocation, next) =>
             Effect.gen(function* () {
               const responder = yield* InitialResponder;
@@ -368,6 +370,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
       const deferredResponderMiddleware = Middleware.make<never, ResponderError, DeferredResponder>(
         {
           name: "bad-deferred-mw",
+          scope: "execute",
           run: (_invocation, next) =>
             Effect.gen(function* () {
               const responder = yield* DeferredResponder;

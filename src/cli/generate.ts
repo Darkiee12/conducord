@@ -1,14 +1,17 @@
 import { watch, type FSWatcher } from "node:fs";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { posix, relative, resolve, sep } from "node:path";
-import { Cause, Data, Effect, Fiber, HashMap, Option, Schema, type Scope } from "effect";
+import { Cause, Data, Effect, Fiber, HashMap, HashSet, Option, Schema, type Scope } from "effect";
 import { CustomId } from "#custom-id/codec";
-import { RouteCollisionError } from "#errors";
+import { SlashCommandName } from "#bot/metadata";
+import { CommandHierarchyError, RouteCollisionError } from "#errors";
 
 export class CodegenIoError extends Data.TaggedError("CodegenIoError")<{
   readonly path: string;
   readonly reason: string;
 }> {}
+
+export type RouteCodegenError = CodegenIoError | RouteCollisionError | CommandHierarchyError;
 
 export interface DiscoveredRoute {
   readonly absolutePath: string;
@@ -45,12 +48,14 @@ export interface RouteCodegenEmitResult extends RouteCodegenResult {
 export interface RouteCodegenWatchOptions extends RouteCodegenOptions {
   readonly debounceMs?: number;
   readonly onGenerated?: (result: RouteCodegenEmitResult) => Effect.Effect<void>;
-  readonly onError?: (
-    cause: Cause.Cause<CodegenIoError | RouteCollisionError>,
-  ) => Effect.Effect<void>;
+  readonly onError?: (cause: Cause.Cause<RouteCodegenError>) => Effect.Effect<void>;
 }
 
 const DEFAULT_WATCH_DEBOUNCE_MS = 100;
+
+const isValidSlashCommandName = Schema.is(SlashCommandName);
+
+const MAX_CHILDREN_PER_GROUP = 25;
 
 const IGNORED_FILE_SUFFIXES = [
   ".d.ts",
@@ -63,9 +68,55 @@ const IGNORED_FILE_SUFFIXES = [
 
 const ALLOWED_EXTENSIONS = [".ts", ".tsx"];
 
+const GROUP_META_FILENAMES = ["_group.ts", "_group.tsx"] as const;
+
 const RecursiveUnsupportedError = Schema.Struct({
   code: Schema.Literal("ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"),
 });
+
+interface RawDirEntry {
+  readonly name: string;
+  readonly absolutePath: string;
+  readonly isDirectory: boolean;
+  readonly isFile: boolean;
+}
+
+interface RawCommandLeaf {
+  readonly slug: string;
+  readonly absolutePath: string;
+}
+
+interface RawSubgroupNode {
+  readonly kind: "SubcommandGroup";
+  readonly slug: string;
+  readonly metaPath: Option.Option<string>;
+  readonly subcommands: ReadonlyArray<RawCommandLeaf>;
+}
+
+interface RawCommandGroupNode {
+  readonly kind: "CommandGroup";
+  readonly slug: string;
+  readonly metaPath: Option.Option<string>;
+  readonly children: ReadonlyArray<
+    { readonly kind: "Leaf"; readonly leaf: RawCommandLeaf } | RawSubgroupNode
+  >;
+}
+
+type RawCommandTreeEntry =
+  | { readonly kind: "Leaf"; readonly leaf: RawCommandLeaf }
+  | RawCommandGroupNode;
+
+interface ScannedDirParts {
+  readonly groupMeta: Option.Option<string>;
+  readonly leaves: ReadonlyArray<RawCommandLeaf>;
+  readonly subdirs: ReadonlyArray<RawDirEntry>;
+}
+
+interface DiscoveredCommandTree {
+  readonly entries: ReadonlyArray<RawCommandTreeEntry>;
+  readonly leafPaths: ReadonlyArray<string>;
+  readonly metaPaths: ReadonlyArray<string>;
+}
 
 const toPosixPath = (filePath: string): string => filePath.split(sep).join(posix.sep);
 
@@ -78,6 +129,9 @@ const stripExtension = (filePath: string): string => {
 
   return filePath;
 };
+
+const isGroupMetaFile = (name: string): boolean =>
+  GROUP_META_FILENAMES.some((metaName) => metaName === name);
 
 const isRouteFile = (name: string): boolean => {
   if (name.startsWith("_") || name.startsWith(".")) {
@@ -101,6 +155,27 @@ const toRelativeImport = (outDir: string, targetAbsolutePath: string): string =>
 
   return rel.startsWith(".") ? rel : `./${rel}`;
 };
+
+const readDirEntries = (dir: string): Effect.Effect<ReadonlyArray<RawDirEntry>, CodegenIoError> =>
+  Effect.tryPromise({
+    try: async () => {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+
+      return entries
+        .map((entry) => ({
+          name: entry.name,
+          absolutePath: resolve(dir, entry.name),
+          isDirectory: entry.isDirectory(),
+          isFile: entry.isFile(),
+        }))
+        .sort((left, right) => left.name.localeCompare(right.name));
+    },
+    catch: (err) =>
+      new CodegenIoError({
+        path: dir,
+        reason: err instanceof Error ? err.message : String(err),
+      }),
+  });
 
 const walkDirAsync = async (dir: string): Promise<Array<string>> => {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
@@ -140,6 +215,341 @@ const walkDirectory = (dir: string): Effect.Effect<ReadonlyArray<string>, Codege
       }),
   });
 
+const hasAnyCommandContent = (dir: string): Effect.Effect<boolean, CodegenIoError> =>
+  Effect.gen(function* () {
+    const entries = yield* readDirEntries(dir);
+
+    for (const entry of entries) {
+      if (entry.isFile && (isRouteFile(entry.name) || isGroupMetaFile(entry.name))) {
+        return true;
+      }
+
+      if (entry.isDirectory && !entry.name.startsWith("_") && !entry.name.startsWith(".")) {
+        if (yield* hasAnyCommandContent(entry.absolutePath)) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  });
+
+const validateCommandSlug = (
+  slug: string,
+  relPath: string,
+): Effect.Effect<void, CommandHierarchyError> =>
+  isValidSlashCommandName(slug)
+    ? Effect.void
+    : Effect.fail(
+        new CommandHierarchyError({
+          path: relPath,
+          reason: `Command segment "${slug}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
+        }),
+      );
+
+const scanCommandDir = (
+  dir: string,
+  relDir: string,
+): Effect.Effect<ScannedDirParts, CodegenIoError | CommandHierarchyError> =>
+  Effect.gen(function* () {
+    const entries = yield* readDirEntries(dir);
+    let groupMeta: Option.Option<string> = Option.none();
+    let seenSlugs = HashSet.empty<string>();
+    const leaves: Array<RawCommandLeaf> = [];
+    const subdirs: Array<RawDirEntry> = [];
+
+    for (const entry of entries) {
+      if (entry.isDirectory) {
+        if (!entry.name.startsWith("_") && !entry.name.startsWith(".")) {
+          subdirs.push(entry);
+        }
+
+        continue;
+      }
+
+      if (!entry.isFile) {
+        continue;
+      }
+
+      if (isGroupMetaFile(entry.name)) {
+        if (Option.isSome(groupMeta)) {
+          return yield* new CommandHierarchyError({
+            path: relDir.length > 0 ? `${relDir}/${entry.name}` : entry.name,
+            reason: `Duplicate _group metadata files (.ts and .tsx) in "${relDir || "commands"}".`,
+          });
+        }
+
+        groupMeta = Option.some(entry.absolutePath);
+        continue;
+      }
+
+      if (!isRouteFile(entry.name)) {
+        continue;
+      }
+
+      const slug = stripExtension(entry.name);
+      const leafPath = relDir.length > 0 ? `${relDir}/${slug}` : slug;
+
+      if (HashSet.has(seenSlugs, slug)) {
+        return yield* new CommandHierarchyError({
+          path: leafPath,
+          reason: `Duplicate command file stem "${slug}" (.ts and .tsx) in "${relDir || "commands"}".`,
+        });
+      }
+
+      yield* validateCommandSlug(slug, leafPath);
+      seenSlugs = HashSet.add(seenSlugs, slug);
+      leaves.push({ slug, absolutePath: entry.absolutePath });
+    }
+
+    return { groupMeta, leaves, subdirs };
+  });
+
+const scanSubcommandGroupDir = (
+  dir: string,
+  relPath: string,
+  slug: string,
+): Effect.Effect<Option.Option<RawSubgroupNode>, CodegenIoError | CommandHierarchyError> =>
+  Effect.gen(function* () {
+    const parts = yield* scanCommandDir(dir, relPath);
+
+    for (const nestedDir of parts.subdirs) {
+      if (yield* hasAnyCommandContent(nestedDir.absolutePath)) {
+        return yield* new CommandHierarchyError({
+          path: `${relPath}/${nestedDir.name}`,
+          reason: `Command hierarchy at "${relPath}/${nestedDir.name}" exceeds Discord's maximum depth of 3.`,
+        });
+      }
+    }
+
+    if (parts.leaves.length === 0) {
+      if (Option.isSome(parts.groupMeta)) {
+        return yield* new CommandHierarchyError({
+          path: relPath,
+          reason: `Subcommand group "${relPath}" defines _group metadata but contains no subcommand files.`,
+        });
+      }
+
+      return Option.none();
+    }
+
+    yield* validateCommandSlug(slug, relPath);
+
+    if (parts.leaves.length > MAX_CHILDREN_PER_GROUP) {
+      return yield* new CommandHierarchyError({
+        path: relPath,
+        reason: `Subcommand group "${relPath}" contains ${String(parts.leaves.length)} subcommands, exceeding Discord's limit of ${String(MAX_CHILDREN_PER_GROUP)}.`,
+      });
+    }
+
+    return Option.some({
+      kind: "SubcommandGroup",
+      slug,
+      metaPath: parts.groupMeta,
+      subcommands: parts.leaves,
+    });
+  });
+
+const scanCommandGroupDir = (
+  dir: string,
+  slug: string,
+): Effect.Effect<Option.Option<RawCommandGroupNode>, CodegenIoError | CommandHierarchyError> =>
+  Effect.gen(function* () {
+    const parts = yield* scanCommandDir(dir, slug);
+
+    let leafSlugs = HashSet.empty<string>();
+
+    for (const leaf of parts.leaves) {
+      leafSlugs = HashSet.add(leafSlugs, leaf.slug);
+    }
+
+    const children: Array<
+      { readonly kind: "Leaf"; readonly leaf: RawCommandLeaf } | RawSubgroupNode
+    > = parts.leaves.map((leaf) => ({ kind: "Leaf" as const, leaf }));
+
+    for (const subDir of parts.subdirs) {
+      const subPath = `${slug}/${subDir.name}`;
+
+      const maybeSubgroup = yield* scanSubcommandGroupDir(
+        subDir.absolutePath,
+        subPath,
+        subDir.name,
+      );
+
+      if (Option.isNone(maybeSubgroup)) {
+        continue;
+      }
+
+      if (HashSet.has(leafSlugs, subDir.name)) {
+        return yield* new CommandHierarchyError({
+          path: subPath,
+          reason: `Subcommand "${subPath}" collides with subcommand group folder "${subPath}/".`,
+        });
+      }
+
+      children.push(maybeSubgroup.value);
+    }
+
+    if (children.length === 0) {
+      if (Option.isSome(parts.groupMeta)) {
+        return yield* new CommandHierarchyError({
+          path: slug,
+          reason: `Command group "${slug}" defines _group metadata but contains no subcommand files.`,
+        });
+      }
+
+      return Option.none();
+    }
+
+    yield* validateCommandSlug(slug, slug);
+
+    if (children.length > MAX_CHILDREN_PER_GROUP) {
+      return yield* new CommandHierarchyError({
+        path: slug,
+        reason: `Command group "${slug}" contains ${String(children.length)} children, exceeding Discord's limit of ${String(MAX_CHILDREN_PER_GROUP)}.`,
+      });
+    }
+
+    children.sort((left, right) => {
+      const leftSlug = left.kind === "Leaf" ? left.leaf.slug : left.slug;
+      const rightSlug = right.kind === "Leaf" ? right.leaf.slug : right.slug;
+
+      return leftSlug.localeCompare(rightSlug);
+    });
+
+    return Option.some({
+      kind: "CommandGroup",
+      slug,
+      metaPath: parts.groupMeta,
+      children,
+    });
+  });
+
+interface CollectedCommandPaths {
+  readonly leafPaths: ReadonlyArray<string>;
+  readonly metaPaths: ReadonlyArray<string>;
+}
+
+const collectCommandPaths = (
+  entries: ReadonlyArray<RawCommandTreeEntry>,
+): CollectedCommandPaths => {
+  const leafPaths: Array<string> = [];
+  const metaPaths: Array<string> = [];
+
+  for (const entry of entries) {
+    if (entry.kind === "Leaf") {
+      leafPaths.push(entry.leaf.absolutePath);
+      continue;
+    }
+
+    Option.match(entry.metaPath, {
+      onNone: () => {},
+      onSome: (metaPath) => {
+        metaPaths.push(metaPath);
+      },
+    });
+
+    for (const child of entry.children) {
+      if (child.kind === "Leaf") {
+        leafPaths.push(child.leaf.absolutePath);
+        continue;
+      }
+
+      Option.match(child.metaPath, {
+        onNone: () => {},
+        onSome: (metaPath) => {
+          metaPaths.push(metaPath);
+        },
+      });
+
+      for (const leaf of child.subcommands) {
+        leafPaths.push(leaf.absolutePath);
+      }
+    }
+  }
+
+  return { leafPaths, metaPaths };
+};
+
+const discoverCommandTree = (
+  commandsDir: string,
+): Effect.Effect<DiscoveredCommandTree, CodegenIoError | CommandHierarchyError> =>
+  Effect.gen(function* () {
+    const parts = yield* scanCommandDir(commandsDir, "");
+
+    if (Option.isSome(parts.groupMeta)) {
+      return yield* new CommandHierarchyError({
+        path: "commands/_group",
+        reason: "_group metadata file is not allowed directly at routes/bot/commands/.",
+      });
+    }
+
+    let rootLeafSlugs = HashSet.empty<string>();
+
+    for (const leaf of parts.leaves) {
+      rootLeafSlugs = HashSet.add(rootLeafSlugs, leaf.slug);
+    }
+
+    const entries: Array<RawCommandTreeEntry> = parts.leaves.map((leaf) => ({
+      kind: "Leaf" as const,
+      leaf,
+    }));
+
+    for (const groupDir of parts.subdirs) {
+      const maybeGroup = yield* scanCommandGroupDir(groupDir.absolutePath, groupDir.name);
+
+      if (Option.isNone(maybeGroup)) {
+        continue;
+      }
+
+      if (HashSet.has(rootLeafSlugs, groupDir.name)) {
+        return yield* new CommandHierarchyError({
+          path: groupDir.name,
+          reason: `Top-level command "${groupDir.name}" collides with command group folder "${groupDir.name}/".`,
+        });
+      }
+
+      entries.push(maybeGroup.value);
+    }
+
+    entries.sort((left, right) => {
+      const leftSlug = left.kind === "Leaf" ? left.leaf.slug : left.slug;
+      const rightSlug = right.kind === "Leaf" ? right.leaf.slug : right.slug;
+
+      return leftSlug.localeCompare(rightSlug);
+    });
+
+    const { leafPaths, metaPaths } = collectCommandPaths(entries);
+
+    return { entries, leafPaths, metaPaths };
+  });
+
+const discoverNonCommandBotFiles = (
+  botDir: string,
+): Effect.Effect<ReadonlyArray<string>, CodegenIoError> =>
+  Effect.gen(function* () {
+    const topEntries = yield* readDirEntries(botDir);
+    const files: Array<string> = [];
+
+    for (const entry of topEntries) {
+      if (entry.isDirectory) {
+        if (entry.name === "commands" || entry.name.startsWith("_") || entry.name.startsWith(".")) {
+          continue;
+        }
+
+        const nested = yield* walkDirectory(entry.absolutePath);
+
+        files.push(...nested);
+      } else if (entry.isFile && isRouteFile(entry.name)) {
+        files.push(entry.absolutePath);
+      }
+    }
+
+    files.sort();
+
+    return files;
+  });
+
 const discoverSection = (
   sectionDir: string,
   outDir: string,
@@ -160,13 +570,17 @@ const discoverSection = (
     ),
   );
 
-const validateBotRouteHashes = (
+const validateActionRouteHashes = (
   routes: ReadonlyArray<DiscoveredRoute>,
 ): Effect.Effect<void, RouteCollisionError> =>
   Effect.gen(function* () {
     let seen = HashMap.empty<string, string>();
 
     for (const route of routes) {
+      if (!route.normalizedPath.startsWith("actions/")) {
+        continue;
+      }
+
       const key = yield* CustomId.hashRoutePath(route.normalizedPath);
       const existing = HashMap.get(seen, key);
 
@@ -288,15 +702,148 @@ const renderContractTree = (node: ApiContractTree, indent: string): string => {
   return lines.join("\n");
 };
 
-const renderBotManifest = (routes: ReadonlyArray<DiscoveredRoute>): string => {
-  const imports = routes.map(
-    (route) => `import ${route.identifier} from "${route.importSpecifier}";`,
+const lookupIdentifier = (
+  map: ReadonlyMap<string, DiscoveredRoute>,
+  absolutePath: string,
+): string =>
+  Option.match(Option.fromUndefinedOr(map.get(absolutePath)), {
+    onNone: () => "",
+    onSome: (route) => route.identifier,
+  });
+
+const renderSubgroupExpr = (
+  subgroup: RawSubgroupNode,
+  routeByPath: ReadonlyMap<string, DiscoveredRoute>,
+  metaByPath: ReadonlyMap<string, DiscoveredRoute>,
+): string => {
+  const subgroupCtor = Option.isSome(subgroup.metaPath)
+    ? "SubcommandGroup.fromMeta"
+    : "SubcommandGroup.make";
+
+  const metaLine = Option.match(subgroup.metaPath, {
+    onNone: () => `        description: ${JSON.stringify(`${subgroup.slug} commands`)},`,
+    onSome: (metaPath) => `        meta: ${lookupIdentifier(metaByPath, metaPath)},`,
+  });
+
+  const leaves = subgroup.subcommands.map(
+    (leaf) =>
+      `          Command.bindName(${lookupIdentifier(routeByPath, leaf.absolutePath)}, ${JSON.stringify(leaf.slug)}),`,
   );
 
-  const entries = routes.map((route) => `  ${route.identifier},`);
-  const header = imports.length > 0 ? `${imports.join("\n")}\n\n` : "";
+  return [
+    `      ${subgroupCtor}({`,
+    `        name: ${JSON.stringify(subgroup.slug)},`,
+    metaLine,
+    "        subcommands: [",
+    ...leaves,
+    "        ],",
+    "      }),",
+  ].join("\n");
+};
 
-  return `${header}export const botRoutes = [\n${entries.join("\n")}${entries.length > 0 ? "\n" : ""}] as const;\n`;
+const renderCommandEntryExpr = (
+  entry: RawCommandTreeEntry,
+  routeByPath: ReadonlyMap<string, DiscoveredRoute>,
+  metaByPath: ReadonlyMap<string, DiscoveredRoute>,
+): string => {
+  if (entry.kind === "Leaf") {
+    return `  Command.bindName(${lookupIdentifier(routeByPath, entry.leaf.absolutePath)}, ${JSON.stringify(entry.leaf.slug)}),`;
+  }
+
+  const groupCtor = Option.isSome(entry.metaPath) ? "CommandGroup.fromMeta" : "CommandGroup.make";
+
+  const metaLine = Option.match(entry.metaPath, {
+    onNone: () => `    description: ${JSON.stringify(`${entry.slug} commands`)},`,
+    onSome: (metaPath) => `    meta: ${lookupIdentifier(metaByPath, metaPath)},`,
+  });
+
+  const children = entry.children.map((child) =>
+    child.kind === "Leaf"
+      ? `      Command.bindName(${lookupIdentifier(routeByPath, child.leaf.absolutePath)}, ${JSON.stringify(child.leaf.slug)}),`
+      : renderSubgroupExpr(child, routeByPath, metaByPath),
+  );
+
+  return [
+    `  ${groupCtor}({`,
+    `    name: ${JSON.stringify(entry.slug)},`,
+    metaLine,
+    "    subcommands: [",
+    ...children,
+    "    ],",
+    "  }),",
+  ].join("\n");
+};
+
+const renderBotManifest = (
+  allBotRoutes: ReadonlyArray<DiscoveredRoute>,
+  nonCommandPaths: ReadonlySet<string>,
+  commandEntries: ReadonlyArray<RawCommandTreeEntry>,
+  metaRoutes: ReadonlyArray<DiscoveredRoute>,
+): string => {
+  const routeByPath = new Map<string, DiscoveredRoute>();
+
+  for (const route of allBotRoutes) {
+    routeByPath.set(route.absolutePath, route);
+  }
+
+  const metaByPath = new Map<string, DiscoveredRoute>();
+
+  for (const meta of metaRoutes) {
+    metaByPath.set(meta.absolutePath, meta);
+  }
+
+  const usesCommand = commandEntries.length > 0;
+  const usesCommandGroup = commandEntries.some((entry) => entry.kind === "CommandGroup");
+
+  const usesSubcommandGroup = commandEntries.some(
+    (entry) =>
+      entry.kind === "CommandGroup" &&
+      entry.children.some((child) => child.kind === "SubcommandGroup"),
+  );
+
+  const helperImports: Array<string> = [];
+
+  if (usesCommand) {
+    helperImports.push("Command");
+  }
+
+  if (usesCommandGroup) {
+    helperImports.push("CommandGroup");
+  }
+
+  if (usesSubcommandGroup) {
+    helperImports.push("SubcommandGroup");
+  }
+
+  const importLines: Array<string> = [];
+
+  if (helperImports.length > 0) {
+    importLines.push(`import { ${helperImports.join(", ")} } from "conducord";`);
+  }
+
+  for (const route of allBotRoutes) {
+    importLines.push(`import ${route.identifier} from "${route.importSpecifier}";`);
+  }
+
+  for (const meta of metaRoutes) {
+    importLines.push(`import ${meta.identifier} from "${meta.importSpecifier}";`);
+  }
+
+  const manifestEntries: Array<string> = [];
+
+  for (const route of allBotRoutes) {
+    if (nonCommandPaths.has(route.absolutePath)) {
+      manifestEntries.push(`  ${route.identifier},`);
+    }
+  }
+
+  for (const entry of commandEntries) {
+    manifestEntries.push(renderCommandEntryExpr(entry, routeByPath, metaByPath));
+  }
+
+  const header = importLines.length > 0 ? `${importLines.join("\n")}\n\n` : "";
+
+  return `${header}export const botRoutes = [\n${manifestEntries.join("\n")}${manifestEntries.length > 0 ? "\n" : ""}] as const;\n`;
 };
 
 const renderApiManifest = (
@@ -365,17 +912,37 @@ const isIgnoredWatchFilename = (filename: Option.Option<string>): boolean =>
   });
 
 export const RouteCodegen = {
-  generate: (
-    options: RouteCodegenOptions,
-  ): Effect.Effect<RouteCodegenResult, CodegenIoError | RouteCollisionError> =>
+  generate: (options: RouteCodegenOptions): Effect.Effect<RouteCodegenResult, RouteCodegenError> =>
     Effect.gen(function* () {
       const resolvedRoutesDir = resolve(options.routesDir);
       const resolvedOutDir = resolve(options.outDir);
+      const botDir = resolve(resolvedRoutesDir, "bot");
+      const commandsDir = resolve(botDir, "commands");
 
-      const botRoutes = yield* discoverSection(
-        resolve(resolvedRoutesDir, "bot"),
-        resolvedOutDir,
-        "botRoute",
+      const nonCommandFiles = yield* discoverNonCommandBotFiles(botDir);
+      const commandTree = yield* discoverCommandTree(commandsDir);
+      const nonCommandPathSet = new Set<string>(nonCommandFiles);
+
+      const allBotAbsolutePaths = [...nonCommandFiles, ...commandTree.leafPaths].sort();
+
+      const botRoutes: ReadonlyArray<DiscoveredRoute> = allBotAbsolutePaths.map(
+        (absolutePath, index) => ({
+          absolutePath,
+          normalizedPath: stripExtension(toPosixPath(relative(botDir, absolutePath))),
+          importSpecifier: toRelativeImport(resolvedOutDir, absolutePath),
+          identifier: `botRoute${String(index)}`,
+        }),
+      );
+
+      const sortedMetaPaths = [...commandTree.metaPaths].sort();
+
+      const metaRoutes: ReadonlyArray<DiscoveredRoute> = sortedMetaPaths.map(
+        (absolutePath, index) => ({
+          absolutePath,
+          normalizedPath: stripExtension(toPosixPath(relative(botDir, absolutePath))),
+          importSpecifier: toRelativeImport(resolvedOutDir, absolutePath),
+          identifier: `botGroupMeta${String(index)}`,
+        }),
       );
 
       const apiRoutes = yield* discoverSection(
@@ -384,13 +951,20 @@ export const RouteCodegen = {
         "apiRoute",
       );
 
-      yield* validateBotRouteHashes(botRoutes);
+      yield* validateActionRouteHashes(botRoutes);
 
       const apiTree = yield* buildApiContractTree(apiRoutes);
 
       const botManifestPath = resolve(resolvedOutDir, "conducord.bot.gen.ts");
       const apiManifestPath = resolve(resolvedOutDir, "conducord.api.gen.ts");
-      const botManifestContent = renderBotManifest(botRoutes);
+
+      const botManifestContent = renderBotManifest(
+        botRoutes,
+        nonCommandPathSet,
+        commandTree.entries,
+        metaRoutes,
+      );
+
       const apiManifestContent = renderApiManifest(apiRoutes, apiTree);
 
       return {
@@ -403,9 +977,7 @@ export const RouteCodegen = {
       };
     }),
 
-  emit: (
-    options: RouteCodegenOptions,
-  ): Effect.Effect<RouteCodegenEmitResult, CodegenIoError | RouteCollisionError> =>
+  emit: (options: RouteCodegenOptions): Effect.Effect<RouteCodegenEmitResult, RouteCodegenError> =>
     RouteCodegen.generate(options).pipe(
       Effect.flatMap((result) =>
         Effect.tryPromise({

@@ -49,6 +49,16 @@ export class PluginCollisionError extends Data.TaggedError("PluginCollisionError
   readonly message: string;
 }> {}
 
+export class CommandHierarchyError extends Data.TaggedError("CommandHierarchyError")<{
+  readonly path: string;
+  readonly reason: string;
+}> {}
+
+export class PreconditionError extends Data.TaggedError("PreconditionError")<{
+  readonly code: string;
+  readonly message: string;
+}> {}
+
 export class UiValidationError extends Data.TaggedError("UiValidationError")<{
   readonly code: UiValidationErrorCode;
   readonly path: string;

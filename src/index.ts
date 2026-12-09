@@ -6,7 +6,13 @@ export {
   type ConducordMakeWithPluginsOptions,
 } from "#app";
 
-export { Invocation, SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
+export {
+  Invocation,
+  invocationInstallMetadata,
+  SlashOptionValue,
+  type InvocationInstallMetadata,
+  type SlashOptionMap,
+} from "#bot/invocation";
 
 export {
   ConducordMetrics,
@@ -15,6 +21,7 @@ export {
   type ErrorFormatter,
   type ErrorFormatterContext,
   type FollowupAdapter,
+  type InitialResponsePayload,
   type LifecycleError,
 } from "#bot/lifecycle";
 
@@ -33,20 +40,39 @@ export {
 
 export {
   Middleware,
+  filterAutocompleteMiddleware,
+  partitionMiddlewareByPhase,
   runMiddlewareChain,
   type AnyMiddleware,
+  type AutocompleteMiddlewareProvides,
+  type DisallowRespondersInMiddleware,
   type MiddlewareDefinition,
+  type MiddlewareError,
   type MiddlewareMakeOptions,
+  MiddlewarePhase,
+  type MiddlewarePhaseOf,
+  type MiddlewareProvides,
+  type MiddlewareRequirements,
+  MiddlewareScope,
+  type MiddlewareScopeOf,
+  type MiddlewareTuple,
+  type PartitionedMiddleware,
+  type PostAckMiddlewareProvides,
+  type PreAckMiddlewareProvides,
 } from "#bot/middleware";
 
 export {
   CommandOption,
   SlashOptionError,
   compileCommandOptions,
+  extractAutocompleteOptions,
   extractSlashOptions,
   type AnyCommandOptionDescriptor,
   type AttachmentOptionConfig,
   type AttachmentOptionDescriptor,
+  type AutocompleteChoiceFor,
+  type AutocompleteFocusedValue,
+  type AutocompleteOptionKeys,
   type BaseOptionConfig,
   type BaseOptionDescriptor,
   type BaseOptionValue,
@@ -55,6 +81,7 @@ export {
   type ChannelOptionConfig,
   type ChannelOptionDescriptor,
   type CommandOptionsSchema,
+  type InferAutocompleteOptions,
   type InferCommandOptions,
   type IntegerOptionConfig,
   type IntegerOptionDescriptor,
@@ -73,6 +100,7 @@ export {
 export {
   Plugin,
   type AnyPlugin,
+  type PluginAutoMwProvides,
   type PluginDefinition,
   type PluginLayerE,
   type PluginLayerR,
@@ -81,7 +109,10 @@ export {
   type PluginMwE,
   type PluginMwProvides,
   type PluginMwR,
+  type PluginPreMwProvides,
   type PluginProvides,
+  type PluginRouteAckR,
+  type PluginRouteAutoR,
   type PluginRouteE,
   type PluginRouteR,
 } from "#bot/plugin";
@@ -90,22 +121,47 @@ export {
   AckPolicy,
   Action,
   Command,
+  CommandGroup,
   CommandTrigger,
+  SubcommandGroup,
   Event,
   Page,
   PageDelivery,
+  type AckPolicyConfig,
+  type AckPolicyResolver,
   type ActionHandlerContext,
   type ActionParamCodec,
   type ActionParamValue,
   type ActionRouteDefinition,
   type AnyBotRoute,
+  type AutocompleteHandlerContext,
+  type AutocompleteHandlersMap,
+  type AutocompleteInvocationValue,
+  type CommandDefaults,
+  type CommandGroupInlineOptions,
+  type CommandGroupMeta,
+  type CommandGroupMetaOptions,
+  type CommandGroupRouteDefinition,
+  type CommandGroupWithMetaOptions,
   type CommandHandlerContext,
+  type CommandLocalizationMetadata,
   type CommandRouteDefinition,
+  CommandRouteScope,
+  type CommandTopLevelMetadata,
   type EventMakeOptions,
   type EventRouteDefinition,
+  type LeafCommandRouteDefinition,
   type PageDefinition,
   type PageMakeOptions,
+  type ResolvedSubcommandLeaf,
   type ResponderRequirementsFor,
+  type SubcommandGroupDefinition,
+  type SubcommandGroupInlineOptions,
+  type SubcommandGroupMeta,
+  type SubcommandGroupMetaOptions,
+  type SubcommandGroupWithMetaOptions,
+  type TopLevelCommandRouteDefinition,
+  type UnboundCommandRouteDefinition,
 } from "#bot/primitives";
 
 export {
@@ -116,6 +172,7 @@ export {
   type DeferredResponderService,
   type FollowupResponderService,
   type InitialResponderService,
+  type RenderableMessageOptions,
   type RenderableMessagePayload,
   type UpdateResponderService,
 } from "#bot/responders";
@@ -140,9 +197,11 @@ export {
 
 export {
   AckPolicyViolationError,
+  CommandHierarchyError,
   CustomIdDecodeError,
   CustomIdOverflowError,
   PluginCollisionError,
+  PreconditionError,
   ResponderError,
   ResponderOperation,
   RouteCollisionError,

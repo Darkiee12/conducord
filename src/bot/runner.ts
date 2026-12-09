@@ -1,6 +1,6 @@
 import { Effect, Fiber, FiberSet, Layer, Option, Stream } from "effect";
 import { DiscordGateway } from "effecord/gateway";
-import { sendInteractionResponse } from "effecord/interactions";
+import { InteractionResponse, sendInteractionResponse } from "effecord/interactions";
 import type { GatewayEventBitSet } from "effecord/model/gateway";
 import type { DiscordRest } from "effecord/rest";
 import type { ConducordApp } from "#app";
@@ -11,6 +11,27 @@ export interface BotRunner<R = never, E = never> {
   readonly requiredGatewayEvents: GatewayEventBitSet;
   readonly start: Effect.Effect<void, E, DiscordGateway | DiscordRest | R>;
 }
+
+const buildRunnerDispatcherOptions = <E>(
+  onError: Option.Option<NonNullable<DispatcherOptions<E>["onError"]>>,
+  followupAdapter: Option.Option<NonNullable<DispatcherOptions<E>["followupAdapter"]>>,
+  autocompleteTimeoutMs: Option.Option<number>,
+): DispatcherOptions<E> => {
+  const timeoutPart = Option.match(autocompleteTimeoutMs, {
+    onNone: () => ({}),
+    onSome: (timeout) => ({ autocompleteTimeoutMs: timeout }),
+  });
+
+  const adapterPart = Option.match(followupAdapter, {
+    onNone: () => timeoutPart,
+    onSome: (adapter) => ({ followupAdapter: adapter, ...timeoutPart }),
+  });
+
+  return Option.match(onError, {
+    onNone: () => adapterPart,
+    onSome: (formatter) => ({ onError: formatter, ...adapterPart }),
+  });
+};
 
 export const BotRunner = {
   make: <E = never, RouteR = never, AppR = never, AppE = never>(
@@ -24,20 +45,11 @@ export const BotRunner = {
       () => app.onError,
     );
 
-    const followupAdapter = Option.fromUndefinedOr(options.followupAdapter);
-
-    const dispatcherOptions: DispatcherOptions<E> = Option.match(effectiveOnError, {
-      onNone: () =>
-        Option.match(followupAdapter, {
-          onNone: () => ({}),
-          onSome: (adapter) => ({ followupAdapter: adapter }),
-        }),
-      onSome: (onError) =>
-        Option.match(followupAdapter, {
-          onNone: () => ({ onError }),
-          onSome: (adapter) => ({ onError, followupAdapter: adapter }),
-        }),
-    });
+    const dispatcherOptions = buildRunnerDispatcherOptions(
+      effectiveOnError,
+      Option.fromUndefinedOr(options.followupAdapter),
+      Option.fromUndefinedOr(options.autocompleteTimeoutMs),
+    );
 
     const dispatcher = InteractionDispatcher.make(app.registry, dispatcherOptions);
 
@@ -56,8 +68,16 @@ export const BotRunner = {
               onNone: () => Effect.void,
               onSome: (dispatchWithFollowup) =>
                 dispatchWithFollowup(event.data).pipe(
-                  Effect.flatMap(({ body, followup }) =>
-                    sendInteractionResponse(event.data, body).pipe(
+                  Effect.flatMap(({ body, files, followup }) => {
+                    const responsePayload = Option.match(Option.fromUndefinedOr(files), {
+                      onNone: () => body,
+                      onSome: (uploadFiles) =>
+                        uploadFiles.length > 0
+                          ? InteractionResponse.withFiles(body, uploadFiles)
+                          : body,
+                    });
+
+                    return sendInteractionResponse(event.data, responsePayload).pipe(
                       Effect.andThen(
                         Option.match(followup, {
                           onNone: () => Effect.void,
@@ -71,8 +91,8 @@ export const BotRunner = {
                             ).pipe(Effect.asVoid),
                         }),
                       ),
-                    ),
-                  ),
+                    );
+                  }),
                   Effect.catchCause((cause) =>
                     Effect.logError("Gateway interaction dispatch failed", cause),
                   ),

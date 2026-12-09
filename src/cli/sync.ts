@@ -11,7 +11,7 @@ import { ApplicationId } from "effecord/model/application";
 import { GuildId } from "effecord/model/guild";
 import { DiscordRest, type CreateApplicationCommandBody } from "effecord/rest";
 import type { AnyBotRoute } from "#bot/primitives";
-import type { RouteCollisionError } from "#errors";
+import type { CommandHierarchyError, RouteCollisionError } from "#errors";
 import { RouteRegistry } from "#registry";
 
 export class CommandSyncCliError extends Data.TaggedError("CommandSyncCliError")<{
@@ -42,7 +42,7 @@ const decodeApplicationId = Schema.decodeUnknownEffect(ApplicationId);
 const decodeGuildId = Schema.decodeUnknownEffect(GuildId);
 
 const BotRouteTagSchema = Schema.Struct({
-  kind: Schema.Literals(["CommandRoute", "ActionRoute", "EventRoute"]),
+  kind: Schema.Literals(["CommandRoute", "CommandGroupRoute", "ActionRoute", "EventRoute"]),
 });
 
 const isBotRouteRecord = Schema.is(BotRouteTagSchema);
@@ -185,7 +185,10 @@ export const CommandSync = {
 
   run: (
     options: CommandSyncOptions,
-  ): Effect.Effect<CommandSyncReport, CommandSyncCliError | RouteCollisionError> =>
+  ): Effect.Effect<
+    CommandSyncReport,
+    CommandSyncCliError | RouteCollisionError | CommandHierarchyError
+  > =>
     Effect.gen(function* () {
       const appPath = Option.flatten(Option.fromUndefinedOr(options.appPath));
       const manifestPath = Option.fromUndefinedOr(options.manifestPath);
@@ -200,6 +203,10 @@ export const CommandSync = {
         onSome: (path) => loadAppCommands(path),
         onNone: () =>
           Effect.gen(function* () {
+            yield* Effect.logWarning(
+              "Syncing from raw --manifest without --app: commandDefaults and plugin-contributed commands are not applied. Prefer --app <path> for full application sync.",
+            );
+
             const routes = yield* loadManifestRoutes(
               Option.getOrElse(manifestPath, () => DEFAULT_MANIFEST_PATH),
             );

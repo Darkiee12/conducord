@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Cause, Console, Data, Effect, Match, Option, Schema } from "effect";
-import type { RouteCollisionError } from "#errors";
+import type { CommandHierarchyError, RouteCollisionError } from "#errors";
 import { type CodegenIoError, RouteCodegen, type RouteCodegenWatchOptions } from "./generate";
 
 export const DevTarget = Schema.Literals(["vps", "worker"]);
@@ -174,7 +174,10 @@ const spawnManagedProcess = (spec: DevSpawnSpec, cwd: string) =>
 
 export const runDev = (
   options: DevRunnerOptions,
-): Effect.Effect<void, DevCliError | CodegenIoError | RouteCollisionError> =>
+): Effect.Effect<
+  void,
+  DevCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError
+> =>
   Effect.gen(function* () {
     const cwd = Option.getOrElse(Option.fromUndefinedOr(options.cwd), () => process.cwd());
 
