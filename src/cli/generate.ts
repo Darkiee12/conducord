@@ -3,6 +3,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import { posix, relative, resolve, sep } from "node:path";
 import { Cause, Data, Effect, Fiber, HashMap, HashSet, Option, Schema, type Scope } from "effect";
 import { CustomId } from "#custom-id/codec";
+import { SlashCommandName } from "#bot/metadata";
 import { CommandHierarchyError, RouteCollisionError } from "#errors";
 
 export class CodegenIoError extends Data.TaggedError("CodegenIoError")<{
@@ -52,7 +53,7 @@ export interface RouteCodegenWatchOptions extends RouteCodegenOptions {
 
 const DEFAULT_WATCH_DEBOUNCE_MS = 100;
 
-const SLASH_SLUG_PATTERN = /^[a-z0-9_-]{1,32}$/;
+const isValidSlashCommandName = Schema.is(SlashCommandName);
 
 const MAX_CHILDREN_PER_GROUP = 25;
 
@@ -237,12 +238,12 @@ const validateCommandSlug = (
   slug: string,
   relPath: string,
 ): Effect.Effect<void, CommandHierarchyError> =>
-  SLASH_SLUG_PATTERN.test(slug)
+  isValidSlashCommandName(slug)
     ? Effect.void
     : Effect.fail(
         new CommandHierarchyError({
           path: relPath,
-          reason: `Command segment "${slug}" must match /^[a-z0-9_-]{1,32}$/.`,
+          reason: `Command segment "${slug}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
         }),
       );
 
@@ -715,6 +716,10 @@ const renderSubgroupExpr = (
   routeByPath: ReadonlyMap<string, DiscoveredRoute>,
   metaByPath: ReadonlyMap<string, DiscoveredRoute>,
 ): string => {
+  const subgroupCtor = Option.isSome(subgroup.metaPath)
+    ? "SubcommandGroup.fromMeta"
+    : "SubcommandGroup.make";
+
   const metaLine = Option.match(subgroup.metaPath, {
     onNone: () => `        description: ${JSON.stringify(`${subgroup.slug} commands`)},`,
     onSome: (metaPath) => `        meta: ${lookupIdentifier(metaByPath, metaPath)},`,
@@ -726,7 +731,7 @@ const renderSubgroupExpr = (
   );
 
   return [
-    "      SubcommandGroup.make({",
+    `      ${subgroupCtor}({`,
     `        name: ${JSON.stringify(subgroup.slug)},`,
     metaLine,
     "        subcommands: [",
@@ -745,6 +750,8 @@ const renderCommandEntryExpr = (
     return `  Command.bindName(${lookupIdentifier(routeByPath, entry.leaf.absolutePath)}, ${JSON.stringify(entry.leaf.slug)}),`;
   }
 
+  const groupCtor = Option.isSome(entry.metaPath) ? "CommandGroup.fromMeta" : "CommandGroup.make";
+
   const metaLine = Option.match(entry.metaPath, {
     onNone: () => `    description: ${JSON.stringify(`${entry.slug} commands`)},`,
     onSome: (metaPath) => `    meta: ${lookupIdentifier(metaByPath, metaPath)},`,
@@ -757,7 +764,7 @@ const renderCommandEntryExpr = (
   );
 
   return [
-    "  CommandGroup.make({",
+    `  ${groupCtor}({`,
     `    name: ${JSON.stringify(entry.slug)},`,
     metaLine,
     "    subcommands: [",

@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, Option } from "effect";
+import { Array as Arr, Effect, Match, Option, Schema } from "effect";
 import type { Invocation } from "#bot/invocation";
 import type {
   DeferredResponder,
@@ -9,9 +9,13 @@ import type {
 
 type ResponderService = InitialResponder | UpdateResponder | DeferredResponder | FollowupResponder;
 
-export type MiddlewarePhase = "pre-ack" | "post-ack";
+export const MiddlewarePhase = Schema.Literals(["pre-ack", "post-ack"]);
 
-export type MiddlewareScope = "all" | "execute";
+export type MiddlewarePhase = typeof MiddlewarePhase.Type;
+
+export const MiddlewareScope = Schema.Literals(["all", "execute"]);
+
+export type MiddlewareScope = typeof MiddlewareScope.Type;
 
 export interface MiddlewareDefinition<
   ContextInput = Invocation,
@@ -184,11 +188,15 @@ export const partitionMiddlewareByPhase = <ContextInput, E, R>(
   const postAck: Array<AnyMiddleware<ContextInput, E, R>> = [];
 
   for (const middleware of middlewares) {
-    if (middleware.phase === "pre-ack") {
-      preAck.push(middleware);
-    } else {
-      postAck.push(middleware);
-    }
+    Match.value(middleware.phase).pipe(
+      Match.when("pre-ack", () => {
+        preAck.push(middleware);
+      }),
+      Match.when("post-ack", () => {
+        postAck.push(middleware);
+      }),
+      Match.exhaustive,
+    );
   }
 
   return { preAck, postAck };

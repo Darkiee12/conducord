@@ -289,12 +289,12 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
         }),
     });
 
-    const modGroup = CommandGroup.make({
+    const modGroup = CommandGroup.fromMeta({
       name: "mod",
       meta: rootMeta,
       subcommands: [
         Command.bindName(unboundKick, "kick"),
-        SubcommandGroup.make({
+        SubcommandGroup.fromMeta({
           name: "role",
           meta: roleMeta,
           subcommands: [Command.bindName(unboundRoleAdd, "add")],

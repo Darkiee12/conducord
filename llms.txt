@@ -23,9 +23,9 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
   - Default `ackPolicy`: `"Immediate"`. Supports static `"Immediate" | "Defer" | "DeferEphemeral" | "DeferUpdate"` or a dynamic `(invocation) => Effect.Effect<AckPolicy, E, AckR>` function resolved after `pre-ack` middleware.
   - Options use `CommandOption.string`, `CommandOption.integer`, `CommandOption.number`, `CommandOption.boolean`, `CommandOption.user`, `CommandOption.channel`, `CommandOption.role`, `CommandOption.mentionable`, `CommandOption.attachment`.
   - Options with `autocomplete: true` (string/integer/number, mutually exclusive with `choices`) require a matching handler in `autocomplete: { [optionName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>, E, AutoR> }`. Results are automatically sanitized (<=25 choices, <=100 chars, finite numbers) and fail-soft to `[]` on error/timeout.
-- `CommandGroup.make({ name, description, subcommands?, groups?, middleware?, defaultMemberPermissions?, contexts?, integrationTypes?, nsfw?, nameLocalizations?, descriptionLocalizations? })` and `CommandGroup.meta({ description, ... })`
+- `CommandGroup.make({ name, description, subcommands, ... })`, `CommandGroup.fromMeta({ name, meta, subcommands })`, and `CommandGroup.meta({ description, middleware?, defaultMemberPermissions?, contexts?, integrationTypes?, nsfw?, nameLocalizations?, descriptionLocalizations? })`
   - Composes depth-2 (`/mod ban`) and depth-3 (`/mod role add`) slash command trees.
-- `SubcommandGroup.make({ name, description, subcommands, middleware?, nameLocalizations?, descriptionLocalizations? })` and `SubcommandGroup.meta({ description, ... })`
+- `SubcommandGroup.make({ name, description, subcommands, ... })`, `SubcommandGroup.fromMeta({ name, meta, subcommands })`, and `SubcommandGroup.meta({ description, middleware?, nameLocalizations?, descriptionLocalizations? })`
   - Defines depth-3 subcommand groups inside a `CommandGroup`.
 - `Action.make({ id?, routePath?, params?, ackPolicy?, middleware?, handler })`
   - Default `ackPolicy`: `"DeferUpdate"`. Supports static or dynamic `ackPolicy`.

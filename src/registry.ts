@@ -1,7 +1,8 @@
-import { Effect, HashSet, Option } from "effect";
+import { Effect, HashSet, Option, Schema } from "effect";
 import { GatewayEventBitSet, type GatewayEventTag } from "effecord/model/gateway";
 import type { CreateApplicationCommandBody } from "effecord/rest";
 import type { Invocation } from "#bot/invocation";
+import { SlashCommandName } from "#bot/metadata";
 import {
   filterAutocompleteMiddleware,
   partitionMiddlewareByPhase,
@@ -28,7 +29,7 @@ import type {
 } from "#bot/primitives";
 import { CommandHierarchyError, RouteCollisionError, type CustomIdDecodeError } from "#errors";
 
-const SLASH_SLUG_PATTERN = /^[a-z0-9_-]{1,32}$/;
+const isValidSlashCommandName = Schema.is(SlashCommandName);
 
 const MAX_CHILDREN_PER_GROUP = 25;
 
@@ -147,11 +148,11 @@ const validateLeafInGroup = <E, R, AckR, AutoR>(
   path: string,
   leaf: LeafCommandRouteDefinition<E, R, AckR, AutoR>,
 ): Effect.Effect<void, CommandHierarchyError> => {
-  if (!SLASH_SLUG_PATTERN.test(leaf.name)) {
+  if (!isValidSlashCommandName(leaf.name)) {
     return Effect.fail(
       new CommandHierarchyError({
         path,
-        reason: `Subcommand name "${leaf.name}" must be 1-32 lowercase characters matching /^[a-z0-9_-]{1,32}$/.`,
+        reason: `Subcommand name "${leaf.name}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
       }),
     );
   }
@@ -181,10 +182,10 @@ const validateCommandGroup = <E, R, AckR, AutoR>(
   group: CommandGroupRouteDefinition<E, R, AckR, AutoR>,
 ): Effect.Effect<void, CommandHierarchyError> =>
   Effect.gen(function* () {
-    if (!SLASH_SLUG_PATTERN.test(group.name)) {
+    if (!isValidSlashCommandName(group.name)) {
       return yield* new CommandHierarchyError({
         path: group.name,
-        reason: `Command group name "${group.name}" must be 1-32 lowercase characters matching /^[a-z0-9_-]{1,32}$/.`,
+        reason: `Command group name "${group.name}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
       });
     }
 
@@ -210,10 +211,10 @@ const validateCommandGroup = <E, R, AckR, AutoR>(
       if (child.kind === "SubcommandGroup") {
         const subGroupPath = `${group.name}/${child.name}`;
 
-        if (!SLASH_SLUG_PATTERN.test(child.name)) {
+        if (!isValidSlashCommandName(child.name)) {
           return yield* new CommandHierarchyError({
             path: subGroupPath,
-            reason: `Subcommand group name "${child.name}" must be 1-32 lowercase characters matching /^[a-z0-9_-]{1,32}$/.`,
+            reason: `Subcommand group name "${child.name}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
           });
         }
 

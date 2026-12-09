@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 - **Subcommand Trees & File-Based Tree-Walking Codegen**:
-  - `CommandGroup.make` / `CommandGroup.meta` and `SubcommandGroup.make` / `SubcommandGroup.meta` for depth-2 (`/mod wordcount`) and depth-3 (`/mod role add`) slash command hierarchies.
+  - `CommandGroup.make` / `CommandGroup.fromMeta` / `CommandGroup.meta` and `SubcommandGroup.make` / `SubcommandGroup.fromMeta` / `SubcommandGroup.meta` for depth-2 (`/mod wordcount`) and depth-3 (`/mod role add`) slash command hierarchies.
   - `Command.bindName` for binding filename-derived slash command names while preserving context-menu names.
   - Tree-walking `RouteCodegen` across `src/routes/bot/commands/` (up to 3 levels via `_group.ts` / `_group.tsx`), plus `CommandHierarchyError` validation and `CommandSync` support for `CommandGroupRoute` manifests.
 - **Typed Autocomplete Interactions**:

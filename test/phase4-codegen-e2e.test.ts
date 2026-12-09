@@ -135,7 +135,7 @@ describe("Phase 4: Tree-Walking Codegen, CLI Sync & E2E Integration", () => {
         expect(result.botManifestContent).toContain("meta: botGroupMeta2,");
         expect(result.botManifestContent).toContain('name: "util",');
         expect(result.botManifestContent).toContain('description: "util commands",');
-        expect(result.botManifestContent).toContain("SubcommandGroup.make({");
+        expect(result.botManifestContent).toContain("SubcommandGroup.fromMeta({");
         expect(result.botManifestContent).toContain('name: "roles",');
         expect(result.botManifestContent).toContain("meta: botGroupMeta1,");
         expect(result.botManifestContent).not.toContain("empty-folder");
@@ -217,7 +217,7 @@ describe("Phase 4: Tree-Walking Codegen, CLI Sync & E2E Integration", () => {
         );
 
         yield* Effect.promise(() =>
-          expectHierarchyError(RouteCodegen.generate(invalidSlug), "must match"),
+          expectHierarchyError(RouteCodegen.generate(invalidSlug), "slashcommandname"),
         );
 
         const overflowFiles = Array.from(
