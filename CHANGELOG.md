@@ -4,6 +4,14 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-10
+
+### Added
+- **Invocation Locales & Effectful `onError`**: Exposed `locale` and `guildLocale` on interaction invocations and allowed `onError` handlers to return `Effect`s with service dependencies.
+- **Worker `scheduled` Hook**: Added Cloudflare Workers `scheduled` handler support on `WorkerHandler.make`.
+- **GitHub Release Tarball (`.tgz`) Distribution**: Updated `.github/workflows/release.yml` to run `bun pm pack` and attach `conducord-<version>.tgz` (with prebuilt `dist/*.js`, `dist/*.d.ts`, and `dist/lint/recommended.json`) directly to GitHub Releases so consumers can install without npm or local build steps.
+- **Repository Agent Guide**: Added `AGENTS.md` for contributor and coding-agent workflows.
+
 ## [0.4.0] - 2026-12-09
 
 ### Breaking Changes
