@@ -1,4 +1,4 @@
-import { Data, Effect, HashMap, Option } from "effect";
+import { Data, Effect, HashMap, Option, Record as EffectRecord } from "effect";
 import type {
   NumericOptionChoice,
   ResolvedAttachmentOption,
@@ -725,21 +725,51 @@ const compileSingleOption = (
   }
 };
 
-export const compileCommandOptions = (
-  options: Option.Option<CommandOptionsSchema>,
-): ReadonlyArray<ApplicationCommandOption> =>
-  Option.match(options, {
-    onNone: () => [],
-    onSome: (schema) => {
-      const compiled: Array<ApplicationCommandOption> = [];
+export interface CompiledCommandOptionEntry {
+  readonly name: string;
+  readonly descriptor: AnyCommandOptionDescriptor;
+  readonly discordOption: ApplicationCommandOption;
+}
 
-      for (const [name, descriptor] of Object.entries(schema)) {
-        compiled.push(compileSingleOption(name, descriptor));
+export interface CompiledCommandOptions<Opts extends CommandOptionsSchema = CommandOptionsSchema> {
+  readonly _schema?: Opts;
+  readonly entries: ReadonlyArray<CompiledCommandOptionEntry>;
+  readonly discordOptions: ReadonlyArray<ApplicationCommandOption>;
+}
+
+const EMPTY_ENTRIES: ReadonlyArray<CompiledCommandOptionEntry> = [];
+const EMPTY_DISCORD_OPTIONS: ReadonlyArray<ApplicationCommandOption> = [];
+
+export const emptyCompiledCommandOptions = <
+  Opts extends CommandOptionsSchema = CommandOptionsSchema,
+>(): CompiledCommandOptions<Opts> => ({
+  entries: EMPTY_ENTRIES,
+  discordOptions: EMPTY_DISCORD_OPTIONS,
+});
+
+export const compileOptionsSchema = <Opts extends CommandOptionsSchema>(
+  options: Option.Option<Opts>,
+): CompiledCommandOptions<Opts> =>
+  Option.match(options, {
+    onNone: () => emptyCompiledCommandOptions<Opts>(),
+    onSome: (schema) => {
+      const entries: Array<CompiledCommandOptionEntry> = [];
+      const discordOptions: Array<ApplicationCommandOption> = [];
+
+      for (const [name, descriptor] of EffectRecord.toEntries(schema)) {
+        const discordOption = compileSingleOption(name, descriptor);
+
+        entries.push({ name, descriptor, discordOption });
+        discordOptions.push(discordOption);
       }
 
-      return compiled;
+      return { entries, discordOptions };
     },
   });
+
+export const compileCommandOptions = (
+  options: Option.Option<CommandOptionsSchema>,
+): ReadonlyArray<ApplicationCommandOption> => compileOptionsSchema(options).discordOptions;
 
 type AnyBaseOptionValue =
   | string
@@ -771,6 +801,58 @@ const matchOptionValue = (
       descriptor.kind === "attachment" ? Option.some(value) : Option.none(),
   });
 
+export function extractCompiledSlashOptions<Opts extends CommandOptionsSchema>(
+  rawOptions: SlashOptionMap,
+  compiled: CompiledCommandOptions<Opts>,
+): Effect.Effect<InferCommandOptions<Opts>, SlashOptionError>;
+export function extractCompiledSlashOptions(
+  rawOptions: SlashOptionMap,
+  compiled: CompiledCommandOptions,
+): Effect.Effect<{ readonly [K: string]: ExtractedOptionValue }, SlashOptionError> {
+  if (compiled.entries.length === 0) {
+    return Effect.succeed({});
+  }
+
+  return Effect.suspend(() => {
+    const extracted = EffectRecord.empty<string, ExtractedOptionValue>();
+
+    for (const { name, descriptor } of compiled.entries) {
+      const rawOption = HashMap.get(rawOptions, name);
+      const matched = Option.flatMap(rawOption, (raw) => matchOptionValue(descriptor, raw));
+
+      if (descriptor.required) {
+        if (Option.isNone(matched)) {
+          return Effect.fail(
+            new SlashOptionError({
+              optionName: name,
+              expectedKind: descriptor.kind,
+              reason: Option.isNone(rawOption)
+                ? `Missing required slash option: ${name}`
+                : `Slash option ${name} did not match expected type ${descriptor.kind}`,
+            }),
+          );
+        }
+
+        extracted[name] = matched.value;
+      } else {
+        if (Option.isSome(rawOption) && Option.isNone(matched)) {
+          return Effect.fail(
+            new SlashOptionError({
+              optionName: name,
+              expectedKind: descriptor.kind,
+              reason: `Slash option ${name} did not match expected type ${descriptor.kind}`,
+            }),
+          );
+        }
+
+        extracted[name] = matched;
+      }
+    }
+
+    return Effect.succeed(extracted);
+  });
+}
+
 export function extractSlashOptions<Opts extends CommandOptionsSchema>(
   rawOptions: SlashOptionMap,
   schema: Option.Option<Opts>,
@@ -779,48 +861,35 @@ export function extractSlashOptions(
   rawOptions: SlashOptionMap,
   schema: Option.Option<CommandOptionsSchema>,
 ): Effect.Effect<{ readonly [K: string]: ExtractedOptionValue }, SlashOptionError> {
-  return Option.match(schema, {
-    onNone: () => Effect.succeed({}),
-    onSome: (opts) =>
-      Effect.suspend(() => {
-        const entries: Array<[string, ExtractedOptionValue]> = [];
+  return extractCompiledSlashOptions(rawOptions, compileOptionsSchema(schema));
+}
 
-        for (const [name, descriptor] of Object.entries(opts)) {
-          const rawOption = HashMap.get(rawOptions, name);
-          const matched = Option.flatMap(rawOption, (raw) => matchOptionValue(descriptor, raw));
+type ExtractedAutocompleteOptionsMap = {
+  readonly [K: string]: Option.Option<AnyBaseOptionValue>;
+};
 
-          if (descriptor.required) {
-            if (Option.isNone(matched)) {
-              return Effect.fail(
-                new SlashOptionError({
-                  optionName: name,
-                  expectedKind: descriptor.kind,
-                  reason: Option.isNone(rawOption)
-                    ? `Missing required slash option: ${name}`
-                    : `Slash option ${name} did not match expected type ${descriptor.kind}`,
-                }),
-              );
-            }
+export function extractCompiledAutocompleteOptions<Opts extends CommandOptionsSchema>(
+  rawOptions: SlashOptionMap,
+  compiled: CompiledCommandOptions<Opts>,
+): InferAutocompleteOptions<Opts>;
 
-            entries.push([name, matched.value]);
-          } else {
-            if (Option.isSome(rawOption) && Option.isNone(matched)) {
-              return Effect.fail(
-                new SlashOptionError({
-                  optionName: name,
-                  expectedKind: descriptor.kind,
-                  reason: `Slash option ${name} did not match expected type ${descriptor.kind}`,
-                }),
-              );
-            }
+export function extractCompiledAutocompleteOptions(
+  rawOptions: SlashOptionMap,
+  compiled: CompiledCommandOptions,
+): ExtractedAutocompleteOptionsMap {
+  if (compiled.entries.length === 0) {
+    return {};
+  }
 
-            entries.push([name, matched]);
-          }
-        }
+  const extracted = EffectRecord.empty<string, Option.Option<AnyBaseOptionValue>>();
 
-        return Effect.succeed(Object.fromEntries(entries));
-      }),
-  });
+  for (const { name, descriptor } of compiled.entries) {
+    extracted[name] = Option.flatMap(HashMap.get(rawOptions, name), (raw) =>
+      matchOptionValue(descriptor, raw),
+    );
+  }
+
+  return extracted;
 }
 
 export function extractAutocompleteOptions<Opts extends CommandOptionsSchema>(
@@ -831,21 +900,7 @@ export function extractAutocompleteOptions(
   rawOptions: SlashOptionMap,
   schema: Option.Option<CommandOptionsSchema>,
 ): { readonly [K: string]: Option.Option<AnyBaseOptionValue> } {
-  return Option.match(schema, {
-    onNone: () => ({}),
-    onSome: (opts) => {
-      const entries: Array<[string, Option.Option<AnyBaseOptionValue>]> = [];
-
-      for (const [name, descriptor] of Object.entries(opts)) {
-        const rawOption = HashMap.get(rawOptions, name);
-        const matched = Option.flatMap(rawOption, (raw) => matchOptionValue(descriptor, raw));
-
-        entries.push([name, matched]);
-      }
-
-      return Object.fromEntries(entries);
-    },
-  });
+  return extractCompiledAutocompleteOptions(rawOptions, compileOptionsSchema(schema));
 }
 
 export const CommandOption = {

@@ -690,7 +690,7 @@ const correlationFieldsFor = (interaction: Interaction, routeKey: string): Corre
     ["route_key", routeKey],
   );
 
-  if ("guildId" in interaction) {
+  if (interaction.type !== InteractionType.enums.Ping) {
     Option.match(Option.fromUndefinedOr(interaction.guildId), {
       onNone: () => {},
       onSome: (guildId) => {

@@ -6,6 +6,7 @@ import {
   Match,
   Option,
   Predicate,
+  Record as EffectRecord,
   Schema,
 } from "effect";
 import type { ApplicationIntegrationType } from "effecord/model/application";
@@ -42,13 +43,15 @@ import {
   type PreAckMiddlewareProvides,
 } from "#bot/middleware";
 import {
-  compileCommandOptions,
-  extractAutocompleteOptions,
-  extractSlashOptions,
+  compileOptionsSchema,
+  emptyCompiledCommandOptions,
+  extractCompiledAutocompleteOptions,
+  extractCompiledSlashOptions,
   type AutocompleteChoiceFor,
   type AutocompleteFocusedValue,
   type AutocompleteOptionKeys,
   type CommandOptionsSchema,
+  type CompiledCommandOptions,
   type InferAutocompleteOptions,
   type InferCommandOptions,
   type SlashOptionError,
@@ -554,7 +557,7 @@ const compileCommandBodies = (
   name: string,
   description: string,
   triggers: TriggerTuple,
-  options: Option.Option<CommandOptionsSchema>,
+  compiledOptions: CompiledCommandOptions,
   metadata: NormalizedCommandMetadata,
   defaults: Option.Option<CommandDefaults>,
 ): ReadonlyArray<CreateApplicationCommandBody> => {
@@ -567,12 +570,12 @@ const compileCommandBodies = (
           type: typeof ApplicationCommandType.enums.ChatInput;
           name: string;
           description: string;
-          options: ReturnType<typeof compileCommandOptions>;
+          options: ReadonlyArray<ApplicationCommandOption>;
         } = {
           type: ApplicationCommandType.enums.ChatInput,
           name,
           description,
-          options: compileCommandOptions(options),
+          options: compiledOptions.discordOptions,
         };
 
         applyCommandMetadata(body, metadata, defaults, true);
@@ -634,10 +637,10 @@ interface MutableSubcommandGroupOption {
 const buildSubcommandOption = (
   name: string,
   description: string,
-  options: Option.Option<CommandOptionsSchema>,
+  compiledOptions: CompiledCommandOptions,
   metadata: NormalizedCommandMetadata,
 ): ApplicationCommandOption => {
-  const compiled = compileCommandOptions(options);
+  const compiled = compiledOptions.discordOptions;
 
   const option: MutableSubcommandOption = {
     type: ApplicationCommandOptionType.enums.SubCommand,
@@ -777,17 +780,6 @@ type RawAutocompleteHandler<AutoE, AutoR> = (context: {
   readonly invocation: AutocompleteInvocationValue;
 }) => Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>, AutoE, AutoR>;
 
-const lookupAutocompleteHandler = <AutoE, AutoR>(
-  handlers: Record<string, RawAutocompleteHandler<AutoE, AutoR>>,
-  optionName: string,
-): Option.Option<RawAutocompleteHandler<AutoE, AutoR>> => {
-  if (!Object.hasOwn(handlers, optionName)) {
-    return Option.none();
-  }
-
-  return Option.fromUndefinedOr(handlers[optionName]);
-};
-
 const deriveCommandRouteScope = (
   triggers: TriggerTuple,
   metadata: NormalizedCommandMetadata,
@@ -801,12 +793,14 @@ const buildCommandRoute = <E, R, AckR, AutoE, AutoR, MwE, MwR, Opts extends Comm
   name: string,
   description: string,
   triggers: TriggerTuple,
-  optionsSchema: Option.Option<Opts>,
+  compiledOptions: CompiledCommandOptions<Opts>,
   metadata: NormalizedCommandMetadata,
   resolveAckPolicy: AckPolicyResolver<AckPolicy, E, AckR>,
   middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   handler: (context: CommandHandlerContext<Opts>) => Effect.Effect<void, E, R>,
-  autocompleteHandlers: Option.Option<Record<string, RawAutocompleteHandler<AutoE, AutoR>>>,
+  autocompleteHandlers: Option.Option<
+    HashMap.HashMap<string, RawAutocompleteHandler<AutoE, AutoR>>
+  >,
 ): CommandRouteDefinition<
   E | AutoE | MwE,
   Exclude<R | MwR, AllResponders>,
@@ -822,10 +816,10 @@ const buildCommandRoute = <E, R, AckR, AutoE, AutoR, MwE, MwR, Opts extends Comm
   const toCreateApplicationCommandBodies = (
     defaults: Option.Option<CommandDefaults> = Option.none(),
   ): ReadonlyArray<CreateApplicationCommandBody> =>
-    compileCommandBodies(name, description, triggers, optionsSchema, metadata, defaults);
+    compileCommandBodies(name, description, triggers, compiledOptions, metadata, defaults);
 
   const toSubcommandOption = (): ApplicationCommandOption =>
-    buildSubcommandOption(name, description, optionsSchema, metadata);
+    buildSubcommandOption(name, description, compiledOptions, metadata);
 
   const execute = (
     invocation: Invocation,
@@ -833,14 +827,15 @@ const buildCommandRoute = <E, R, AckR, AutoE, AutoR, MwE, MwR, Opts extends Comm
   ): Effect.Effect<void, E | AutoE | MwE | SlashOptionError, Exclude<R | MwR, AllResponders>> => {
     const terminal: Effect.Effect<void, E | SlashOptionError, R> = Match.value(invocation).pipe(
       Match.tag("SlashInvocation", (slash) =>
-        extractSlashOptions(slash.options, optionsSchema).pipe(
+        extractCompiledSlashOptions(slash.options, compiledOptions).pipe(
           Effect.flatMap((extracted) => handler({ invocation, options: extracted })),
         ),
       ),
       Match.orElse(() =>
-        extractSlashOptions<Opts>(HashMap.empty(), Option.none()).pipe(
-          Effect.flatMap((extracted) => handler({ invocation, options: extracted })),
-        ),
+        extractCompiledSlashOptions<Opts>(
+          HashMap.empty(),
+          emptyCompiledCommandOptions<Opts>(),
+        ).pipe(Effect.flatMap((extracted) => handler({ invocation, options: extracted }))),
       ),
     );
 
@@ -863,13 +858,16 @@ const buildCommandRoute = <E, R, AckR, AutoE, AutoR, MwE, MwR, Opts extends Comm
       invocation: AutocompleteInvocationValue,
     ) => Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>, E | AutoE | MwE, AutoR | MwR>
   > = Option.map(autocompleteHandlers, (handlers) => (invocation) => {
-    const matchedHandler = lookupAutocompleteHandler(handlers, invocation.focusedOptionName);
+    const matchedHandler = HashMap.get(handlers, invocation.focusedOptionName);
 
     if (Option.isNone(matchedHandler)) {
       return Effect.succeed([]);
     }
 
-    const extractedOptions = extractAutocompleteOptions(invocation.options, optionsSchema);
+    const extractedOptions = extractCompiledAutocompleteOptions(
+      invocation.options,
+      compiledOptions,
+    );
 
     return matchedHandler.value({
       focused: invocation.focusedOptionValue,
@@ -898,11 +896,15 @@ const buildCommandRoute = <E, R, AckR, AutoE, AutoR, MwE, MwR, Opts extends Comm
 
 function normalizeAutocompleteHandlers<Opts extends CommandOptionsSchema, AutoE, AutoR>(
   raw: AutocompleteHandlersMap<Opts, unknown, unknown> | undefined,
-): Option.Option<Record<string, RawAutocompleteHandler<AutoE, AutoR>>>;
+): Option.Option<HashMap.HashMap<string, RawAutocompleteHandler<AutoE, AutoR>>>;
 function normalizeAutocompleteHandlers<AutoE, AutoR>(
   raw: Record<string, RawAutocompleteHandler<AutoE, AutoR>> | undefined,
-): Option.Option<Record<string, RawAutocompleteHandler<AutoE, AutoR>>> {
-  return Option.fromUndefinedOr(raw);
+): Option.Option<HashMap.HashMap<string, RawAutocompleteHandler<AutoE, AutoR>>> {
+  return Option.flatMap(Option.fromUndefinedOr(raw), (record) => {
+    const map = HashMap.fromIterable(EffectRecord.toEntries(record));
+
+    return HashMap.isEmpty(map) ? Option.none() : Option.some(map);
+  });
 }
 
 function makeCommand<
@@ -1097,7 +1099,7 @@ function makeCommand<
     "Immediate",
   );
 
-  const optionsSchema = Option.fromUndefinedOr(config.options);
+  const compiledOptions = compileOptionsSchema(Option.fromUndefinedOr(config.options));
 
   const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
     Option.fromUndefinedOr(config.middleware),
@@ -1127,7 +1129,7 @@ function makeCommand<
       explicitName.value,
       config.description,
       triggers,
-      optionsSchema,
+      compiledOptions,
       metadata,
       resolveAckPolicy,
       middleware,
@@ -1156,7 +1158,7 @@ function makeCommand<
         name,
         config.description,
         DEFAULT_TRIGGERS,
-        optionsSchema,
+        compiledOptions,
         metadata,
         resolveAckPolicy,
         middleware,
