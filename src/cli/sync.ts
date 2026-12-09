@@ -42,7 +42,7 @@ const decodeApplicationId = Schema.decodeUnknownEffect(ApplicationId);
 const decodeGuildId = Schema.decodeUnknownEffect(GuildId);
 
 const BotRouteTagSchema = Schema.Struct({
-  kind: Schema.Literals(["CommandRoute", "ActionRoute", "EventRoute"]),
+  kind: Schema.Literals(["CommandRoute", "CommandGroupRoute", "ActionRoute", "EventRoute"]),
 });
 
 const isBotRouteRecord = Schema.is(BotRouteTagSchema);
@@ -203,6 +203,10 @@ export const CommandSync = {
         onSome: (path) => loadAppCommands(path),
         onNone: () =>
           Effect.gen(function* () {
+            yield* Effect.logWarning(
+              "Syncing from raw --manifest without --app: commandDefaults and plugin-contributed commands are not applied. Prefer --app <path> for full application sync.",
+            );
+
             const routes = yield* loadManifestRoutes(
               Option.getOrElse(manifestPath, () => DEFAULT_MANIFEST_PATH),
             );

@@ -2,7 +2,7 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Console, Data, Effect, Option, Schema } from "effect";
-import type { RouteCollisionError } from "#errors";
+import type { CommandHierarchyError, RouteCollisionError } from "#errors";
 import { type CodegenIoError, RouteCodegen } from "./generate";
 import { InitTemplate, renderTemplateFiles } from "./templates/index";
 
@@ -163,7 +163,10 @@ const writeTemplateFiles = (
 
 export const scaffoldProject = (
   options: ProjectInitOptions,
-): Effect.Effect<ProjectInitResult, InitCliError | CodegenIoError | RouteCollisionError> =>
+): Effect.Effect<
+  ProjectInitResult,
+  InitCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError
+> =>
   Effect.gen(function* () {
     const cwd = Option.getOrElse(Option.fromUndefinedOr(options.cwd), () => process.cwd());
     const targetDir = resolve(cwd, options.dir);
@@ -191,7 +194,10 @@ export const scaffoldProject = (
 
 export const runInit = (
   options: ProjectInitOptions,
-): Effect.Effect<ProjectInitResult, InitCliError | CodegenIoError | RouteCollisionError> =>
+): Effect.Effect<
+  ProjectInitResult,
+  InitCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError
+> =>
   Effect.gen(function* () {
     const result = yield* scaffoldProject(options);
 
