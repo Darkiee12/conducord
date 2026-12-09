@@ -8,6 +8,7 @@ import type {
   ResolvedUserOption,
 } from "effecord/interactions";
 import {
+  InteractionType,
   interactionContext,
   type ApplicationCommandAutocompleteInteraction,
   type ApplicationCommandInteraction,
@@ -39,11 +40,21 @@ export type SlashOptionMap = HashMap.HashMap<string, SlashOptionValue>;
 export interface InvocationInstallMetadata {
   readonly context: Option.Option<InteractionContextType>;
   readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
+  readonly locale: Option.Option<string>;
+  readonly guildLocale: Option.Option<string>;
 }
 
 export const invocationInstallMetadata = (interaction: Interaction): InvocationInstallMetadata => ({
   context: interactionContext(interaction),
   authorizingIntegrationOwners: Option.fromUndefinedOr(interaction.authorizingIntegrationOwners),
+  locale:
+    interaction.type === InteractionType.enums.Ping
+      ? Option.none()
+      : Option.fromUndefinedOr(interaction.locale),
+  guildLocale:
+    interaction.type === InteractionType.enums.Ping
+      ? Option.none()
+      : Option.fromUndefinedOr(interaction.guildLocale),
 });
 
 export type Invocation = Data.TaggedEnum<{
