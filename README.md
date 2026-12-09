@@ -264,7 +264,7 @@ const edge = HttpEdge.fromApp(app, {
 export default { fetch: edge.fetch };
 ```
 
-Browser (`conducord/client`):
+Non-Effect browser dashboards (`conducord/client`, zero Effect runtime; Effect clients can use `effect/rpc`'s `RpcClient.make` directly):
 
 ```ts
 import { Client } from "conducord/client";

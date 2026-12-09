@@ -44,7 +44,6 @@ import {
   type ModalSubmitInteraction,
   type ResolvedData,
 } from "effecord/model/interaction";
-import type { AllowedMentions } from "effecord/model/message";
 import { DiscordRest, type CreateInteractionResponseBody, type UploadFile } from "effecord/rest";
 import { actionKindLabel, selectKindComponentType, type ActionKind } from "#bot/action";
 import {
@@ -58,6 +57,7 @@ import type { SlashOptionError } from "#bot/options";
 import type { AutocompleteInvocationValue, CommandTrigger } from "#bot/command";
 import type { AckPolicy, AllResponders } from "#bot/primitives";
 import {
+  AllowedMentionsPolicy,
   DeferredResponder,
   FollowupResponder,
   InitialResponder,
@@ -124,7 +124,7 @@ export interface DispatcherOptions<E = never> {
   readonly onError?: ErrorFormatter<E>;
   readonly followupAdapter?: (interaction: Interaction) => FollowupAdapter;
   readonly autocompleteTimeoutMs?: number;
-  readonly defaultAllowedMentions?: Option.Option<AllowedMentions>;
+  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
 }
 
 interface InitialResponderPair {
@@ -186,7 +186,7 @@ const formatFallbackError = <E>(
 
 const toEphemeralResponsePayload = (
   rawInput: FollowupEditInput,
-  defaultAllowedMentions: Option.Option<AllowedMentions>,
+  defaultAllowedMentions: AllowedMentionsPolicy,
 ): InitialResponsePayload => {
   const input = normalizeFollowupEditPayload(rawInput, defaultAllowedMentions);
 
@@ -589,7 +589,7 @@ const makeInitialResponders = (
   responseRef: Ref.Ref<Option.Option<InitialResponsePayload>>,
   trigger: string,
   allowUpdate: boolean,
-  defaultAllowedMentions: Option.Option<AllowedMentions>,
+  defaultAllowedMentions: AllowedMentionsPolicy,
 ): InitialResponderPair => {
   const setOnce = (payload: InitialResponsePayload): Effect.Effect<void, AckPolicyViolationError> =>
     Ref.modify(responseRef, (current) =>
@@ -638,7 +638,7 @@ const makeInitialResponders = (
 const makeDeferredResponders = (
   interaction: Interaction,
   adapter: Option.Option<(interaction: Interaction) => FollowupAdapter>,
-  defaultAllowedMentions: Option.Option<AllowedMentions>,
+  defaultAllowedMentions: AllowedMentionsPolicy,
 ): DeferredResponderPair =>
   Option.match(adapter, {
     onSome: (resolveAdapter) => {
@@ -1289,8 +1289,9 @@ export const InteractionDispatcher = {
     const onError = Option.fromUndefinedOr(options.onError);
     const configuredAdapter = Option.fromUndefinedOr(options.followupAdapter);
 
-    const defaultAllowedMentions = Option.flatten(
+    const defaultAllowedMentions = Option.getOrElse(
       Option.fromUndefinedOr(options.defaultAllowedMentions),
+      () => AllowedMentionsPolicy.Unrestricted(),
     );
 
     const autocompleteTimeoutMs = Option.getOrElse(

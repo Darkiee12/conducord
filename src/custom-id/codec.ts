@@ -316,7 +316,9 @@ export const Base62 = {
   decode: decodeBase62,
 } as const;
 
-export type SelectKind = "string" | "user" | "role" | "channel" | "mentionable";
+export const SelectKind = Schema.Literals(["string", "user", "role", "channel", "mentionable"]);
+
+export type SelectKind = typeof SelectKind.Type;
 
 export type ButtonCustomId = string & Brand.Brand<"ButtonCustomId">;
 

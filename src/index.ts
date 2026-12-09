@@ -25,6 +25,7 @@ export {
   CommandGroup,
   CommandRouteScope,
   CommandTrigger,
+  DefaultMemberPermissionsPolicy,
   SubcommandGroup,
   type AutocompleteHandlerContext,
   type AutocompleteHandlersMap,
@@ -184,6 +185,7 @@ export {
 } from "#bot/primitives";
 
 export {
+  AllowedMentionsPolicy,
   DEFAULT_ALLOWED_MENTIONS,
   DeferredResponder,
   FollowupResponder,
@@ -223,7 +225,7 @@ export {
   type DecodedCustomId,
   type ModalCustomId,
   type SelectCustomId,
-  type SelectKind,
+  SelectKind,
 } from "#custom-id/codec";
 
 export {

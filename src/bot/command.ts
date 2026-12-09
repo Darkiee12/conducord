@@ -1,10 +1,12 @@
 import {
   Array as Arr,
+  Data,
   Effect,
   HashMap,
   type Layer,
   Match,
   Option,
+  Predicate,
   Record as EffectRecord,
   Schema,
 } from "effect";
@@ -156,6 +158,28 @@ type AutocompleteMapRequirements<AutoMap> = [AutoMap] extends [undefined]
         : never;
     }[keyof AutoMap];
 
+export type DefaultMemberPermissionsPolicy = Data.TaggedEnum<{
+  readonly Inherit: {};
+  readonly Public: {};
+  readonly Restricted: { readonly permissions: PermissionFlags };
+}>;
+
+export const DefaultMemberPermissionsPolicy = Data.taggedEnum<DefaultMemberPermissionsPolicy>();
+
+const toDefaultMemberPermissionsPolicy = (
+  value: PermissionFlags | null | undefined,
+): DefaultMemberPermissionsPolicy => {
+  if (Predicate.isUndefined(value)) {
+    return DefaultMemberPermissionsPolicy.Inherit();
+  }
+
+  if (Predicate.isNull(value)) {
+    return DefaultMemberPermissionsPolicy.Public();
+  }
+
+  return DefaultMemberPermissionsPolicy.Restricted({ permissions: value });
+};
+
 export interface CommandDefaults {
   readonly integrationTypes?: ReadonlyArray<ApplicationIntegrationType>;
   readonly contexts?: ReadonlyArray<InteractionContextType>;
@@ -175,7 +199,7 @@ export interface CommandTopLevelMetadata extends CommandDefaults, CommandLocaliz
 export interface NormalizedCommandMetadata {
   readonly integrationTypes: Option.Option<ReadonlyArray<ApplicationIntegrationType>>;
   readonly contexts: Option.Option<ReadonlyArray<InteractionContextType>>;
-  readonly defaultMemberPermissions: Option.Option<PermissionFlags | null>;
+  readonly defaultMemberPermissions: DefaultMemberPermissionsPolicy;
   readonly nsfw: Option.Option<boolean>;
   readonly registration: Option.Option<CommandRegistration>;
   readonly nameLocalizations: Option.Option<LocalizationMap>;
@@ -197,7 +221,7 @@ export const normalizeCommandMetadata = (
 ): NormalizedCommandMetadata => ({
   integrationTypes: Option.fromUndefinedOr(metadata.integrationTypes),
   contexts: Option.fromUndefinedOr(metadata.contexts),
-  defaultMemberPermissions: Option.fromUndefinedOr(metadata.defaultMemberPermissions),
+  defaultMemberPermissions: toDefaultMemberPermissionsPolicy(metadata.defaultMemberPermissions),
   nsfw: Option.fromUndefinedOr(metadata.nsfw),
   registration: Option.fromUndefinedOr(metadata.registration),
   nameLocalizations: Option.fromUndefinedOr(metadata.nameLocalizations),
@@ -207,7 +231,7 @@ export const normalizeCommandMetadata = (
 const hasTopLevelOnlyMetadata = (metadata: NormalizedCommandMetadata): boolean =>
   Option.isSome(metadata.integrationTypes) ||
   Option.isSome(metadata.contexts) ||
-  Option.isSome(metadata.defaultMemberPermissions) ||
+  !Predicate.isTagged(metadata.defaultMemberPermissions, "Inherit") ||
   Option.isSome(metadata.nsfw) ||
   Option.isSome(metadata.registration);
 
@@ -452,14 +476,22 @@ const applyCommandMetadata = (
     },
   });
 
-  const effectiveDefaultPerms = Option.orElse(metadata.defaultMemberPermissions, () =>
-    Option.flatMap(defaults, (d) => Option.fromUndefinedOr(d.defaultMemberPermissions)),
-  );
+  const fallbackPerms = Option.match(defaults, {
+    onNone: () => DefaultMemberPermissionsPolicy.Inherit(),
+    onSome: (d) => toDefaultMemberPermissionsPolicy(d.defaultMemberPermissions),
+  });
 
-  Option.match(effectiveDefaultPerms, {
-    onNone: () => {},
-    onSome: (defaultMemberPermissions) => {
-      target.defaultMemberPermissions = defaultMemberPermissions;
+  const effectiveDefaultPerms = Predicate.isTagged(metadata.defaultMemberPermissions, "Inherit")
+    ? fallbackPerms
+    : metadata.defaultMemberPermissions;
+
+  Match.valueTags(effectiveDefaultPerms, {
+    Inherit: () => {},
+    Public: () => {
+      target.defaultMemberPermissions = null;
+    },
+    Restricted: ({ permissions }) => {
+      target.defaultMemberPermissions = permissions;
     },
   });
 

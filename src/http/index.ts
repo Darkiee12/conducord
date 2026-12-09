@@ -125,31 +125,29 @@ const hasFromAppRequestLayer = <Env, E, AppR, AppE, HttpR, HttpE, ReqR, ReqE>(
 ): args is HttpEdgeFromAppWithRequestLayerArgs<Env, E, AppR, AppE, HttpR, HttpE, ReqR, ReqE> =>
   Option.isSome(Option.fromUndefinedOr(args[1].requestLayer));
 
+const noopExecutionContext: WebFetchExecutionContext = {
+  waitUntil: () => undefined,
+};
+
 const buildRequestContext = <Env>(
   env: Env | undefined,
   executionCtx: WebFetchExecutionContext | undefined,
-): Context.Context<CloudflareEnv | CloudflareExecutionContext> => {
-  const withEnv = Context.make(CloudflareEnv, env);
+): Context.Context<CloudflareEnv | CloudflareExecutionContext> =>
+  Context.make(CloudflareEnv, env).pipe(
+    Context.add(
+      CloudflareExecutionContext,
+      Option.getOrElse(Option.fromUndefinedOr(executionCtx), () => noopExecutionContext),
+    ),
+  );
 
-  if (executionCtx !== undefined) {
-    return Context.add(withEnv, CloudflareExecutionContext, executionCtx);
-  }
-
-  const noopExecutionCtx: WebFetchExecutionContext = {
-    waitUntil: () => undefined,
-  };
-
-  return Context.add(withEnv, CloudflareExecutionContext, noopExecutionCtx);
-};
-
-function invokeWebHandlerWithContext<Ctx>(
+function callWebHandler<Ctx>(
   handler:
     | ((request: Request, context?: Context.Context<never>) => Promise<Response>)
     | ((request: Request, context: Context.Context<Ctx>) => Promise<Response>),
   request: Request,
   context: Context.Context<CloudflareEnv | CloudflareExecutionContext>,
 ): Promise<Response>;
-function invokeWebHandlerWithContext(
+function callWebHandler(
   handler: (
     request: Request,
     context: Context.Context<CloudflareEnv | CloudflareExecutionContext>,
@@ -333,9 +331,7 @@ function fromApp<
         return discordWorker.fetch(request, env, executionCtx);
       }
 
-      const context = buildRequestContext(env, executionCtx);
-
-      return invokeWebHandlerWithContext(httpWeb.handler, request, context);
+      return callWebHandler(httpWeb.handler, request, buildRequestContext(env, executionCtx));
     },
     ready: async () => {
       await Promise.all([discordWorker.ready(), httpWeb.ready()]);

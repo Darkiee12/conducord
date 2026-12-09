@@ -1,4 +1,4 @@
-import { Effect, HashSet, Option, Schema } from "effect";
+import { Effect, HashSet, Option, Predicate, Schema } from "effect";
 import { ApplicationIntegrationType } from "effecord/model/application";
 import { GatewayEventBitSet, type GatewayEventTag } from "effecord/model/gateway";
 import type { CreateApplicationCommandBody } from "effecord/rest";
@@ -466,7 +466,7 @@ function makeRouteRegistry<
 
         for (const body of compiled) {
           if (
-            body.integrationTypes !== undefined &&
+            Predicate.isNotUndefined(body.integrationTypes) &&
             body.integrationTypes.includes(ApplicationIntegrationType.enums.UserInstall)
           ) {
             return yield* new CommandHierarchyError({
@@ -486,7 +486,10 @@ function makeRouteRegistry<
 
       for (const source of registeredCommandSources) {
         for (const command of source.toCreateApplicationCommandBodies(commandDefaults)) {
-          if (filter === undefined || filter({ command, registration: source.registration })) {
+          if (
+            Predicate.isUndefined(filter) ||
+            filter({ command, registration: source.registration })
+          ) {
             bodies.push(command);
           }
         }

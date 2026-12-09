@@ -6,11 +6,11 @@ import {
   type InteractionDispatcher as EffecordInteractionDispatcher,
 } from "effecord/interactions";
 import type { GatewayEvent, GatewayEventBitSet, GatewayEventTag } from "effecord/model/gateway";
-import type { AllowedMentions } from "effecord/model/message";
 import type { DiscordRest } from "effecord/rest";
 import type { ConducordApp } from "#app";
 import type { EventRouteDefinition } from "#bot/event";
 import { InteractionDispatcher, type DispatcherOptions } from "#bot/lifecycle";
+import type { AllowedMentionsPolicy } from "#bot/responders";
 import { GatewayCapability } from "#runtime/context";
 
 export interface BotRunner<R = never, E = never> {
@@ -81,7 +81,7 @@ const buildRunnerDispatcherOptions = <E>(
   onError: Option.Option<NonNullable<DispatcherOptions<E>["onError"]>>,
   followupAdapter: Option.Option<NonNullable<DispatcherOptions<E>["followupAdapter"]>>,
   autocompleteTimeoutMs: Option.Option<number>,
-  defaultAllowedMentions: Option.Option<AllowedMentions>,
+  defaultAllowedMentions: AllowedMentionsPolicy,
 ): DispatcherOptions<E> => {
   const base: DispatcherOptions<E> = {
     defaultAllowedMentions,
@@ -119,8 +119,8 @@ export const BotRunner = {
       effectiveOnError,
       Option.fromUndefinedOr(options.followupAdapter),
       Option.fromUndefinedOr(options.autocompleteTimeoutMs),
-      Option.orElse(
-        Option.flatten(Option.fromUndefinedOr(options.defaultAllowedMentions)),
+      Option.getOrElse(
+        Option.fromUndefinedOr(options.defaultAllowedMentions),
         () => app.defaultAllowedMentions,
       ),
     );

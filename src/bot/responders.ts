@@ -1,5 +1,5 @@
-import { Context, Option, Predicate, type Effect } from "effect";
-import { isMessageBuilder } from "effecord/builders";
+import { Context, Data, Match, Option, Predicate, type Effect } from "effect";
+import { isMessageBuilder, type MessageBuilder } from "effecord/builders";
 import type {
   FollowupEditInput,
   FollowupEditOptions,
@@ -15,101 +15,99 @@ import type { AckPolicyViolationError, ResponderError } from "#errors";
 
 export const DEFAULT_ALLOWED_MENTIONS: AllowedMentions = { parse: [] };
 
+export type AllowedMentionsPolicy = Data.TaggedEnum<{
+  readonly None: {};
+  readonly Unrestricted: {};
+  readonly Custom: { readonly allowedMentions: AllowedMentions };
+}>;
+
+export const AllowedMentionsPolicy = Data.taggedEnum<AllowedMentionsPolicy>();
+
 export type RenderableMessageOptions = InteractionResponseMessageOptions;
 
 export type RenderableMessagePayload = InteractionResponseInput;
 
-const isEmptyObject = (value: InteractionResponseMessageOptions): boolean =>
-  Object.keys(value).length === 0;
+const resolveAllowedMentions = (policy: AllowedMentionsPolicy): Option.Option<AllowedMentions> =>
+  Match.valueTags(policy, {
+    None: () => Option.some(DEFAULT_ALLOWED_MENTIONS),
+    Unrestricted: () => Option.none(),
+    Custom: ({ allowedMentions }) => Option.some(allowedMentions),
+  });
+
+const withFallbackMentions = <T extends { readonly allowedMentions?: AllowedMentions | null }>(
+  payload: T,
+  fallback: AllowedMentions,
+): T =>
+  Predicate.isUndefined(payload.allowedMentions)
+    ? { ...payload, allowedMentions: fallback }
+    : payload;
+
+const normalizeBuilder = (builder: MessageBuilder, fallback: AllowedMentions): MessageBuilder =>
+  Predicate.isUndefined(builder.build().allowedMentions)
+    ? builder.allowedMentions(fallback)
+    : builder;
 
 export const normalizeResponsePayload = (
   payload: InteractionResponseInput,
-  defaultAllowedMentions: Option.Option<AllowedMentions>,
+  policy: AllowedMentionsPolicy,
   skipEmpty = false,
-): InteractionResponseInput => {
-  if (Option.isNone(defaultAllowedMentions)) {
-    return payload;
-  }
+): InteractionResponseInput =>
+  Option.match(resolveAllowedMentions(policy), {
+    onNone: () => payload,
+    onSome: (fallback) => {
+      if (Predicate.isString(payload)) {
+        return { content: payload, allowedMentions: fallback };
+      }
 
-  const fallback = defaultAllowedMentions.value;
+      if (isMessageBuilder(payload)) {
+        return normalizeBuilder(payload, fallback);
+      }
 
-  if (Predicate.isString(payload)) {
-    return {
-      content: payload,
-      allowedMentions: fallback,
-    };
-  }
+      if (skipEmpty && Object.keys(payload).length === 0) {
+        return payload;
+      }
 
-  if (isMessageBuilder(payload)) {
-    const built = payload.build();
-
-    return built.allowedMentions === undefined ? payload.allowedMentions(fallback) : payload;
-  }
-
-  if (skipEmpty && isEmptyObject(payload)) {
-    return payload;
-  }
-
-  return payload.allowedMentions === undefined
-    ? { ...payload, allowedMentions: fallback }
-    : payload;
-};
+      return withFallbackMentions(payload, fallback);
+    },
+  });
 
 export const normalizeFollowupEditPayload = (
   payload: FollowupEditInput,
-  defaultAllowedMentions: Option.Option<AllowedMentions>,
-): FollowupEditInput => {
-  if (Option.isNone(defaultAllowedMentions)) {
-    return payload;
-  }
+  policy: AllowedMentionsPolicy,
+): FollowupEditInput =>
+  Option.match(resolveAllowedMentions(policy), {
+    onNone: () => payload,
+    onSome: (fallback) => {
+      if (Predicate.isString(payload)) {
+        return { content: payload, allowedMentions: fallback };
+      }
 
-  const fallback = defaultAllowedMentions.value;
+      if (isMessageBuilder(payload)) {
+        return normalizeBuilder(payload, fallback);
+      }
 
-  if (Predicate.isString(payload)) {
-    return {
-      content: payload,
-      allowedMentions: fallback,
-    };
-  }
-
-  if (isMessageBuilder(payload)) {
-    const built = payload.build();
-
-    return built.allowedMentions === undefined ? payload.allowedMentions(fallback) : payload;
-  }
-
-  return payload.allowedMentions === undefined
-    ? { ...payload, allowedMentions: fallback }
-    : payload;
-};
+      return withFallbackMentions(payload, fallback);
+    },
+  });
 
 export const normalizeFollowupSendPayload = (
   payload: FollowupSendInput,
-  defaultAllowedMentions: Option.Option<AllowedMentions>,
-): FollowupSendInput => {
-  if (Option.isNone(defaultAllowedMentions)) {
-    return payload;
-  }
+  policy: AllowedMentionsPolicy,
+): FollowupSendInput =>
+  Option.match(resolveAllowedMentions(policy), {
+    onNone: () => payload,
+    onSome: (fallback) => {
+      if (Predicate.isString(payload)) {
+        return { content: payload, allowedMentions: fallback };
+      }
 
-  const fallback = defaultAllowedMentions.value;
+      if (isMessageBuilder(payload)) {
+        return normalizeBuilder(payload, fallback);
+      }
 
-  if (Predicate.isString(payload)) {
-    return {
-      content: payload,
-      allowedMentions: fallback,
-    };
-  }
-
-  if (isMessageBuilder(payload)) {
-    const built = payload.build();
-
-    return built.allowedMentions === undefined ? payload.allowedMentions(fallback) : payload;
-  }
-
-  return payload.allowedMentions === undefined
-    ? { ...payload, allowedMentions: fallback }
-    : payload;
-};
+      return withFallbackMentions(payload, fallback);
+    },
+  });
 
 export interface InitialResponderService {
   readonly reply: (

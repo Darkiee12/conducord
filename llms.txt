@@ -10,7 +10,7 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
 - `conducord/lint`: Zero-dependency `oxlint` JS plugin (`default` export, `conducordLintPlugin`, `recommendedRules`).
 - `conducord/lint/recommended.json`: Static JSON preset for `.oxlintrc.json` `"extends"`.
 - `conducord/http`: `HttpEdge.fromApp`, `HttpEdge.layer`, `HttpEdge.toWebHandler`, `CloudflareEnv`, `CloudflareExecutionContext`, `RpcContractEntry`, and `effect/http` + `effect/rpc` re-exports.
-- `conducord/client`: Browser-safe typed JSON-RPC client `Client.make<RpcContract>({ url })` (zero `effect`, `effecord`, or `node:*` runtime code).
+- `conducord/client`: Zero-Effect browser JSON-RPC proxy `Client.make<RpcContract>({ url })` for non-Effect dashboards (React/TanStack/Svelte). For Effect-based clients, use `effect/rpc`'s `RpcClient.make(group)` directly.
 - `conducord/observability`: `Observability.layer({ mode: "dev" | "prod", verbosity?, colors?, service?, redactKeys? })`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`.
 
 ## Core APIs (Effect v4)
@@ -55,7 +55,7 @@ Responders are enforced statically by Effect requirements (`R`). `InitialRespond
 - `Plugin.make({ name, routes?, layer?, middleware?, rpcGroup?, rawRoutes? })`
   - Composes reusable Discord routes, `Layer`s (use `Layer.scoped` + `Effect.acquireRelease` for lifecycle), interaction-scoped global middleware (skips `Event` routes), typed RPC groups (`rpcGroup`), and raw `effect/http` routes (`rawRoutes`).
 - `Conducord.make({ routes, plugins?, middleware?, commandDefaults?, defaultAllowedMentions?, appLayer, onError? })`
-  - `defaultAllowedMentions`: defaults to `DEFAULT_ALLOWED_MENTIONS` (`{ parse: [] }`) to prevent accidental `@everyone`/`@here`/role pings; pass `defaultAllowedMentions: undefined` to opt out.
+  - `defaultAllowedMentions`: `AllowedMentionsPolicy` (`Data.TaggedEnum`), defaulting to `AllowedMentionsPolicy.None()` (`{ parse: [] }`) to prevent accidental `@everyone`/`@here`/role pings; pass `AllowedMentionsPolicy.Unrestricted()` to opt out or `AllowedMentionsPolicy.Custom({ allowedMentions })` for a custom default.
   - `commandDefaults`: applies default `contexts`, `integrationTypes`, `defaultMemberPermissions`, and `nsfw` across all top-level commands (explicit `defaultMemberPermissions: null` overrides to public).
   - `middleware`: app-level global middleware executed outer-to-inner before plugin middleware.
   - Returns `Effect.Effect<ConducordApp<...>, RouteCollisionError | PluginCollisionError | CommandHierarchyError>`.

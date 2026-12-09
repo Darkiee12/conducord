@@ -5,7 +5,6 @@ import {
   type WebFetchExecutionContext,
   type WorkerFetchExport,
 } from "effecord/interactions";
-import type { AllowedMentions } from "effecord/model/message";
 import type { CommandDefaults } from "#bot/command";
 import type { Invocation } from "#bot/invocation";
 import { InteractionDispatcher, type DispatcherOptions, type ErrorFormatter } from "#bot/lifecycle";
@@ -40,7 +39,7 @@ import type {
   PluginRpcGroup,
 } from "#bot/plugin";
 import type { AnyBotRoute } from "#bot/primitives";
-import { DEFAULT_ALLOWED_MENTIONS } from "#bot/responders";
+import { AllowedMentionsPolicy } from "#bot/responders";
 import {
   PluginCollisionError,
   type CommandHierarchyError,
@@ -63,7 +62,7 @@ export interface ConducordMakeOptions<
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
-  readonly defaultAllowedMentions?: AllowedMentions | undefined;
+  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly onError?: ErrorFormatter<E | MiddlewareError<NoInfer<Mws>[number]>>;
 }
 
@@ -90,7 +89,7 @@ export interface ConducordMakeWithPluginsOptions<
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
-  readonly defaultAllowedMentions?: AllowedMentions | undefined;
+  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly onError?: ErrorFormatter<
     | E
     | PluginRouteE<NoInfer<Plugins>[number]>
@@ -111,7 +110,7 @@ export interface ConducordApp<
   readonly registry: RouteRegistry<E, RouteR>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly onError: Option.Option<ErrorFormatter<E>>;
-  readonly defaultAllowedMentions: Option.Option<AllowedMentions>;
+  readonly defaultAllowedMentions: AllowedMentionsPolicy;
   readonly rpcGroups: ReadonlyArray<PluginRpcGroup>;
   readonly rawRoutes: ReadonlyArray<HttpRouter.Route<HttpE, HttpR>>;
 }
@@ -498,10 +497,10 @@ function makeConducord<
 > {
   const commandDefaults = Option.fromUndefinedOr(options.commandDefaults);
 
-  const defaultAllowedMentions: Option.Option<AllowedMentions> =
-    "defaultAllowedMentions" in options
-      ? Option.fromUndefinedOr(options.defaultAllowedMentions)
-      : Option.some(DEFAULT_ALLOWED_MENTIONS);
+  const defaultAllowedMentions: AllowedMentionsPolicy = Option.getOrElse(
+    Option.fromUndefinedOr(options.defaultAllowedMentions),
+    () => AllowedMentionsPolicy.None(),
+  );
 
   const appMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
     Option.fromUndefinedOr(options.middleware),
@@ -658,7 +657,7 @@ const hasRequestLayer = <Env, E, AppR, AppE, ReqR, ReqE>(
 const buildWorkerDispatcherOptions = <E>(
   onError: Option.Option<ErrorFormatter<E>>,
   autocompleteTimeoutMs: Option.Option<number>,
-  defaultAllowedMentions: Option.Option<AllowedMentions>,
+  defaultAllowedMentions: AllowedMentionsPolicy,
 ): DispatcherOptions<E> => {
   const base: DispatcherOptions<E> = {
     defaultAllowedMentions,

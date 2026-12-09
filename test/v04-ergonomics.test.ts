@@ -14,6 +14,7 @@ import {
   Command,
   Conducord,
   CustomId,
+  AllowedMentionsPolicy,
   DEFAULT_ALLOWED_MENTIONS,
   DeferredResponder,
   InitialResponder,
@@ -321,7 +322,7 @@ describe("v0.4.0 Track 1: Action split, Context Menu targets, defaultAllowedMent
     }
   });
 
-  it("applies DEFAULT_ALLOWED_MENTIONS ({ parse: [] }) by default and allows opt-out with undefined", async () => {
+  it("applies AllowedMentionsPolicy.None() ({ parse: [] }) by default and allows Unrestricted opt-out", async () => {
     const cmd = Command.make({
       name: "say",
       description: "Echo",
@@ -340,7 +341,8 @@ describe("v0.4.0 Track 1: Action split, Context Menu targets, defaultAllowedMent
       }),
     );
 
-    expect(defaultApp.defaultAllowedMentions).toEqual(Option.some(DEFAULT_ALLOWED_MENTIONS));
+    expect(defaultApp.defaultAllowedMentions).toEqual(AllowedMentionsPolicy.None());
+    expect(DEFAULT_ALLOWED_MENTIONS).toEqual({ parse: [] });
 
     const defaultDispatcher = InteractionDispatcher.make(defaultApp.registry, {
       defaultAllowedMentions: defaultApp.defaultAllowedMentions,
@@ -373,11 +375,11 @@ describe("v0.4.0 Track 1: Action split, Context Menu targets, defaultAllowedMent
       Conducord.make({
         routes: [cmd],
         appLayer: Layer.empty,
-        defaultAllowedMentions: undefined,
+        defaultAllowedMentions: AllowedMentionsPolicy.Unrestricted(),
       }),
     );
 
-    expect(optOutApp.defaultAllowedMentions).toEqual(Option.none());
+    expect(optOutApp.defaultAllowedMentions).toEqual(AllowedMentionsPolicy.Unrestricted());
 
     const optOutDispatcher = InteractionDispatcher.make(optOutApp.registry, {
       defaultAllowedMentions: optOutApp.defaultAllowedMentions,

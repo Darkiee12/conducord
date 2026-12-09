@@ -12,8 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Renamed `action.link(...)` to `action.customId(...)`, returning branded `ButtonCustomId`, `SelectCustomId<Kind>`, or `ModalCustomId` values enforced by `<Button>`, `<*Select>`, and `<Modal>`. Use `CustomId.unsafeButton` / `CustomId.unsafeSelect` / `CustomId.unsafeModal` for manual custom IDs.
 - **Guards & Error Rename**:
   - Replaced `PreconditionError` with `GuardError` (`code`, `message`, `retryAfterMs: Option<number>`).
-- **Safe Mentions Default**:
-  - `Conducord.make` now defaults `defaultAllowedMentions` to `DEFAULT_ALLOWED_MENTIONS` (`{ parse: [] }`). Pass `defaultAllowedMentions: undefined` to opt out globally, or set `allowedMentions` on individual replies.
+- **Safe Mentions Default (`AllowedMentionsPolicy`)**:
+  - `Conducord.make` now defaults `defaultAllowedMentions` to `AllowedMentionsPolicy.None()` (`{ parse: [] }`). Pass `AllowedMentionsPolicy.Unrestricted()` to opt out globally, `AllowedMentionsPolicy.Custom({ allowedMentions })` for a custom app default, or set `allowedMentions` on individual replies.
 
 ### Added
 - **Stateless `Guards` Middleware**:
