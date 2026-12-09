@@ -1,5 +1,5 @@
 import type { Effect, Scope } from "effect";
-import { Context, Layer, Predicate } from "effect";
+import { Context, Layer, Predicate, type Struct } from "effect";
 import type {
   FindMyWay,
   HttpServerError,
@@ -14,6 +14,7 @@ import {
   normalizeHttpPath,
   type ConducordApp,
   type WorkerHandlerBaseOptions,
+  type WorkerScheduledController,
 } from "#app";
 import { RouteCollisionError } from "#errors";
 
@@ -83,7 +84,11 @@ export interface HttpEdgeHandler {
   readonly dispose: () => Promise<void>;
 }
 
-export interface HttpEdgeFromAppBaseOptions<Env> extends WorkerHandlerBaseOptions<Env> {
+export interface HttpEdgeFromAppBaseOptions<
+  Env,
+  AppR = never,
+  SchedE = unknown,
+> extends WorkerHandlerBaseOptions<Env, AppR, SchedE> {
   readonly rpcPath?: HttpRouter.PathInput;
   readonly strict?: boolean;
   readonly disableLogger?: boolean;
@@ -96,6 +101,11 @@ export interface HttpEdgeAppHandler<Env = unknown> {
     env: Env,
     executionCtx?: WebFetchExecutionContext,
   ) => Promise<Response>;
+  readonly scheduled?: (
+    controller: WorkerScheduledController,
+    env: Env,
+    executionCtx?: WebFetchExecutionContext,
+  ) => Promise<void>;
   readonly ready: () => Promise<void>;
   readonly dispose: () => Promise<void>;
 }
@@ -158,9 +168,10 @@ function fromApp<
   HttpE = never,
   ReqR = never,
   ReqE = never,
+  SchedE = unknown,
 >(
   app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env> &
+  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE> &
     FromAppRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE>,
 ): HttpEdgeAppHandler<Env>;
 function fromApp<
@@ -172,9 +183,10 @@ function fromApp<
   HttpE = never,
   ReqR = never,
   ReqE = never,
+  SchedE = unknown,
 >(
   app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env> & {
+  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE> & {
     readonly requestLayer?:
       | ((
           request: Request,
@@ -210,40 +222,61 @@ function fromApp<
 
   const memoMap = Layer.makeMemoMapUnsafe();
 
-  const baseWorkerOptions = Predicate.isNotUndefined(options.autocompleteTimeoutMs)
-    ? {
-        publicKey: options.publicKey,
-        autocompleteTimeoutMs: options.autocompleteTimeoutMs,
-        memoMap,
-      }
-    : {
-        publicKey: options.publicKey,
-        memoMap,
-      };
+  const workerOptions: Struct.Mutable<
+    WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
+      readonly memoMap: Layer.MemoMap;
+      readonly requestLayer?:
+        | ((
+            request: Request,
+            env: Env,
+            executionCtx?: WebFetchExecutionContext,
+          ) => Layer.Layer<ReqR, ReqE, AppR>)
+        | undefined;
+    }
+  > = {
+    publicKey: options.publicKey,
+    memoMap,
+  };
 
-  const discordWorker = makeDiscordWorkerFetch(
-    app,
-    Predicate.isNotUndefined(options.requestLayer)
-      ? { ...baseWorkerOptions, requestLayer: options.requestLayer }
-      : baseWorkerOptions,
-  );
+  if (Predicate.isNotUndefined(options.autocompleteTimeoutMs)) {
+    workerOptions.autocompleteTimeoutMs = options.autocompleteTimeoutMs;
+  }
+
+  if (Predicate.isNotUndefined(options.onScheduled)) {
+    workerOptions.onScheduled = options.onScheduled;
+  }
+
+  if (Predicate.isNotUndefined(options.requestLayer)) {
+    workerOptions.requestLayer = options.requestLayer;
+  }
+
+  const discordWorker = makeDiscordWorkerFetch(app, workerOptions);
 
   const hasHttp = app.rpcGroups.length > 0 || app.rawRoutes.length > 0;
 
   if (!hasHttp) {
-    return {
-      fetch: (request, env, executionCtx) => {
-        const pathname = normalizeHttpPath(new URL(request.url).pathname);
+    const fetch: HttpEdgeAppHandler<Env>["fetch"] = (request, env, executionCtx) => {
+      const pathname = normalizeHttpPath(new URL(request.url).pathname);
 
-        if (pathname === interactionsPath) {
-          return discordWorker.fetch(request, env, executionCtx);
-        }
+      if (pathname === interactionsPath) {
+        return discordWorker.fetch(request, env, executionCtx);
+      }
 
-        return Promise.resolve(new Response("Not Found", { status: 404 }));
-      },
-      ready: () => discordWorker.ready(),
-      dispose: () => discordWorker.dispose(),
+      return Promise.resolve(new Response("Not Found", { status: 404 }));
     };
+
+    return Predicate.isNotUndefined(discordWorker.scheduled)
+      ? {
+          fetch,
+          scheduled: discordWorker.scheduled,
+          ready: () => discordWorker.ready(),
+          dispose: () => discordWorker.dispose(),
+        }
+      : {
+          fetch,
+          ready: () => discordWorker.ready(),
+          dispose: () => discordWorker.dispose(),
+        };
   }
 
   const disableLogger = options.disableLogger ?? false;
@@ -274,30 +307,34 @@ function fromApp<
     routerConfig: options.routerConfig,
   });
 
-  return {
-    fetch: (request, env, executionCtx) => {
-      const pathname = normalizeHttpPath(new URL(request.url).pathname);
+  const fetch: HttpEdgeAppHandler<Env>["fetch"] = (request, env, executionCtx) => {
+    const pathname = normalizeHttpPath(new URL(request.url).pathname);
 
-      if (pathname === interactionsPath) {
-        return discordWorker.fetch(request, env, executionCtx);
-      }
+    if (pathname === interactionsPath) {
+      return discordWorker.fetch(request, env, executionCtx);
+    }
 
-      return callWebHandler(httpWeb.handler, request, buildRequestContext(env, executionCtx));
-    },
-    ready: async () => {
-      await Promise.all([discordWorker.ready(), httpWeb.ready()]);
-    },
-    dispose: async () => {
-      const httpResult = await Promise.allSettled([httpWeb.dispose()]);
-      const discordResult = await Promise.allSettled([discordWorker.dispose()]);
-
-      for (const result of [...httpResult, ...discordResult]) {
-        if (result.status === "rejected") {
-          throw result.reason;
-        }
-      }
-    },
+    return callWebHandler(httpWeb.handler, request, buildRequestContext(env, executionCtx));
   };
+
+  const ready = async (): Promise<void> => {
+    await Promise.all([discordWorker.ready(), httpWeb.ready()]);
+  };
+
+  const dispose = async (): Promise<void> => {
+    const httpResult = await Promise.allSettled([httpWeb.dispose()]);
+    const discordResult = await Promise.allSettled([discordWorker.dispose()]);
+
+    for (const result of [...httpResult, ...discordResult]) {
+      if (result.status === "rejected") {
+        throw result.reason;
+      }
+    }
+  };
+
+  return Predicate.isNotUndefined(discordWorker.scheduled)
+    ? { fetch, scheduled: discordWorker.scheduled, ready, dispose }
+    : { fetch, ready, dispose };
 }
 
 export const HttpEdge = {

@@ -5,6 +5,9 @@ export {
   type ConducordMakeOptions,
   type ConducordMakeWithPluginsOptions,
   type WorkerHandlerBaseOptions,
+  type WorkerHandlerExport,
+  type WorkerScheduledController,
+  type WorkerScheduledHandler,
 } from "#app";
 
 export {

@@ -99,9 +99,13 @@ export interface ErrorFormatterContext<E = never> {
   readonly interaction: Interaction;
   readonly routeKey: Option.Option<string>;
   readonly invocation: Option.Option<Invocation>;
+  readonly locale: Option.Option<string>;
+  readonly guildLocale: Option.Option<string>;
 }
 
-export type ErrorFormatter<E = never> = (context: ErrorFormatterContext<E>) => FollowupEditInput;
+export type ErrorFormatter<E = never, R = never> = (
+  context: ErrorFormatterContext<E>,
+) => FollowupEditInput | Effect.Effect<FollowupEditInput, never, R>;
 
 export type InitialResponsePayload = CreateInteractionResponseBody | MultipartInteractionResponse;
 
@@ -122,8 +126,8 @@ const MAX_AUTOCOMPLETE_CHOICES = 25;
 
 const MAX_AUTOCOMPLETE_TEXT_LENGTH = 100;
 
-export interface DispatcherOptions<E = never> {
-  readonly onError?: ErrorFormatter<E>;
+export interface DispatcherOptions<E = never, R = never> {
+  readonly onError?: ErrorFormatter<E, R>;
   readonly followupAdapter?: (interaction: Interaction) => FollowupAdapter;
   readonly autocompleteTimeoutMs?: number;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
@@ -174,17 +178,23 @@ const formatGuardDefaultMessage = (error: GuardError): string =>
 const guardOutcomeFor = (error: GuardError): "rate_limited" | "guard_denied" =>
   error.code === "RATE_LIMITED" ? "rate_limited" : "guard_denied";
 
-const formatFallbackError = <E>(
-  onError: Option.Option<ErrorFormatter<E>>,
+const formatFallbackError = <E, R>(
+  onError: Option.Option<ErrorFormatter<E, R>>,
   context: ErrorFormatterContext<E>,
-): FollowupEditInput =>
+): Effect.Effect<FollowupEditInput, never, R> =>
   Option.match(onError, {
     onNone: () =>
-      Option.match(extractGuardError(context.cause), {
-        onSome: formatGuardDefaultMessage,
-        onNone: () => defaultErrorFormatter(context.traceId),
-      }),
-    onSome: (formatter) => formatter(context),
+      Effect.succeed(
+        Option.match(extractGuardError(context.cause), {
+          onSome: formatGuardDefaultMessage,
+          onNone: () => defaultErrorFormatter(context.traceId),
+        }),
+      ),
+    onSome: (formatter) => {
+      const result = formatter(context);
+
+      return Effect.isEffect(result) ? result : Effect.succeed(result);
+    },
   });
 
 const toEphemeralResponsePayload = (
@@ -1252,10 +1262,10 @@ interface PreAckOutcome {
 }
 
 export const InteractionDispatcher = {
-  make: <E = never, R = never>(
+  make: <E = never, R = never, ErrR = never>(
     registry: RouteRegistry<E, R>,
-    options: DispatcherOptions<E> = {},
-  ): EffecordInteractionDispatcher<E | LifecycleError, R> => {
+    options: DispatcherOptions<E, ErrR> = {},
+  ): EffecordInteractionDispatcher<E | LifecycleError, R | ErrR> => {
     const onError = Option.fromUndefinedOr(options.onError);
     const configuredAdapter = Option.fromUndefinedOr(options.followupAdapter);
 
@@ -1266,7 +1276,11 @@ export const InteractionDispatcher = {
 
     const dispatchWithFollowup = (
       interaction: Interaction,
-    ): Effect.Effect<InteractionDispatchResult<E | LifecycleError, R>, E | LifecycleError, R> => {
+    ): Effect.Effect<
+      InteractionDispatchResult<E | LifecycleError, R | ErrR>,
+      E | LifecycleError,
+      R | ErrR
+    > => {
       if (interaction.type === InteractionType.enums.ApplicationCommandAutocomplete) {
         return dispatchAutocomplete(registry, interaction, autocompleteTimeoutMs);
       }
@@ -1283,12 +1297,16 @@ export const InteractionDispatcher = {
 
               yield* Effect.logWarning("Interaction route resolution failed", cause);
 
-              const fallbackMessage = formatFallbackError(onError, {
+              const { locale, guildLocale } = invocationInstallMetadata(interaction);
+
+              const fallbackMessage = yield* formatFallbackError(onError, {
                 cause,
                 traceId,
                 interaction,
                 routeKey: Option.none(),
                 invocation: Option.none(),
+                locale,
+                guildLocale,
               });
 
               return {
@@ -1380,12 +1398,14 @@ export const InteractionDispatcher = {
                 yield* Effect.logError("Immediate interaction handler failed", cause);
               }
 
-              const fallbackMessage = formatFallbackError(onError, {
+              const fallbackMessage = yield* formatFallbackError(onError, {
                 cause,
                 traceId,
                 interaction,
                 routeKey: Option.some(resolved.routeKey),
                 invocation: Option.some(resolved.invocation),
+                locale: resolved.invocation.locale,
+                guildLocale: resolved.invocation.guildLocale,
               });
 
               return Option.some(
@@ -1469,7 +1489,7 @@ export const InteractionDispatcher = {
             }),
           );
 
-        const phase2Effect: Effect.Effect<void, never, R> = Effect.gen(function* () {
+        const phase2Effect: Effect.Effect<void, never, R | ErrR> = Effect.gen(function* () {
           const phase2Start = yield* Clock.currentTimeMillis;
 
           yield* phase2Terminal().pipe(
@@ -1493,12 +1513,14 @@ export const InteractionDispatcher = {
                   yield* Effect.logError("Deferred interaction handler failed", cause);
                 }
 
-                const fallbackMessage = formatFallbackError(onError, {
+                const fallbackMessage = yield* formatFallbackError(onError, {
                   cause,
                   traceId,
                   interaction,
                   routeKey: Option.some(resolved.routeKey),
                   invocation: Option.some(resolved.invocation),
+                  locale: resolved.invocation.locale,
+                  guildLocale: resolved.invocation.guildLocale,
                 });
 
                 yield* deferredResponders.deferred

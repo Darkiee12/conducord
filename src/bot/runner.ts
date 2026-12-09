@@ -92,15 +92,23 @@ export const dispatchGatewayEvent = <E, R>(
 };
 
 export const BotRunner = {
-  make: <E = never, RouteR = never, AppR = never, AppE = never, HttpR = never, HttpE = never>(
+  make: <
+    E = never,
+    RouteR = never,
+    AppR = never,
+    AppE = never,
+    HttpR = never,
+    HttpE = never,
+    ErrR = never,
+  >(
     app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
-    options: DispatcherOptions<E> = {},
-  ): BotRunner<Exclude<RouteR, AppR | GatewayCapability>, AppE> => {
+    options: DispatcherOptions<E, ErrR> = {},
+  ): BotRunner<Exclude<RouteR | ErrR, AppR | GatewayCapability>, AppE> => {
     const requiredGatewayEvents = app.registry.requiredGatewayEvents();
 
     const effectiveOnError = options.onError ?? Option.getOrUndefined(app.onError);
 
-    const dispatcherOptions: Struct.Mutable<DispatcherOptions<E>> = {
+    const dispatcherOptions: Struct.Mutable<DispatcherOptions<E, RouteR | ErrR>> = {
       defaultAllowedMentions: options.defaultAllowedMentions ?? app.defaultAllowedMentions,
     };
 
@@ -121,7 +129,7 @@ export const BotRunner = {
     const scopedStart: Effect.Effect<
       void,
       never,
-      DiscordGateway | DiscordRest | GatewayCapability | RouteR
+      DiscordGateway | DiscordRest | GatewayCapability | RouteR | ErrR
     > = Effect.gen(function* () {
       const gateway = yield* DiscordGateway;
       const fiberSet = yield* FiberSet.make<void, never>();
@@ -160,7 +168,7 @@ export const BotRunner = {
     const start: Effect.Effect<
       void,
       AppE,
-      DiscordGateway | DiscordRest | Exclude<RouteR, AppR | GatewayCapability>
+      DiscordGateway | DiscordRest | Exclude<RouteR | ErrR, AppR | GatewayCapability>
     > = scopedStart.pipe(Effect.provide(runnerLayer));
 
     return {
