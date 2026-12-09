@@ -59,7 +59,7 @@ const fileExists = (filePath: string): Effect.Effect<boolean> =>
 
 export const detectDevTarget = (cwd?: string): Effect.Effect<DevTarget> =>
   Effect.gen(function* () {
-    const resolvedCwd = Option.getOrElse(Option.fromUndefinedOr(cwd), () => process.cwd());
+    const resolvedCwd = cwd ?? process.cwd();
 
     for (const filename of WRANGLER_CONFIG_FILES) {
       if (yield* fileExists(resolve(resolvedCwd, filename))) {
@@ -81,7 +81,7 @@ export const parseDevTarget = (raw: string): Effect.Effect<DevTarget, DevCliErro
   );
 
 export const resolveDevSpawnSpec = (options: DevSpawnSpecOptions): DevSpawnSpec => {
-  const entry = Option.getOrElse(Option.fromUndefinedOr(options.entry), () => Option.none());
+  const entry = options.entry ?? Option.none<string>();
 
   return Match.value(options.target).pipe(
     Match.when("vps", () => ({
@@ -151,7 +151,7 @@ const validateGuildSyncConfig = (
 type SyncedCommands = CommandSyncResult["commands"];
 
 const syncGuildWithSnapshot = (
-  app: ConducordApp<unknown, never, never, unknown, unknown, unknown>,
+  app: ConducordApp<never, never, never, Error, unknown, unknown>,
   config: ValidatedGuildSyncConfig,
   lastSyncedRef: Ref.Ref<Option.Option<SyncedCommands>>,
 ): Effect.Effect<void, never, DiscordRest> =>
@@ -202,19 +202,17 @@ const awaitChildProcess = (
     const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
       child.off("error", onError);
 
-      if (Option.isSome(Option.fromNullOr(signal))) {
+      if (signal !== null) {
         resume(Effect.void);
 
         return;
       }
 
-      const exitCode = Option.fromNullOr(code);
-
-      if (Option.isSome(exitCode) && exitCode.value !== 0) {
+      if (code !== null && code !== 0) {
         resume(
           Effect.fail(
             new DevCliError({
-              reason: `Process "${command}" exited with code ${String(exitCode.value)}`,
+              reason: `Process "${command}" exited with code ${String(code)}`,
             }),
           ),
         );
@@ -264,7 +262,7 @@ const spawnManagedProcess = (spec: DevSpawnSpec, cwd: string) =>
         process.off("SIGINT", onSigInt);
         process.off("SIGTERM", onSigTerm);
 
-        if (Option.isNone(Option.fromNullOr(child.exitCode)) && !child.killed) {
+        if (child.exitCode === null && !child.killed) {
           child.kill("SIGTERM");
         }
       }),
@@ -277,16 +275,14 @@ export const runDev = (
   DevCliError | HmrCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError
 > =>
   Effect.gen(function* () {
-    const cwd = Option.getOrElse(Option.fromUndefinedOr(options.cwd), () => process.cwd());
+    const cwd = options.cwd ?? process.cwd();
 
     const target = yield* Option.match(options.target, {
       onNone: () => detectDevTarget(cwd),
       onSome: (raw) => parseDevTarget(raw),
     });
 
-    const syncGuildOption = Option.getOrElse(Option.fromUndefinedOr(options.syncGuild), () =>
-      Option.none<string>(),
-    );
+    const syncGuildOption = options.syncGuild ?? Option.none<string>();
 
     const validatedSyncConfig = yield* Option.match(syncGuildOption, {
       onNone: () => Effect.succeed(Option.none<ValidatedGuildSyncConfig>()),
@@ -347,8 +343,6 @@ export const runDev = (
 
     yield* Effect.scoped(
       Effect.gen(function* () {
-        const debounceOption = Option.fromUndefinedOr(options.debounceMs);
-
         const baseWatchOptions: RouteCodegenWatchOptions = {
           routesDir: options.routesDir,
           outDir: options.outDir,
@@ -361,10 +355,10 @@ export const runDev = (
           onError: (cause) => Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
         };
 
-        const watchOptions: RouteCodegenWatchOptions = Option.match(debounceOption, {
-          onNone: () => baseWatchOptions,
-          onSome: (debounceMs) => ({ ...baseWatchOptions, debounceMs }),
-        });
+        const watchOptions: RouteCodegenWatchOptions =
+          options.debounceMs !== undefined
+            ? { ...baseWatchOptions, debounceMs: options.debounceMs }
+            : baseWatchOptions;
 
         yield* RouteCodegen.watch(watchOptions);
 
@@ -375,7 +369,7 @@ export const runDev = (
           const onAppLoaded = Option.match(validatedSyncConfig, {
             onNone: () => undefined,
             onSome:
-              (syncCfg) => (app: ConducordApp<unknown, never, never, unknown, unknown, unknown>) =>
+              (syncCfg) => (app: ConducordApp<never, never, never, Error, unknown, unknown>) =>
                 syncGuildWithSnapshot(app, syncCfg, lastSyncedRef),
           });
 

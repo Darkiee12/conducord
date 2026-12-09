@@ -1,4 +1,4 @@
-import { Effect, HashSet, Option, Predicate, Schema } from "effect";
+import { Effect, HashSet, Match, Option, Predicate, Schema } from "effect";
 import { ApplicationIntegrationType } from "effecord/model/application";
 import { GatewayEventBitSet, type GatewayEventTag } from "effecord/model/gateway";
 import type { CreateApplicationCommandBody } from "effecord/rest";
@@ -68,8 +68,12 @@ export interface RouteRegistry<E = never, R = never> {
   readonly requiredGatewayEvents: () => GatewayEventBitSet;
 }
 
-export interface RouteRegistryMakeOptions<MwE = never, MwR = never> {
-  readonly middleware?: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+export interface RouteRegistryMakeOptions<
+  MwE = never,
+  MwR = never,
+  Mws extends MiddlewareTuple<MwE, MwR> = MiddlewareTuple<MwE, MwR>,
+> {
+  readonly middleware?: Mws & MiddlewareTuple<MwE, MwR>;
   readonly commandDefaults?: CommandDefaults;
 }
 
@@ -258,21 +262,17 @@ const validateCommandGroup = <E, R, AckR, AutoR>(
     }
   });
 
-function makeRouteRegistry<E = never, R = never, AckR = never, AutoR = never>(
-  routes: ReadonlyArray<AnyBotRoute<E, R, AckR, AutoR>>,
-  options?: { readonly commandDefaults?: CommandDefaults; readonly middleware?: never },
-): Effect.Effect<RouteRegistry<E, R | AckR | AutoR>, RouteCollisionError | CommandHierarchyError>;
 function makeRouteRegistry<
   E = never,
   R = never,
   AckR = never,
+  AutoR = never,
   MwE = never,
   MwR = never,
   const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
-  AutoR = never,
 >(
   routes: ReadonlyArray<AnyBotRoute<E, R, AckR, AutoR>>,
-  options: { readonly middleware: Mws; readonly commandDefaults?: CommandDefaults },
+  options?: RouteRegistryMakeOptions<MwE, MwR, Mws>,
 ): Effect.Effect<
   RouteRegistry<
     E | MiddlewareError<Mws[number]>,
@@ -287,23 +287,9 @@ function makeRouteRegistry<
   E = never,
   R = never,
   AckR = never,
+  AutoR = never,
   MwE = never,
   MwR = never,
-  AutoR = never,
->(
-  routes: ReadonlyArray<AnyBotRoute<E, R, AckR, AutoR>>,
-  options?: RouteRegistryMakeOptions<MwE, MwR>,
-): Effect.Effect<
-  RouteRegistry<E | MwE, R | AckR | AutoR | MwR>,
-  RouteCollisionError | CommandHierarchyError
->;
-function makeRouteRegistry<
-  E = never,
-  R = never,
-  AckR = never,
-  MwE = never,
-  MwR = never,
-  AutoR = never,
 >(
   routes: ReadonlyArray<AnyBotRoute<E, R, AckR, AutoR>>,
   options?: RouteRegistryMakeOptions<MwE, MwR>,
@@ -312,20 +298,13 @@ function makeRouteRegistry<
   RouteCollisionError | CommandHierarchyError
 > {
   return Effect.gen(function* () {
-    const globalMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
-      Option.flatMap(Option.fromUndefinedOr(options), (opts) =>
-        Option.fromUndefinedOr(opts.middleware),
-      ),
-      () => [],
-    );
+    const globalMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> =
+      options?.middleware ?? [];
 
     const partitionedGlobal = partitionMiddlewareByPhase(globalMiddleware);
     const globalAuto = filterAutocompleteMiddleware(globalMiddleware);
 
-    const commandDefaults: Option.Option<CommandDefaults> = Option.flatMap(
-      Option.fromUndefinedOr(options),
-      (opts) => Option.fromUndefinedOr(opts.commandDefaults),
-    );
+    const commandDefaults = Option.fromUndefinedOr(options?.commandDefaults);
 
     type CombinedR = R | AckR | AutoR | MwR;
 
@@ -355,92 +334,93 @@ function makeRouteRegistry<
     > = [];
 
     for (const route of routes) {
-      switch (route.kind) {
-        case "CommandRoute": {
-          const wrapped = wrapCommandRoute(
-            route,
-            partitionedGlobal.preAck,
-            partitionedGlobal.postAck,
-            globalAuto,
-          );
+      yield* Match.value(route).pipe(
+        Match.discriminatorsExhaustive("kind")({
+          CommandRoute: (commandRoute) =>
+            Effect.gen(function* () {
+              const wrapped = wrapCommandRoute(
+                commandRoute,
+                partitionedGlobal.preAck,
+                partitionedGlobal.postAck,
+                globalAuto,
+              );
 
-          for (const trigger of wrapped.triggers) {
-            const key = commandMapKey(trigger, wrapped.name);
+              for (const trigger of wrapped.triggers) {
+                const key = commandMapKey(trigger, wrapped.name);
 
-            if (commands.has(key) || (trigger === "slash" && commandGroups.has(wrapped.name))) {
-              return yield* new RouteCollisionError({
-                routeKey: key,
-                paths: [wrapped.name],
-              });
-            }
+                if (commands.has(key) || (trigger === "slash" && commandGroups.has(wrapped.name))) {
+                  return yield* new RouteCollisionError({
+                    routeKey: key,
+                    paths: [wrapped.name],
+                  });
+                }
 
-            commands.set(key, wrapped);
-          }
+                commands.set(key, wrapped);
+              }
 
-          registeredCommandSources.push(wrapped);
-          break;
-        }
+              registeredCommandSources.push(wrapped);
+            }),
 
-        case "CommandGroupRoute": {
-          yield* validateCommandGroup(route);
+          CommandGroupRoute: (groupRoute) =>
+            Effect.gen(function* () {
+              yield* validateCommandGroup(groupRoute);
 
-          const key = commandMapKey("slash", route.name);
+              const key = commandMapKey("slash", groupRoute.name);
 
-          if (commands.has(key) || commandGroups.has(route.name)) {
-            return yield* new RouteCollisionError({
-              routeKey: key,
-              paths: [route.name],
-            });
-          }
+              if (commands.has(key) || commandGroups.has(groupRoute.name)) {
+                return yield* new RouteCollisionError({
+                  routeKey: key,
+                  paths: [groupRoute.name],
+                });
+              }
 
-          const wrapped = wrapCommandGroupRoute(
-            route,
-            partitionedGlobal.preAck,
-            partitionedGlobal.postAck,
-            globalAuto,
-          );
+              const wrapped = wrapCommandGroupRoute(
+                groupRoute,
+                partitionedGlobal.preAck,
+                partitionedGlobal.postAck,
+                globalAuto,
+              );
 
-          commandGroups.set(wrapped.name, wrapped);
-          registeredCommandSources.push(wrapped);
-          break;
-        }
+              commandGroups.set(wrapped.name, wrapped);
+              registeredCommandSources.push(wrapped);
+            }),
 
-        case "ActionRoute": {
-          const wrapped = wrapActionRoute(
-            route,
-            partitionedGlobal.preAck,
-            partitionedGlobal.postAck,
-          );
+          ActionRoute: (actionRoute) =>
+            Effect.gen(function* () {
+              const wrapped = wrapActionRoute(
+                actionRoute,
+                partitionedGlobal.preAck,
+                partitionedGlobal.postAck,
+              );
 
-          const routeKey = yield* wrapped.routeKey;
-          const existingPath = Option.fromUndefinedOr(actionPaths.get(routeKey));
+              const routeKey = yield* wrapped.routeKey;
+              const existingPath = actionPaths.get(routeKey);
 
-          if (Option.isSome(existingPath)) {
-            return yield* new RouteCollisionError({
-              routeKey,
-              paths: [existingPath.value, wrapped.routePath],
-            });
-          }
+              if (Predicate.isNotUndefined(existingPath)) {
+                return yield* new RouteCollisionError({
+                  routeKey,
+                  paths: [existingPath, wrapped.routePath],
+                });
+              }
 
-          actionPaths.set(routeKey, wrapped.routePath);
-          actions.set(routeKey, wrapped);
-          break;
-        }
+              actionPaths.set(routeKey, wrapped.routePath);
+              actions.set(routeKey, wrapped);
+            }),
 
-        case "EventRoute": {
-          events.push(route);
+          EventRoute: (eventRoute) =>
+            Effect.sync(() => {
+              events.push(eventRoute);
 
-          const existing = Option.fromUndefinedOr(eventsByTag.get(route.event));
+              const existing = eventsByTag.get(eventRoute.event);
 
-          if (Option.isSome(existing)) {
-            existing.value.push(route);
-          } else {
-            eventsByTag.set(route.event, [route]);
-          }
-
-          break;
-        }
-      }
+              if (Predicate.isNotUndefined(existing)) {
+                existing.push(eventRoute);
+              } else {
+                eventsByTag.set(eventRoute.event, [eventRoute]);
+              }
+            }),
+        }),
+      );
     }
 
     const findCommand = (

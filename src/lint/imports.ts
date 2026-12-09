@@ -1,5 +1,6 @@
 import type {
   AstExpression,
+  CallExpressionNode,
   ImportDeclarationNode,
   JSXAttributeNode,
   JSXChildNode,
@@ -8,49 +9,32 @@ import type {
   LiteralValue,
 } from "./ast.js";
 
-export type ConducordUiComponentName =
-  | "ActionRow"
-  | "Button"
-  | "ChannelSelect"
-  | "Container"
-  | "File"
-  | "Fragment"
-  | "MediaGallery"
-  | "MentionableSelect"
-  | "Message"
-  | "Modal"
-  | "RoleSelect"
-  | "Section"
-  | "Separator"
-  | "StringSelect"
-  | "TextDisplay"
-  | "TextInput"
-  | "Thumbnail"
-  | "UserSelect";
+const CONDUCORD_UI_COMPONENT_NAMES = [
+  "ActionRow",
+  "Button",
+  "ChannelSelect",
+  "Container",
+  "File",
+  "Fragment",
+  "MediaGallery",
+  "MentionableSelect",
+  "Message",
+  "Modal",
+  "RoleSelect",
+  "Section",
+  "Separator",
+  "StringSelect",
+  "TextDisplay",
+  "TextInput",
+  "Thumbnail",
+  "UserSelect",
+] as const;
 
-const CONDUCORD_UI_COMPONENTS: ReadonlyMap<string, ConducordUiComponentName> = new Map<
-  string,
-  ConducordUiComponentName
->([
-  ["ActionRow", "ActionRow"],
-  ["Button", "Button"],
-  ["ChannelSelect", "ChannelSelect"],
-  ["Container", "Container"],
-  ["File", "File"],
-  ["Fragment", "Fragment"],
-  ["MediaGallery", "MediaGallery"],
-  ["MentionableSelect", "MentionableSelect"],
-  ["Message", "Message"],
-  ["Modal", "Modal"],
-  ["RoleSelect", "RoleSelect"],
-  ["Section", "Section"],
-  ["Separator", "Separator"],
-  ["StringSelect", "StringSelect"],
-  ["TextDisplay", "TextDisplay"],
-  ["TextInput", "TextInput"],
-  ["Thumbnail", "Thumbnail"],
-  ["UserSelect", "UserSelect"],
-]);
+export type ConducordUiComponentName = (typeof CONDUCORD_UI_COMPONENT_NAMES)[number];
+
+const CONDUCORD_UI_COMPONENTS: ReadonlyMap<string, ConducordUiComponentName> = new Map(
+  CONDUCORD_UI_COMPONENT_NAMES.map((name) => [name, name]),
+);
 
 const CONDUCORD_UI_SOURCES: ReadonlySet<string> = new Set([
   "conducord/ui",
@@ -139,7 +123,7 @@ export const createImportTracker = (): ConducordImportTracker => ({
 });
 
 export const isStringValue = (value: LiteralValue | undefined): value is string =>
-  Object.prototype.toString.call(value) === "[object String]";
+  String(value) === value;
 
 export const recordImportDeclaration = (
   tracker: ConducordImportTracker,
@@ -188,19 +172,17 @@ export const resolveJsxElementName = (
 ): ConducordUiComponentName | undefined => {
   const tagName = node.openingElement.name;
 
-  if (tagName.type === "JSXIdentifier") {
-    return tracker.namedBindings.get(tagName.name);
+  switch (tagName.type) {
+    case "JSXIdentifier":
+      return tracker.namedBindings.get(tagName.name);
+    case "JSXMemberExpression":
+      return tagName.object.type === "JSXIdentifier" &&
+        tracker.namespaceBindings.has(tagName.object.name)
+        ? CONDUCORD_UI_COMPONENTS.get(tagName.property.name)
+        : undefined;
+    case "JSXNamespacedName":
+      return undefined;
   }
-
-  if (
-    tagName.type === "JSXMemberExpression" &&
-    tagName.object.type === "JSXIdentifier" &&
-    tracker.namespaceBindings.has(tagName.object.name)
-  ) {
-    return CONDUCORD_UI_COMPONENTS.get(tagName.property.name);
-  }
-
-  return undefined;
 };
 
 export const isTransparentFragment = (
@@ -272,41 +254,50 @@ const UNSAFE_CUSTOM_ID_HELPERS: ReadonlySet<string> = new Set([
   "unsafeModal",
 ]);
 
+const extractUnsafeCustomIdArg = (expr: CallExpressionNode): string | undefined => {
+  if (
+    expr.arguments.length !== 1 ||
+    expr.callee.type !== "MemberExpression" ||
+    expr.callee.computed ||
+    expr.callee.property.type !== "Identifier" ||
+    !UNSAFE_CUSTOM_ID_HELPERS.has(expr.callee.property.name)
+  ) {
+    return undefined;
+  }
+
+  const firstArg = expr.arguments[0];
+
+  return firstArg !== undefined ? extractStaticStringExpr(firstArg) : undefined;
+};
+
 const extractStaticStringExpr = (rawExpr: AstExpression): string | undefined => {
   const expr = unwrapExpression(rawExpr);
 
-  if (expr.type === "Literal") {
-    return isStringValue(expr.value) ? expr.value : undefined;
-  }
+  switch (expr.type) {
+    case "Literal":
+      return isStringValue(expr.value) ? expr.value : undefined;
+    case "TemplateLiteral": {
+      const quasi =
+        expr.expressions.length === 0 && expr.quasis.length === 1 ? expr.quasis[0] : undefined;
 
-  if (
-    expr.type === "TemplateLiteral" &&
-    expr.expressions.length === 0 &&
-    expr.quasis.length === 1
-  ) {
-    const quasi = expr.quasis[0];
-
-    if (quasi !== undefined && quasi.value.cooked !== null) {
-      return quasi.value.cooked;
+      return quasi?.value.cooked ?? undefined;
     }
+
+    case "CallExpression":
+      return extractUnsafeCustomIdArg(expr);
+    case "ConditionalExpression":
+    case "Identifier":
+    case "JSXElement":
+    case "JSXFragment":
+    case "LogicalExpression":
+    case "MemberExpression":
+    case "OtherExpression":
+    case "ParenthesizedExpression":
+    case "TSAsExpression":
+    case "TSNonNullExpression":
+    case "TSSatisfiesExpression":
+      return undefined;
   }
-
-  if (
-    expr.type === "CallExpression" &&
-    expr.arguments.length === 1 &&
-    expr.callee.type === "MemberExpression" &&
-    !expr.callee.computed &&
-    expr.callee.property.type === "Identifier" &&
-    UNSAFE_CUSTOM_ID_HELPERS.has(expr.callee.property.name)
-  ) {
-    const firstArg = expr.arguments[0];
-
-    if (firstArg !== undefined) {
-      return extractStaticStringExpr(firstArg);
-    }
-  }
-
-  return undefined;
 };
 
 export const extractStaticStringAttr = (
@@ -319,19 +310,17 @@ export const extractStaticStringAttr = (
     return undefined;
   }
 
-  if (attr.value.type === "Literal") {
-    return isStringValue(attr.value.value) ? attr.value.value : undefined;
+  switch (attr.value.type) {
+    case "Literal":
+      return isStringValue(attr.value.value) ? attr.value.value : undefined;
+    case "JSXExpressionContainer":
+      return attr.value.expression.type === "JSXEmptyExpression"
+        ? undefined
+        : extractStaticStringExpr(attr.value.expression);
+    case "JSXElement":
+    case "JSXFragment":
+      return undefined;
   }
-
-  if (attr.value.type !== "JSXExpressionContainer") {
-    return undefined;
-  }
-
-  if (attr.value.expression.type === "JSXEmptyExpression") {
-    return undefined;
-  }
-
-  return extractStaticStringExpr(attr.value.expression);
 };
 
 export interface ResolvedJsxChild {
@@ -346,19 +335,35 @@ const collectFromExpression = (
 ): void => {
   const unwrapped = unwrapExpression(expr);
 
-  if (unwrapped.type === "JSXElement") {
-    collectFromElement(tracker, unwrapped, out);
-  } else if (unwrapped.type === "JSXFragment") {
-    collectDirectConducordChildren(tracker, unwrapped.children, out);
-  } else if (unwrapped.type === "LogicalExpression") {
-    if (unwrapped.operator !== "&&") {
-      collectFromExpression(tracker, unwrapped.left, out);
-    }
+  switch (unwrapped.type) {
+    case "JSXElement":
+      collectFromElement(tracker, unwrapped, out);
+      break;
+    case "JSXFragment":
+      collectDirectConducordChildren(tracker, unwrapped.children, out);
+      break;
+    case "LogicalExpression":
+      if (unwrapped.operator !== "&&") {
+        collectFromExpression(tracker, unwrapped.left, out);
+      }
 
-    collectFromExpression(tracker, unwrapped.right, out);
-  } else if (unwrapped.type === "ConditionalExpression") {
-    collectFromExpression(tracker, unwrapped.consequent, out);
-    collectFromExpression(tracker, unwrapped.alternate, out);
+      collectFromExpression(tracker, unwrapped.right, out);
+      break;
+    case "ConditionalExpression":
+      collectFromExpression(tracker, unwrapped.consequent, out);
+      collectFromExpression(tracker, unwrapped.alternate, out);
+      break;
+    case "CallExpression":
+    case "Identifier":
+    case "Literal":
+    case "MemberExpression":
+    case "OtherExpression":
+    case "ParenthesizedExpression":
+    case "TSAsExpression":
+    case "TSNonNullExpression":
+    case "TSSatisfiesExpression":
+    case "TemplateLiteral":
+      break;
   }
 };
 
@@ -382,15 +387,22 @@ export const collectDirectConducordChildren = (
   out: Array<ResolvedJsxChild> = [],
 ): ReadonlyArray<ResolvedJsxChild> => {
   for (const child of children) {
-    if (child.type === "JSXElement") {
-      collectFromElement(tracker, child, out);
-    } else if (child.type === "JSXFragment") {
-      collectDirectConducordChildren(tracker, child.children, out);
-    } else if (
-      child.type === "JSXExpressionContainer" &&
-      child.expression.type !== "JSXEmptyExpression"
-    ) {
-      collectFromExpression(tracker, child.expression, out);
+    switch (child.type) {
+      case "JSXElement":
+        collectFromElement(tracker, child, out);
+        break;
+      case "JSXFragment":
+        collectDirectConducordChildren(tracker, child.children, out);
+        break;
+      case "JSXExpressionContainer":
+        if (child.expression.type !== "JSXEmptyExpression") {
+          collectFromExpression(tracker, child.expression, out);
+        }
+
+        break;
+      case "JSXSpreadChild":
+      case "JSXText":
+        break;
     }
   }
 
@@ -407,12 +419,19 @@ export const collectAttributeConducordElements = (
 
   const out: Array<ResolvedJsxChild> = [];
 
-  if (attr.value.type === "JSXElement") {
-    collectFromElement(tracker, attr.value, out);
-  } else if (attr.value.type === "JSXFragment") {
-    collectDirectConducordChildren(tracker, attr.value.children, out);
-  } else if (attr.value.expression.type !== "JSXEmptyExpression") {
-    collectFromExpression(tracker, attr.value.expression, out);
+  switch (attr.value.type) {
+    case "JSXElement":
+      collectFromElement(tracker, attr.value, out);
+      break;
+    case "JSXFragment":
+      collectDirectConducordChildren(tracker, attr.value.children, out);
+      break;
+    case "JSXExpressionContainer":
+      if (attr.value.expression.type !== "JSXEmptyExpression") {
+        collectFromExpression(tracker, attr.value.expression, out);
+      }
+
+      break;
   }
 
   return out;

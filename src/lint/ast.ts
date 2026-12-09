@@ -1,20 +1,16 @@
 export type LiteralValue = string | number | boolean | bigint | RegExp | null;
 
-export interface BaseAstNode {
-  readonly type: string;
-}
-
-export interface IdentifierNode extends BaseAstNode {
+export interface IdentifierNode {
   readonly type: "Identifier";
   readonly name: string;
 }
 
-export interface LiteralNode extends BaseAstNode {
+export interface LiteralNode {
   readonly type: "Literal";
   readonly value: LiteralValue;
 }
 
-export interface TemplateElementNode extends BaseAstNode {
+export interface TemplateElementNode {
   readonly type: "TemplateElement";
   readonly value: {
     readonly raw: string;
@@ -22,38 +18,38 @@ export interface TemplateElementNode extends BaseAstNode {
   };
 }
 
-export interface MemberExpressionNode extends BaseAstNode {
+export interface MemberExpressionNode {
   readonly type: "MemberExpression";
   readonly object: AstExpression;
   readonly property: AstExpression;
   readonly computed: boolean;
 }
 
-export interface CallExpressionNode extends BaseAstNode {
+export interface CallExpressionNode {
   readonly type: "CallExpression";
   readonly callee: AstExpression;
   readonly arguments: ReadonlyArray<AstExpression>;
 }
 
-export interface TemplateLiteralNode extends BaseAstNode {
+export interface TemplateLiteralNode {
   readonly type: "TemplateLiteral";
   readonly quasis: ReadonlyArray<TemplateElementNode>;
   readonly expressions: ReadonlyArray<AstExpression>;
 }
 
-export interface ImportSpecifierNode extends BaseAstNode {
+export interface ImportSpecifierNode {
   readonly type: "ImportSpecifier";
   readonly imported: IdentifierNode | LiteralNode;
   readonly local: IdentifierNode;
   readonly importKind?: "type" | "value";
 }
 
-export interface ImportDefaultSpecifierNode extends BaseAstNode {
+export interface ImportDefaultSpecifierNode {
   readonly type: "ImportDefaultSpecifier";
   readonly local: IdentifierNode;
 }
 
-export interface ImportNamespaceSpecifierNode extends BaseAstNode {
+export interface ImportNamespaceSpecifierNode {
   readonly type: "ImportNamespaceSpecifier";
   readonly local: IdentifierNode;
 }
@@ -63,25 +59,25 @@ export type ImportClauseSpecifier =
   | ImportDefaultSpecifierNode
   | ImportNamespaceSpecifierNode;
 
-export interface ImportDeclarationNode extends BaseAstNode {
+export interface ImportDeclarationNode {
   readonly type: "ImportDeclaration";
   readonly source: LiteralNode;
   readonly specifiers: ReadonlyArray<ImportClauseSpecifier>;
   readonly importKind?: "type" | "value";
 }
 
-export interface JSXIdentifierNode extends BaseAstNode {
+export interface JSXIdentifierNode {
   readonly type: "JSXIdentifier";
   readonly name: string;
 }
 
-export interface JSXNamespacedNameNode extends BaseAstNode {
+export interface JSXNamespacedNameNode {
   readonly type: "JSXNamespacedName";
   readonly namespace: JSXIdentifierNode;
   readonly name: JSXIdentifierNode;
 }
 
-export interface JSXMemberExpressionNode extends BaseAstNode {
+export interface JSXMemberExpressionNode {
   readonly type: "JSXMemberExpression";
   readonly object: JSXIdentifierNode | JSXMemberExpressionNode;
   readonly property: JSXIdentifierNode;
@@ -89,12 +85,12 @@ export interface JSXMemberExpressionNode extends BaseAstNode {
 
 export type JSXTagNameNode = JSXIdentifierNode | JSXMemberExpressionNode | JSXNamespacedNameNode;
 
-export interface JSXSpreadAttributeNode extends BaseAstNode {
+export interface JSXSpreadAttributeNode {
   readonly type: "JSXSpreadAttribute";
   readonly argument: AstExpression;
 }
 
-export interface JSXAttributeNode extends BaseAstNode {
+export interface JSXAttributeNode {
   readonly type: "JSXAttribute";
   readonly name: JSXIdentifierNode | JSXNamespacedNameNode;
   readonly value:
@@ -107,27 +103,27 @@ export interface JSXAttributeNode extends BaseAstNode {
 
 export type JSXOpeningAttribute = JSXAttributeNode | JSXSpreadAttributeNode;
 
-export interface JSXOpeningElementNode extends BaseAstNode {
+export interface JSXOpeningElementNode {
   readonly type: "JSXOpeningElement";
   readonly name: JSXTagNameNode;
   readonly attributes: ReadonlyArray<JSXOpeningAttribute>;
 }
 
-export interface JSXEmptyExpressionNode extends BaseAstNode {
+export interface JSXEmptyExpressionNode {
   readonly type: "JSXEmptyExpression";
 }
 
-export interface JSXExpressionContainerNode extends BaseAstNode {
+export interface JSXExpressionContainerNode {
   readonly type: "JSXExpressionContainer";
   readonly expression: AstExpression | JSXEmptyExpressionNode;
 }
 
-export interface JSXSpreadChildNode extends BaseAstNode {
+export interface JSXSpreadChildNode {
   readonly type: "JSXSpreadChild";
   readonly expression: AstExpression;
 }
 
-export interface JSXTextNode extends BaseAstNode {
+export interface JSXTextNode {
   readonly type: "JSXText";
   readonly value: string;
 }
@@ -139,52 +135,52 @@ export type JSXChildNode =
   | JSXSpreadChildNode
   | JSXTextNode;
 
-export interface JSXElementNode extends BaseAstNode {
+export interface JSXElementNode {
   readonly type: "JSXElement";
   readonly openingElement: JSXOpeningElementNode;
   readonly children: ReadonlyArray<JSXChildNode>;
 }
 
-export interface JSXFragmentNode extends BaseAstNode {
+export interface JSXFragmentNode {
   readonly type: "JSXFragment";
   readonly children: ReadonlyArray<JSXChildNode>;
 }
 
-export interface LogicalExpressionNode extends BaseAstNode {
+export interface LogicalExpressionNode {
   readonly type: "LogicalExpression";
   readonly operator: "&&" | "||" | "??";
   readonly left: AstExpression;
   readonly right: AstExpression;
 }
 
-export interface ConditionalExpressionNode extends BaseAstNode {
+export interface ConditionalExpressionNode {
   readonly type: "ConditionalExpression";
   readonly test: AstExpression;
   readonly consequent: AstExpression;
   readonly alternate: AstExpression;
 }
 
-export interface ParenthesizedExpressionNode extends BaseAstNode {
+export interface ParenthesizedExpressionNode {
   readonly type: "ParenthesizedExpression";
   readonly expression: AstExpression;
 }
 
-export interface TSAsExpressionNode extends BaseAstNode {
+export interface TSAsExpressionNode {
   readonly type: "TSAsExpression";
   readonly expression: AstExpression;
 }
 
-export interface TSSatisfiesExpressionNode extends BaseAstNode {
+export interface TSSatisfiesExpressionNode {
   readonly type: "TSSatisfiesExpression";
   readonly expression: AstExpression;
 }
 
-export interface TSNonNullExpressionNode extends BaseAstNode {
+export interface TSNonNullExpressionNode {
   readonly type: "TSNonNullExpression";
   readonly expression: AstExpression;
 }
 
-export interface OtherExpressionNode extends BaseAstNode {
+export interface OtherExpressionNode {
   readonly type: "OtherExpression";
 }
 

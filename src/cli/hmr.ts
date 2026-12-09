@@ -41,8 +41,10 @@ export interface HmrClientOptions {
   readonly shardState?: DiscordClientLayerOptions["shardState"];
 }
 
+type AnyHmrApp = ConducordApp<never, never, never, Error, unknown, unknown>;
+
 export interface HmrLoadedEntry {
-  readonly app: ConducordApp<unknown, never, never, unknown, unknown, unknown>;
+  readonly app: AnyHmrApp;
   readonly clientOptions: Option.Option<HmrClientOptions>;
 }
 
@@ -62,9 +64,7 @@ export interface HmrRunnerOptions {
   readonly entryPath: string;
   readonly cwd?: string;
   readonly hmrDrainTimeoutMs?: number;
-  readonly onAppLoaded?: (
-    app: ConducordApp<unknown, never, never, unknown, unknown, unknown>,
-  ) => Effect.Effect<void, never, DiscordRest>;
+  readonly onAppLoaded?: (app: AnyHmrApp) => Effect.Effect<void, never, DiscordRest>;
 }
 
 const DEFAULT_HMR_DRAIN_TIMEOUT_MS = 5_000;
@@ -146,16 +146,10 @@ const ConducordAppModuleValueSchema = Schema.Struct({
 
 const isConducordAppRecord = Schema.is(ConducordAppModuleValueSchema);
 
-const isConducordApp = (
-  value: unknown,
-): value is ConducordApp<unknown, never, never, unknown, unknown, unknown> =>
-  isConducordAppRecord(value);
+const isConducordApp = (value: unknown): value is AnyHmrApp => isConducordAppRecord(value);
 
-const RunnableAppEffectSchema = Schema.declare(
-  (input): input is Effect.Effect<unknown, Error, never> => Effect.isEffect(input),
-);
-
-const isRunnableAppEffect = Schema.is(RunnableAppEffectSchema);
+const isRunnableAppEffect = (value: unknown): value is Effect.Effect<unknown, Error, never> =>
+  Effect.isEffect(value);
 
 const isHmrClientOptions = (value: unknown): value is HmrClientOptions => Predicate.isObject(value);
 
@@ -166,17 +160,13 @@ const extractEntryExports = (
   entryPath: string,
 ): Effect.Effect<HmrLoadedEntry, HmrCliError> =>
   Effect.gen(function* () {
-    const candidate = Option.orElse(Option.fromUndefinedOr(decodedModule.app), () =>
-      Option.fromUndefinedOr(decodedModule.default),
-    );
+    const rawValue = decodedModule.app ?? decodedModule.default;
 
-    if (Option.isNone(candidate)) {
+    if (rawValue === undefined) {
       return yield* new HmrCliError({
         reason: `Dev entry "${entryPath}" must export "app" or a default ConducordApp (or Effect<ConducordApp>).`,
       });
     }
-
-    const rawValue = candidate.value;
 
     const resolvedValue = yield* isRunnableAppEffect(rawValue)
       ? rawValue.pipe(
@@ -206,16 +196,9 @@ const extractEntryExports = (
     };
   });
 
-export const buildHmrGeneration = <
-  E,
-  AppR,
-  AppE,
-  HttpR,
-  HttpE,
-  RouteR extends AppR | GatewayCapability = AppR | GatewayCapability,
->(
+export const buildHmrGeneration = (
   id: number,
-  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  app: AnyHmrApp,
 ): Effect.Effect<HmrGeneration, HmrCliError> =>
   Effect.gen(function* () {
     const scope = yield* Scope.make();
@@ -286,16 +269,9 @@ export const drainAndCloseGeneration = (
     yield* Scope.close(generation.scope, Exit.void);
   });
 
-export const reloadHmrGeneration = <
-  E,
-  AppR,
-  AppE,
-  HttpR,
-  HttpE,
-  RouteR extends AppR | GatewayCapability = AppR | GatewayCapability,
->(
+export const reloadHmrGeneration = (
   generationRef: Ref.Ref<HmrGeneration>,
-  nextApp: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  nextApp: AnyHmrApp,
   drainTimeoutMs: number,
 ): Effect.Effect<HmrGeneration, HmrCliError> =>
   Effect.gen(function* () {
@@ -309,7 +285,7 @@ export const reloadHmrGeneration = <
   });
 
 const logIntentWarnings = (
-  app: ConducordApp<unknown, never, never, unknown, unknown, unknown>,
+  app: AnyHmrApp,
   configuredIntents: GatewayIntentBitSet,
 ): Effect.Effect<void> => {
   const eventTags = app.registry.events.map((route) => route.event);
@@ -334,12 +310,8 @@ export const isViteAvailable: Effect.Effect<boolean> = Effect.promise(() =>
 
 const buildClientLayer = (clientOptions: Option.Option<HmrClientOptions>) =>
   Effect.gen(function* () {
-    const token = Option.flatMap(clientOptions, (opts) => Option.fromUndefinedOr(opts.token));
-
-    const intents = Option.getOrElse(
-      Option.flatMap(clientOptions, (opts) => Option.fromUndefinedOr(opts.intents)),
-      () => GatewayIntentBitSet.of("Guilds"),
-    );
+    const opts = Option.getOrUndefined(clientOptions);
+    const intents = opts?.intents ?? GatewayIntentBitSet.of("Guilds");
 
     const envToken = Option.fromUndefinedOr(process.env["DISCORD_TOKEN"]).pipe(
       Option.map((value) => value.trim()),
@@ -347,9 +319,9 @@ const buildClientLayer = (clientOptions: Option.Option<HmrClientOptions>) =>
       Option.map((value) => Redacted.make(value)),
     );
 
-    const resolvedToken = Option.orElse(token, () => envToken);
+    const resolvedToken = opts?.token ?? Option.getOrUndefined(envToken);
 
-    if (Option.isNone(resolvedToken)) {
+    if (resolvedToken === undefined) {
       return yield* new HmrCliError({
         reason:
           "Missing DISCORD_TOKEN environment variable (or clientOptions.token) for HMR dev mode.",
@@ -357,19 +329,15 @@ const buildClientLayer = (clientOptions: Option.Option<HmrClientOptions>) =>
     }
 
     const baseOptions: DiscordClientLayerOptions = {
-      token: resolvedToken.value,
+      token: resolvedToken,
       intents,
     };
 
     const withCache: DiscordClientLayerOptions =
-      Option.isSome(clientOptions) && clientOptions.value.cache !== undefined
-        ? { ...baseOptions, cache: clientOptions.value.cache }
-        : baseOptions;
+      opts?.cache !== undefined ? { ...baseOptions, cache: opts.cache } : baseOptions;
 
     const finalOptions: DiscordClientLayerOptions =
-      Option.isSome(clientOptions) && clientOptions.value.shardState !== undefined
-        ? { ...withCache, shardState: clientOptions.value.shardState }
-        : withCache;
+      opts?.shardState !== undefined ? { ...withCache, shardState: opts.shardState } : withCache;
 
     return DiscordClient.layer(finalOptions).pipe(Layer.provide(FetchHttpClient.layer));
   });
@@ -377,13 +345,9 @@ const buildClientLayer = (clientOptions: Option.Option<HmrClientOptions>) =>
 export const runHmrDev = (options: HmrRunnerOptions): Effect.Effect<void, HmrCliError> =>
   Effect.scoped(
     Effect.gen(function* () {
-      const cwd = Option.getOrElse(Option.fromUndefinedOr(options.cwd), () => process.cwd());
+      const cwd = options.cwd ?? process.cwd();
       const absoluteEntry = resolve(cwd, options.entryPath);
-
-      const drainTimeoutMs = Option.getOrElse(
-        Option.fromUndefinedOr(options.hmrDrainTimeoutMs),
-        () => DEFAULT_HMR_DRAIN_TIMEOUT_MS,
-      );
+      const drainTimeoutMs = options.hmrDrainTimeoutMs ?? DEFAULT_HMR_DRAIN_TIMEOUT_MS;
 
       const vite = yield* Effect.tryPromise({
         try: () => import("vite"),
@@ -437,10 +401,8 @@ export const runHmrDev = (options: HmrRunnerOptions): Effect.Effect<void, HmrCli
 
       const initial = yield* loadEntry();
 
-      const configuredIntents = Option.getOrElse(
-        Option.flatMap(initial.clientOptions, (opts) => Option.fromUndefinedOr(opts.intents)),
-        () => GatewayIntentBitSet.of("Guilds"),
-      );
+      const configuredIntents =
+        Option.getOrUndefined(initial.clientOptions)?.intents ?? GatewayIntentBitSet.of("Guilds");
 
       yield* logIntentWarnings(initial.app, configuredIntents);
 

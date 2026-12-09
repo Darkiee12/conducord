@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import type { GatewayEvent, GatewayEventTag } from "effecord/model/gateway";
 import type { GatewayCapability } from "#runtime/context";
 
@@ -22,7 +22,7 @@ export interface EventRouteDefinition<
 const isMatchingGatewayEvent = <Tag extends GatewayEventTag>(
   event: GatewayEvent,
   expectedTag: Tag,
-): event is Extract<GatewayEvent, { readonly _tag: Tag }> => event._tag === expectedTag;
+): event is Extract<GatewayEvent, { readonly _tag: Tag }> => Predicate.isTagged(expectedTag)(event);
 
 function makeEvent<Tag extends GatewayEventTag, E = never, R = never>(
   config: EventMakeOptions<Tag, E, R>,

@@ -23,19 +23,15 @@ export const ObservabilityVerbosity = Schema.Literals(["concise", "verbose"]);
 
 export type ObservabilityVerbosity = typeof ObservabilityVerbosity.Type;
 
-export interface ObservabilityOptions {
-  readonly mode: ObservabilityMode;
+export interface LoggerMakeOptions {
   readonly verbosity?: ObservabilityVerbosity;
   readonly colors?: boolean;
   readonly service?: string;
   readonly redactKeys?: ReadonlyArray<string>;
 }
 
-export interface LoggerMakeOptions {
-  readonly verbosity?: ObservabilityVerbosity;
-  readonly colors?: boolean;
-  readonly service?: string;
-  readonly redactKeys?: ReadonlyArray<string>;
+export interface ObservabilityOptions extends LoggerMakeOptions {
+  readonly mode: ObservabilityMode;
 }
 
 export type CorrelationValue = string | number | boolean;
@@ -92,15 +88,48 @@ const DEFAULT_REDACT_KEYS: HashSet.HashSet<string> = HashSet.fromIterable([
   "discord_bot_token",
 ]);
 
-const buildRedactedSet = (keys: Option.Option<ReadonlyArray<string>>): HashSet.HashSet<string> =>
-  Option.match(keys, {
-    onNone: () => DEFAULT_REDACT_KEYS,
-    onSome: (list) =>
-      HashSet.union(
+const LEVEL_LABELS: Readonly<Record<LogLevel.LogLevel, string>> = {
+  All: "[ALL]",
+  Fatal: "[FATAL]",
+  Error: "[ERROR]",
+  Warn: "[WARN]",
+  Info: "[INFO]",
+  Debug: "[DEBUG]",
+  Trace: "[TRACE]",
+  None: "[NONE]",
+};
+
+const LEVEL_COLORED_BADGES: Readonly<Record<LogLevel.LogLevel, string>> = {
+  Debug: `${ANSI.bgBlue}${ANSI.whiteBright} ${LEVEL_LABELS.Debug} ${ANSI.reset} `,
+  Trace: `${ANSI.bgBlue}${ANSI.whiteBright} ${LEVEL_LABELS.Trace} ${ANSI.reset} `,
+  Info: `${ANSI.bgGreen}${ANSI.whiteBright} ${LEVEL_LABELS.Info} ${ANSI.reset} `,
+  Warn: `${ANSI.bgYellow}${ANSI.whiteBright} ${LEVEL_LABELS.Warn} ${ANSI.reset} `,
+  Error: `${ANSI.bgRed}${ANSI.whiteBright} ${LEVEL_LABELS.Error} ${ANSI.reset} `,
+  Fatal: `${ANSI.bgMagenta}${ANSI.whiteBright} ${LEVEL_LABELS.Fatal} ${ANSI.reset} `,
+  All: `${ANSI.bold}${LEVEL_LABELS.All}${ANSI.reset} `,
+  None: `${ANSI.bold}${LEVEL_LABELS.None}${ANSI.reset} `,
+};
+
+const LEVEL_MESSAGE_COLORS: Readonly<Record<LogLevel.LogLevel, string>> = {
+  Debug: ANSI.blue,
+  Trace: ANSI.gray,
+  Info: ANSI.green,
+  Warn: ANSI.yellow,
+  Error: ANSI.red,
+  Fatal: ANSI.magenta,
+  All: "",
+  None: "",
+};
+
+const safeJsonStringify = Option.liftThrowable(JSON.stringify);
+
+const buildRedactedSet = (keys: ReadonlyArray<string> | undefined): HashSet.HashSet<string> =>
+  Predicate.isUndefined(keys)
+    ? DEFAULT_REDACT_KEYS
+    : HashSet.union(
         DEFAULT_REDACT_KEYS,
-        HashSet.fromIterable(list.map((key) => key.toLowerCase())),
-      ),
-  });
+        HashSet.fromIterable(keys.map((key) => key.toLowerCase())),
+      );
 
 const formatValue = <A>(value: A): string => {
   if (Predicate.isString(value)) {
@@ -128,13 +157,11 @@ const formatValue = <A>(value: A): string => {
     return value.message;
   }
 
-  try {
-    const serialized = JSON.stringify(value);
+  const serialized = safeJsonStringify(value);
 
-    return Predicate.isString(serialized) ? serialized : String(value);
-  } catch {
-    return String(value);
-  }
+  return Option.isSome(serialized) && Predicate.isString(serialized.value)
+    ? serialized.value
+    : String(value);
 };
 
 const formatLogMessage = <A>(message: A): string => {
@@ -172,16 +199,10 @@ const collectRedactedAnnotations = (
     return Option.none();
   }
 
-  const hasRedactions = HashSet.size(redactedKeys) > 0;
   const map = new Map<string, string>();
 
   for (const [key, value] of EffectRecord.toEntries(raw)) {
-    map.set(
-      key,
-      hasRedactions && HashSet.has(redactedKeys, key.toLowerCase())
-        ? REDACTED_VALUE
-        : formatValue(value),
-    );
+    map.set(key, redactValue(key, value, redactedKeys));
   }
 
   return Option.some(map);
@@ -195,15 +216,7 @@ const collectRedactedAnnotationsRecord = (
     return Option.none();
   }
 
-  const hasRedactions = HashSet.size(redactedKeys) > 0;
-
-  return Option.some(
-    EffectRecord.map(raw, (value, key) =>
-      hasRedactions && HashSet.has(redactedKeys, key.toLowerCase())
-        ? REDACTED_VALUE
-        : formatValue(value),
-    ),
-  );
+  return Option.some(EffectRecord.map(raw, (value, key) => redactValue(key, value, redactedKeys)));
 };
 
 const formatClockTime = (date: Date): string => {
@@ -215,57 +228,17 @@ const formatClockTime = (date: Date): string => {
   return `${hours}:${minutes}:${seconds}.${millis}`;
 };
 
-const levelLabel = (level: LogLevel.LogLevel): string =>
-  Match.value(level).pipe(
-    Match.when("All", () => "[ALL]"),
-    Match.when("Fatal", () => "[FATAL]"),
-    Match.when("Error", () => "[ERROR]"),
-    Match.when("Warn", () => "[WARN]"),
-    Match.when("Info", () => "[INFO]"),
-    Match.when("Debug", () => "[DEBUG]"),
-    Match.when("Trace", () => "[TRACE]"),
-    Match.when("None", () => "[NONE]"),
-    Match.exhaustive,
-  );
-
-const levelBadge = (level: LogLevel.LogLevel, useColors: boolean): string => {
-  const label = levelLabel(level);
-
-  if (!useColors) {
-    return label.padEnd(8);
-  }
-
-  const styled = Match.value(level).pipe(
-    Match.when("Debug", () => `${ANSI.bgBlue}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("Trace", () => `${ANSI.bgBlue}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("Info", () => `${ANSI.bgGreen}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("Warn", () => `${ANSI.bgYellow}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("Error", () => `${ANSI.bgRed}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("Fatal", () => `${ANSI.bgMagenta}${ANSI.whiteBright} ${label} ${ANSI.reset}`),
-    Match.when("All", () => `${ANSI.bold}${label}${ANSI.reset}`),
-    Match.when("None", () => `${ANSI.bold}${label}${ANSI.reset}`),
-    Match.exhaustive,
-  );
-
-  return `${styled} `;
-};
+const levelBadge = (level: LogLevel.LogLevel, useColors: boolean): string =>
+  useColors ? LEVEL_COLORED_BADGES[level] : LEVEL_LABELS[level].padEnd(8);
 
 const levelMessageColor = (level: LogLevel.LogLevel, text: string, useColors: boolean): string => {
   if (!useColors) {
     return text;
   }
 
-  return Match.value(level).pipe(
-    Match.when("Debug", () => `${ANSI.blue}${text}${ANSI.reset}`),
-    Match.when("Trace", () => `${ANSI.gray}${text}${ANSI.reset}`),
-    Match.when("Info", () => `${ANSI.green}${text}${ANSI.reset}`),
-    Match.when("Warn", () => `${ANSI.yellow}${text}${ANSI.reset}`),
-    Match.when("Error", () => `${ANSI.red}${text}${ANSI.reset}`),
-    Match.when("Fatal", () => `${ANSI.magenta}${text}${ANSI.reset}`),
-    Match.when("All", () => text),
-    Match.when("None", () => text),
-    Match.exhaustive,
-  );
+  const color = LEVEL_MESSAGE_COLORS[level];
+
+  return color.length > 0 ? `${color}${text}${ANSI.reset}` : text;
 };
 
 const paint = (useColors: boolean, code: string, text: string): string =>
@@ -283,11 +256,9 @@ const formatContextSegment = (
   redactedKeys: HashSet.HashSet<string>,
   useColors: boolean,
 ): string => {
-  const command = readAnnotationString(raw, "command", redactedKeys);
-
-  const label = Option.isSome(command)
-    ? command
-    : readAnnotationString(raw, "route_key", redactedKeys);
+  const label = Option.orElse(readAnnotationString(raw, "command", redactedKeys), () =>
+    readAnnotationString(raw, "route_key", redactedKeys),
+  );
 
   if (Option.isNone(label)) {
     return "";
@@ -303,17 +274,13 @@ const formatContextSegment = (
 };
 
 export const ConsoleLogger = {
-  make: (options: LoggerMakeOptions = {}): Logger.Logger<unknown, string> => {
-    const verbosity: ObservabilityVerbosity = Option.getOrElse(
-      Option.fromUndefinedOr(options.verbosity),
-      () => "concise",
-    );
-
-    const useColors = Option.getOrElse(Option.fromUndefinedOr(options.colors), () => true);
-
-    const service = Option.fromUndefinedOr(options.service);
-
-    const redactedKeys = buildRedactedSet(Option.fromUndefinedOr(options.redactKeys));
+  make: ({
+    verbosity = "concise",
+    colors: useColors = true,
+    service,
+    redactKeys,
+  }: LoggerMakeOptions = {}): Logger.Logger<unknown, string> => {
+    const redactedKeys = buildRedactedSet(redactKeys);
 
     return Logger.make((logOptions) => {
       const badge = levelBadge(logOptions.logLevel, useColors);
@@ -322,8 +289,8 @@ export const ConsoleLogger = {
       const rawAnnotations = logOptions.fiber.getRef(References.CurrentLogAnnotations);
       const contextSeg = formatContextSegment(rawAnnotations, redactedKeys, useColors);
 
-      const serviceSeg = Option.isSome(service)
-        ? `${paint(useColors, ANSI.magenta, service.value)} ${pipe} `
+      const serviceSeg = Predicate.isNotUndefined(service)
+        ? `${paint(useColors, ANSI.magenta, service)} ${pipe} `
         : "";
 
       const msg = levelMessageColor(
@@ -366,15 +333,12 @@ export const ConsoleLogger = {
 } as const;
 
 export const StructuredJsonLogger = {
-  make: (options: Omit<LoggerMakeOptions, "colors"> = {}): Logger.Logger<unknown, string> => {
-    const verbosity: ObservabilityVerbosity = Option.getOrElse(
-      Option.fromUndefinedOr(options.verbosity),
-      () => "verbose",
-    );
-
-    const service = Option.fromUndefinedOr(options.service);
-
-    const redactedKeys = buildRedactedSet(Option.fromUndefinedOr(options.redactKeys));
+  make: ({
+    verbosity = "verbose",
+    service,
+    redactKeys,
+  }: Omit<LoggerMakeOptions, "colors"> = {}): Logger.Logger<unknown, string> => {
+    const redactedKeys = buildRedactedSet(redactKeys);
 
     return Logger.make((logOptions) => {
       const parentSpan = Context.getOption(logOptions.fiber.context, Tracer.ParentSpan);
@@ -389,8 +353,8 @@ export const StructuredJsonLogger = {
         payload.cause = Cause.pretty(logOptions.cause);
       }
 
-      if (Option.isSome(service)) {
-        payload.service = service.value;
+      if (Predicate.isNotUndefined(service)) {
+        payload.service = service;
       }
 
       if (Option.isSome(parentSpan)) {

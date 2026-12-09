@@ -107,47 +107,36 @@ export interface PluginDefinition<
 
 export type AnyPlugin = PluginDefinition<string, AnyPluginSpec>;
 
-export type PluginProvides<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["provides"] : never;
+type PluginSpecOf<P, K extends keyof PluginSpec> =
+  P extends PluginDefinition<infer _Name, infer Spec> ? Spec[K] : never;
 
-export type PluginLayerE<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["layerE"] : never;
+export type PluginProvides<P> = PluginSpecOf<P, "provides">;
 
-export type PluginLayerR<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["layerR"] : never;
+export type PluginLayerE<P> = PluginSpecOf<P, "layerE">;
 
-export type PluginRouteE<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["routeE"] : never;
+export type PluginLayerR<P> = PluginSpecOf<P, "layerR">;
 
-export type PluginRouteR<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["routeR"] : never;
+export type PluginRouteE<P> = PluginSpecOf<P, "routeE">;
 
-export type PluginRouteAckR<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["routeAckR"] : never;
+export type PluginRouteR<P> = PluginSpecOf<P, "routeR">;
 
-export type PluginRouteAutoR<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["routeAutoR"] : never;
+export type PluginRouteAckR<P> = PluginSpecOf<P, "routeAckR">;
 
-export type PluginMwE<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["mwE"] : never;
+export type PluginRouteAutoR<P> = PluginSpecOf<P, "routeAutoR">;
 
-export type PluginMwR<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["mwR"] : never;
+export type PluginMwE<P> = PluginSpecOf<P, "mwE">;
 
-export type PluginMwProvides<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["mwProvides"] : never;
+export type PluginMwR<P> = PluginSpecOf<P, "mwR">;
 
-export type PluginPreMwProvides<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["preMwProvides"] : never;
+export type PluginMwProvides<P> = PluginSpecOf<P, "mwProvides">;
 
-export type PluginAutoMwProvides<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["autoMwProvides"] : never;
+export type PluginPreMwProvides<P> = PluginSpecOf<P, "preMwProvides">;
 
-export type PluginHttpE<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["httpE"] : never;
+export type PluginAutoMwProvides<P> = PluginSpecOf<P, "autoMwProvides">;
 
-export type PluginHttpR<P> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec["httpR"] : never;
+export type PluginHttpE<P> = PluginSpecOf<P, "httpE">;
+
+export type PluginHttpR<P> = PluginSpecOf<P, "httpR">;
 
 const EMPTY_ROUTES: ReadonlyArray<AnyBotRoute<never, never, never, never>> = [];
 
@@ -257,24 +246,17 @@ function makePlugin<
   }
 > {
   const routes: ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR, RouteAutoR>> =
-    Option.getOrElse(Option.fromUndefinedOr(options.routes), () => EMPTY_ROUTES);
+    options.routes ?? EMPTY_ROUTES;
 
-  const layer: Layer.Layer<never, LayerE, LayerR> = Option.getOrElse(
-    Option.fromUndefinedOr(options.layer),
-    () => Layer.empty,
-  );
+  const layer: Layer.Layer<never, LayerE, LayerR> = options.layer ?? Layer.empty;
 
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
-    Option.fromUndefinedOr(options.middleware),
-    () => EMPTY_MIDDLEWARE,
-  );
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> =
+    options.middleware ?? EMPTY_MIDDLEWARE;
 
   const rpcGroup: Option.Option<PluginRpcGroup> = Option.fromUndefinedOr(options.rpcGroup);
 
-  const rawRoutes: ReadonlyArray<HttpRouter.Route<RawE, RawR>> = Option.getOrElse(
-    Option.fromUndefinedOr(options.rawRoutes),
-    () => EMPTY_RAW_ROUTES,
-  );
+  const rawRoutes: ReadonlyArray<HttpRouter.Route<RawE, RawR>> =
+    options.rawRoutes ?? EMPTY_RAW_ROUTES;
 
   return {
     [PluginTypeId]: {},

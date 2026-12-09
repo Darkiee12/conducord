@@ -10,10 +10,8 @@ export interface PageMakeOptions<Props> {
   readonly render: (props: Props) => RenderableMessagePayload;
 }
 
-export interface PageDefinition<Props> {
+export interface PageDefinition<Props> extends PageMakeOptions<Props> {
   readonly kind: "Page";
-  readonly delivery: PageDelivery;
-  readonly render: (props: Props) => RenderableMessagePayload;
 }
 
 export const Page = {

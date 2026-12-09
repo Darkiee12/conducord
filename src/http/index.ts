@@ -1,5 +1,5 @@
 import type { Effect, Scope } from "effect";
-import { Context, Layer, Option } from "effect";
+import { Context, Layer, Predicate } from "effect";
 import type {
   FindMyWay,
   HttpServerError,
@@ -100,31 +100,6 @@ export interface HttpEdgeAppHandler<Env = unknown> {
   readonly dispose: () => Promise<void>;
 }
 
-type HttpEdgeFromAppNoRequestLayerArgs<Env, E, AppR, AppE, HttpR, HttpE> = readonly [
-  app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env> & {
-    readonly requestLayer?: undefined;
-  },
-];
-
-type HttpEdgeFromAppWithRequestLayerArgs<Env, E, AppR, AppE, HttpR, HttpE, ReqR, ReqE> = readonly [
-  app: ConducordApp<E, AppR | ReqR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env> & {
-    readonly requestLayer: (
-      request: Request,
-      env: Env,
-      executionCtx?: WebFetchExecutionContext,
-    ) => Layer.Layer<ReqR, ReqE, AppR>;
-  },
-];
-
-const hasFromAppRequestLayer = <Env, E, AppR, AppE, HttpR, HttpE, ReqR, ReqE>(
-  args:
-    | HttpEdgeFromAppNoRequestLayerArgs<Env, E, AppR, AppE, HttpR, HttpE>
-    | HttpEdgeFromAppWithRequestLayerArgs<Env, E, AppR, AppE, HttpR, HttpE, ReqR, ReqE>,
-): args is HttpEdgeFromAppWithRequestLayerArgs<Env, E, AppR, AppE, HttpR, HttpE, ReqR, ReqE> =>
-  Option.isSome(Option.fromUndefinedOr(args[1].requestLayer));
-
 const noopExecutionContext: WebFetchExecutionContext = {
   waitUntil: () => undefined,
 };
@@ -134,10 +109,7 @@ const buildRequestContext = <Env>(
   executionCtx: WebFetchExecutionContext | undefined,
 ): Context.Context<CloudflareEnv | CloudflareExecutionContext> =>
   Context.make(CloudflareEnv, env).pipe(
-    Context.add(
-      CloudflareExecutionContext,
-      Option.getOrElse(Option.fromUndefinedOr(executionCtx), () => noopExecutionContext),
-    ),
+    Context.add(CloudflareExecutionContext, executionCtx ?? noopExecutionContext),
   );
 
 function callWebHandler<Ctx>(
@@ -158,6 +130,39 @@ function callWebHandler(
   return handler(request, context);
 }
 
+type FromAppRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE> = {
+  readonly requestLayer?:
+    | ((
+        request: Request,
+        env: Env,
+        executionCtx?: WebFetchExecutionContext,
+      ) => Layer.Layer<ReqR, ReqE, AppR>)
+    | undefined;
+} & ([Exclude<RouteR, AppR | ReqR>] extends [never]
+  ? unknown
+  : {
+      readonly requestLayer: (
+        request: Request,
+        env: Env,
+        executionCtx?: WebFetchExecutionContext,
+      ) => Layer.Layer<Exclude<RouteR, AppR>, ReqE, AppR>;
+    });
+
+function fromApp<
+  Env = unknown,
+  E = never,
+  RouteR = never,
+  AppR = never,
+  AppE = never,
+  HttpR extends AppR | CloudflareEnv | CloudflareExecutionContext = never,
+  HttpE = never,
+  ReqR = never,
+  ReqE = never,
+>(
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  options: HttpEdgeFromAppBaseOptions<Env> &
+    FromAppRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE>,
+): HttpEdgeAppHandler<Env>;
 function fromApp<
   Env = unknown,
   E = never,
@@ -165,56 +170,23 @@ function fromApp<
   AppE = never,
   HttpR extends AppR | CloudflareEnv | CloudflareExecutionContext = never,
   HttpE = never,
+  ReqR = never,
+  ReqE = never,
 >(
   app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE>,
   options: HttpEdgeFromAppBaseOptions<Env> & {
-    readonly requestLayer?: undefined;
+    readonly requestLayer?:
+      | ((
+          request: Request,
+          env: Env,
+          executionCtx?: WebFetchExecutionContext,
+        ) => Layer.Layer<ReqR, ReqE, AppR>)
+      | undefined;
   },
-): HttpEdgeAppHandler<Env>;
-function fromApp<
-  Env = unknown,
-  E = never,
-  AppR = never,
-  AppE = never,
-  HttpR extends AppR | CloudflareEnv | CloudflareExecutionContext = never,
-  HttpE = never,
-  ReqR = never,
-  ReqE = never,
->(
-  app: ConducordApp<E, AppR | ReqR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env> & {
-    readonly requestLayer: (
-      request: Request,
-      env: Env,
-      executionCtx?: WebFetchExecutionContext,
-    ) => Layer.Layer<ReqR, ReqE, AppR>;
-  },
-): HttpEdgeAppHandler<Env>;
-function fromApp<
-  Env = unknown,
-  E = never,
-  AppR = never,
-  AppE = never,
-  HttpR extends AppR | CloudflareEnv | CloudflareExecutionContext = never,
-  HttpE = never,
-  ReqR = never,
-  ReqE = never,
->(
-  ...args:
-    | HttpEdgeFromAppNoRequestLayerArgs<Env, E, AppR, AppE, HttpR, HttpE>
-    | HttpEdgeFromAppWithRequestLayerArgs<Env, E, AppR, AppE, HttpR, HttpE, ReqR, ReqE>
 ): HttpEdgeAppHandler<Env> {
-  const app = args[0];
-  const options = args[1];
+  const interactionsPath = normalizeHttpPath(options.interactionsPath ?? "/interactions");
 
-  const interactionsPath = normalizeHttpPath(
-    Option.getOrElse(Option.fromUndefinedOr(options.interactionsPath), () => "/interactions"),
-  );
-
-  const rpcPath: HttpRouter.PathInput = Option.getOrElse(
-    Option.fromUndefinedOr(options.rpcPath),
-    (): HttpRouter.PathInput => "/api/rpc",
-  );
+  const rpcPath: HttpRouter.PathInput = options.rpcPath ?? "/api/rpc";
 
   const normalizedRpcPath = normalizeHttpPath(rpcPath);
 
@@ -238,39 +210,23 @@ function fromApp<
 
   const memoMap = Layer.makeMemoMapUnsafe();
 
-  const timeoutMs = Option.fromUndefinedOr(args[1].autocompleteTimeoutMs);
+  const baseWorkerOptions = Predicate.isNotUndefined(options.autocompleteTimeoutMs)
+    ? {
+        publicKey: options.publicKey,
+        autocompleteTimeoutMs: options.autocompleteTimeoutMs,
+        memoMap,
+      }
+    : {
+        publicKey: options.publicKey,
+        memoMap,
+      };
 
-  const discordWorker = hasFromAppRequestLayer(args)
-    ? makeDiscordWorkerFetch(
-        args[0],
-        Option.match(timeoutMs, {
-          onNone: () => ({
-            publicKey: args[1].publicKey,
-            requestLayer: args[1].requestLayer,
-            memoMap,
-          }),
-          onSome: (autocompleteTimeoutMs) => ({
-            publicKey: args[1].publicKey,
-            autocompleteTimeoutMs,
-            requestLayer: args[1].requestLayer,
-            memoMap,
-          }),
-        }),
-      )
-    : makeDiscordWorkerFetch(
-        args[0],
-        Option.match(timeoutMs, {
-          onNone: () => ({
-            publicKey: args[1].publicKey,
-            memoMap,
-          }),
-          onSome: (autocompleteTimeoutMs) => ({
-            publicKey: args[1].publicKey,
-            autocompleteTimeoutMs,
-            memoMap,
-          }),
-        }),
-      );
+  const discordWorker = makeDiscordWorkerFetch(
+    app,
+    Predicate.isNotUndefined(options.requestLayer)
+      ? { ...baseWorkerOptions, requestLayer: options.requestLayer }
+      : baseWorkerOptions,
+  );
 
   const hasHttp = app.rpcGroups.length > 0 || app.rawRoutes.length > 0;
 
@@ -290,12 +246,7 @@ function fromApp<
     };
   }
 
-  const strict = Option.fromUndefinedOr(options.strict);
-
-  const disableLogger = Option.getOrElse(
-    Option.fromUndefinedOr(options.disableLogger),
-    () => false,
-  );
+  const disableLogger = options.disableLogger ?? false;
 
   const rpcLayer =
     app.rpcGroups.length > 0
@@ -307,7 +258,7 @@ function fromApp<
         }).pipe(
           Layer.provide(
             RpcSerialization.layerJsonRpc(
-              Option.isSome(strict) ? { strict: strict.value } : undefined,
+              Predicate.isNotUndefined(options.strict) ? { strict: options.strict } : undefined,
             ),
           ),
         )
@@ -353,12 +304,7 @@ export const HttpEdge = {
   layer: <Rpcs extends Rpc.Any, RawE = never, RawR = never>(
     options: HttpEdgeLayerOptions<Rpcs, RawE, RawR>,
   ) => {
-    const rpcPath: HttpRouter.PathInput = Option.getOrElse(
-      Option.fromUndefinedOr(options.rpcPath),
-      (): HttpRouter.PathInput => "/api/rpc",
-    );
-
-    const strict = Option.fromUndefinedOr(options.strict);
+    const rpcPath: HttpRouter.PathInput = options.rpcPath ?? "/api/rpc";
 
     const rpcLayer = RpcServer.layerHttp({
       group: options.group,
@@ -367,14 +313,15 @@ export const HttpEdge = {
       spanPrefix: "conducord.rpc",
     }).pipe(
       Layer.provide(
-        RpcSerialization.layerJsonRpc(Option.isSome(strict) ? { strict: strict.value } : undefined),
+        RpcSerialization.layerJsonRpc(
+          Predicate.isNotUndefined(options.strict) ? { strict: options.strict } : undefined,
+        ),
       ),
     );
 
-    const rawLayer = Option.match(Option.fromUndefinedOr(options.rawRoutes), {
-      onNone: () => Layer.empty,
-      onSome: (routes) => HttpRouter.addAll(routes),
-    });
+    const rawLayer = Predicate.isNotUndefined(options.rawRoutes)
+      ? HttpRouter.addAll(options.rawRoutes)
+      : Layer.empty;
 
     return Layer.mergeAll(rpcLayer, rawLayer);
   },
@@ -393,26 +340,18 @@ export const HttpEdge = {
     appLayer: Layer.Layer<A, E, R>,
     options: HttpEdgeWebOptions<R, HE, never> = {},
   ): HttpEdgeHandler => {
-    const disableLogger = Option.getOrElse(
-      Option.fromUndefinedOr(options.disableLogger),
-      () => false,
-    );
+    const baseOptions = {
+      disableLogger: options.disableLogger ?? false,
+      memoMap: options.memoMap,
+      routerConfig: options.routerConfig,
+    };
 
-    const web = Option.match(Option.fromUndefinedOr(options.middleware), {
-      onNone: () =>
-        HttpRouter.toWebHandler<A, E, R, HE, never, never>(appLayer, {
-          disableLogger,
-          memoMap: options.memoMap,
-          routerConfig: options.routerConfig,
-        }),
-      onSome: (middleware) =>
-        HttpRouter.toWebHandler<A, E, R, HE, never, never>(appLayer, {
-          disableLogger,
-          memoMap: options.memoMap,
-          routerConfig: options.routerConfig,
-          middleware,
-        }),
-    });
+    const web = HttpRouter.toWebHandler<A, E, R, HE, never, never>(
+      appLayer,
+      Predicate.isNotUndefined(options.middleware)
+        ? { ...baseOptions, middleware: options.middleware }
+        : baseOptions,
+    );
 
     return {
       fetch: (request) => web.handler(request),

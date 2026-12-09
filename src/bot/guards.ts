@@ -69,13 +69,11 @@ export const Guards = {
       phase: "pre-ack",
       scope: "execute",
       run: (invocation, next) =>
-        Option.match(memberPermissionsOf(invocation), {
-          onNone: () => Effect.fail(makeGuardError("MISSING_PERMISSIONS", message)),
-          onSome: (memberPermissions) =>
-            hasEffectivePermissions(memberPermissions, permissions)
-              ? next
-              : Effect.fail(makeGuardError("MISSING_PERMISSIONS", message)),
-        }),
+        Option.exists(memberPermissionsOf(invocation), (memberPermissions) =>
+          hasEffectivePermissions(memberPermissions, permissions),
+        )
+          ? next
+          : Effect.fail(makeGuardError("MISSING_PERMISSIONS", message)),
     }),
 
   ownersOnly: <E = never, R = never>(

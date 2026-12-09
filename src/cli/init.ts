@@ -86,8 +86,7 @@ const promptForTemplate = (): Effect.Effect<InitTemplate, InitCliError> =>
   );
 
 const isInteractiveTty = (): boolean =>
-  Option.getOrElse(Option.fromUndefinedOr(process.stdin.isTTY), () => false) &&
-  Option.getOrElse(Option.fromUndefinedOr(process.stdout.isTTY), () => false);
+  process.stdin.isTTY === true && process.stdout.isTTY === true;
 
 const resolveInitTemplate = (
   template: Option.Option<string>,
@@ -104,24 +103,20 @@ const checkTargetDirectory = (
   force: boolean,
 ): Effect.Effect<void, InitCliError> =>
   Effect.tryPromise({
-    try: async () => {
-      try {
-        const entries = await readdir(targetDir);
-
-        return entries.length;
-      } catch (err) {
-        if (isEnoentError(err)) {
-          return 0;
-        }
-
-        throw err;
-      }
-    },
-    catch: (err) =>
-      new InitCliError({
+    try: () => readdir(targetDir),
+    catch: (err) => ({
+      isEnoent: isEnoentError(err),
+      error: new InitCliError({
         reason: err instanceof Error ? err.message : String(err),
       }),
+    }),
   }).pipe(
+    Effect.map((entries) => entries.length),
+    Effect.catchIf(
+      (failure) => failure.isEnoent,
+      () => Effect.succeed(0),
+    ),
+    Effect.mapError((failure) => failure.error),
     Effect.flatMap((entryCount) =>
       entryCount > 0 && !force
         ? Effect.fail(
@@ -168,7 +163,7 @@ export const scaffoldProject = (
   InitCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError
 > =>
   Effect.gen(function* () {
-    const cwd = Option.getOrElse(Option.fromUndefinedOr(options.cwd), () => process.cwd());
+    const cwd = options.cwd ?? process.cwd();
     const targetDir = resolve(cwd, options.dir);
     const projectName = sanitizeProjectName(basename(targetDir));
 

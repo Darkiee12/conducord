@@ -1,4 +1,4 @@
-import { Data, Effect, HashMap, Option, Record as EffectRecord } from "effect";
+import { Array as Arr, Data, Effect, HashMap, Match, Option, Record as EffectRecord } from "effect";
 import type {
   NumericOptionChoice,
   ResolvedAttachmentOption,
@@ -40,13 +40,12 @@ export type StringOptionConfig<
 > = BaseOptionConfig<Required, Desc> & {
   readonly minLength?: number;
   readonly maxLength?: number;
+  readonly autocomplete?: HasAutocomplete;
 } & (HasAutocomplete extends true
     ? {
-        readonly autocomplete: true;
         readonly choices?: never;
       }
     : {
-        readonly autocomplete?: false;
         readonly choices?: ReadonlyArray<StringOptionChoice>;
       });
 
@@ -57,13 +56,12 @@ export type IntegerOptionConfig<
 > = BaseOptionConfig<Required, Desc> & {
   readonly minValue?: number;
   readonly maxValue?: number;
+  readonly autocomplete?: HasAutocomplete;
 } & (HasAutocomplete extends true
     ? {
-        readonly autocomplete: true;
         readonly choices?: never;
       }
     : {
-        readonly autocomplete?: false;
         readonly choices?: ReadonlyArray<NumericOptionChoice>;
       });
 
@@ -74,13 +72,12 @@ export type NumberOptionConfig<
 > = BaseOptionConfig<Required, Desc> & {
   readonly minValue?: number;
   readonly maxValue?: number;
+  readonly autocomplete?: HasAutocomplete;
 } & (HasAutocomplete extends true
     ? {
-        readonly autocomplete: true;
         readonly choices?: never;
       }
     : {
-        readonly autocomplete?: false;
         readonly choices?: ReadonlyArray<NumericOptionChoice>;
       });
 
@@ -156,17 +153,24 @@ export interface NumberOptionDescriptor<
   readonly autocomplete: HasAutocomplete;
 }
 
-export interface BooleanOptionDescriptor<
+type SimpleOptionKind = "boolean" | "user" | "role" | "mentionable" | "attachment";
+
+interface SimpleOptionDescriptor<
+  Kind extends SimpleOptionKind,
   Required extends boolean = false,
 > extends BaseOptionDescriptor<Required> {
-  readonly kind: "boolean";
+  readonly kind: Kind;
 }
 
-export interface UserOptionDescriptor<
-  Required extends boolean = false,
-> extends BaseOptionDescriptor<Required> {
-  readonly kind: "user";
-}
+export type BooleanOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
+  "boolean",
+  Required
+>;
+
+export type UserOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
+  "user",
+  Required
+>;
 
 export interface ChannelOptionDescriptor<
   Required extends boolean = false,
@@ -175,23 +179,20 @@ export interface ChannelOptionDescriptor<
   readonly channelTypes: Option.Option<ReadonlyArray<ChannelType>>;
 }
 
-export interface RoleOptionDescriptor<
-  Required extends boolean = false,
-> extends BaseOptionDescriptor<Required> {
-  readonly kind: "role";
-}
+export type RoleOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
+  "role",
+  Required
+>;
 
-export interface MentionableOptionDescriptor<
-  Required extends boolean = false,
-> extends BaseOptionDescriptor<Required> {
-  readonly kind: "mentionable";
-}
+export type MentionableOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
+  "mentionable",
+  Required
+>;
 
-export interface AttachmentOptionDescriptor<
-  Required extends boolean = false,
-> extends BaseOptionDescriptor<Required> {
-  readonly kind: "attachment";
-}
+export type AttachmentOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
+  "attachment",
+  Required
+>;
 
 export type AnyCommandOptionDescriptor =
   | StringOptionDescriptor<boolean, boolean>
@@ -247,11 +248,10 @@ export type AutocompleteFocusedValue<D extends AnyCommandOptionDescriptor> =
 export type AutocompleteChoiceFor<D extends AnyCommandOptionDescriptor> =
   D extends StringOptionDescriptor<boolean, boolean> ? StringOptionChoice : NumericOptionChoice;
 
-const normalizeRequired = (required: boolean | undefined): boolean =>
-  Option.getOrElse(Option.fromUndefinedOr(required), () => false);
-
-const normalizeAutocomplete = (autocomplete: boolean | undefined): boolean =>
-  Option.getOrElse(Option.fromUndefinedOr(autocomplete), () => false);
+type ValidAutocompleteChoices<
+  HasAutocomplete extends boolean,
+  Choices,
+> = HasAutocomplete extends true ? ([Choices] extends [undefined] ? {} : never) : {};
 
 const baseOptionFields = (config: {
   readonly description: string;
@@ -260,29 +260,24 @@ const baseOptionFields = (config: {
   readonly descriptionLocalizations?: LocalizationMap;
 }): BaseOptionDescriptor<boolean> => ({
   description: config.description,
-  required: normalizeRequired(config.required),
+  required: config.required ?? false,
   nameLocalizations: Option.fromUndefinedOr(config.nameLocalizations),
   descriptionLocalizations: Option.fromUndefinedOr(config.descriptionLocalizations),
 });
 
-function makeStringOption<const Desc extends string>(
-  config: StringOptionConfig<true, Desc, true> & {
-    readonly required: true;
-    readonly autocomplete: true;
-  },
-): StringOptionDescriptor<true, true>;
-function makeStringOption<const Desc extends string>(
-  config: StringOptionConfig<false, Desc, true> & { readonly autocomplete: true },
-): StringOptionDescriptor<false, true>;
-function makeStringOption<const Desc extends string>(
-  config: StringOptionConfig<true, Desc, false> & { readonly required: true },
-): StringOptionDescriptor<true, false>;
-function makeStringOption<const Desc extends string>(
-  config: StringOptionConfig<false, Desc, false>,
-): StringOptionDescriptor<false, false>;
-function makeStringOption<const Desc extends string>(
-  config: StringOptionConfig<boolean, Desc, boolean>,
-): StringOptionDescriptor<boolean, boolean>;
+function makeStringOption<
+  const Desc extends string,
+  const Required extends boolean = false,
+  const HasAutocomplete extends boolean = false,
+  const Choices extends ReadonlyArray<StringOptionChoice> | undefined = undefined,
+>(
+  config: BaseOptionConfig<Required, Desc> & {
+    readonly minLength?: number;
+    readonly maxLength?: number;
+    readonly autocomplete?: HasAutocomplete;
+    readonly choices?: Choices;
+  } & ValidAutocompleteChoices<HasAutocomplete, Choices>,
+): StringOptionDescriptor<Required, HasAutocomplete>;
 function makeStringOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -299,28 +294,23 @@ function makeStringOption(config: {
     minLength: Option.fromUndefinedOr(config.minLength),
     maxLength: Option.fromUndefinedOr(config.maxLength),
     choices: Option.fromUndefinedOr(config.choices),
-    autocomplete: normalizeAutocomplete(config.autocomplete),
+    autocomplete: config.autocomplete ?? false,
   };
 }
 
-function makeIntegerOption<const Desc extends string>(
-  config: IntegerOptionConfig<true, Desc, true> & {
-    readonly required: true;
-    readonly autocomplete: true;
-  },
-): IntegerOptionDescriptor<true, true>;
-function makeIntegerOption<const Desc extends string>(
-  config: IntegerOptionConfig<false, Desc, true> & { readonly autocomplete: true },
-): IntegerOptionDescriptor<false, true>;
-function makeIntegerOption<const Desc extends string>(
-  config: IntegerOptionConfig<true, Desc, false> & { readonly required: true },
-): IntegerOptionDescriptor<true, false>;
-function makeIntegerOption<const Desc extends string>(
-  config: IntegerOptionConfig<false, Desc, false>,
-): IntegerOptionDescriptor<false, false>;
-function makeIntegerOption<const Desc extends string>(
-  config: IntegerOptionConfig<boolean, Desc, boolean>,
-): IntegerOptionDescriptor<boolean, boolean>;
+function makeIntegerOption<
+  const Desc extends string,
+  const Required extends boolean = false,
+  const HasAutocomplete extends boolean = false,
+  const Choices extends ReadonlyArray<NumericOptionChoice> | undefined = undefined,
+>(
+  config: BaseOptionConfig<Required, Desc> & {
+    readonly minValue?: number;
+    readonly maxValue?: number;
+    readonly autocomplete?: HasAutocomplete;
+    readonly choices?: Choices;
+  } & ValidAutocompleteChoices<HasAutocomplete, Choices>,
+): IntegerOptionDescriptor<Required, HasAutocomplete>;
 function makeIntegerOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -337,28 +327,23 @@ function makeIntegerOption(config: {
     minValue: Option.fromUndefinedOr(config.minValue),
     maxValue: Option.fromUndefinedOr(config.maxValue),
     choices: Option.fromUndefinedOr(config.choices),
-    autocomplete: normalizeAutocomplete(config.autocomplete),
+    autocomplete: config.autocomplete ?? false,
   };
 }
 
-function makeNumberOption<const Desc extends string>(
-  config: NumberOptionConfig<true, Desc, true> & {
-    readonly required: true;
-    readonly autocomplete: true;
-  },
-): NumberOptionDescriptor<true, true>;
-function makeNumberOption<const Desc extends string>(
-  config: NumberOptionConfig<false, Desc, true> & { readonly autocomplete: true },
-): NumberOptionDescriptor<false, true>;
-function makeNumberOption<const Desc extends string>(
-  config: NumberOptionConfig<true, Desc, false> & { readonly required: true },
-): NumberOptionDescriptor<true, false>;
-function makeNumberOption<const Desc extends string>(
-  config: NumberOptionConfig<false, Desc, false>,
-): NumberOptionDescriptor<false, false>;
-function makeNumberOption<const Desc extends string>(
-  config: NumberOptionConfig<boolean, Desc, boolean>,
-): NumberOptionDescriptor<boolean, boolean>;
+function makeNumberOption<
+  const Desc extends string,
+  const Required extends boolean = false,
+  const HasAutocomplete extends boolean = false,
+  const Choices extends ReadonlyArray<NumericOptionChoice> | undefined = undefined,
+>(
+  config: BaseOptionConfig<Required, Desc> & {
+    readonly minValue?: number;
+    readonly maxValue?: number;
+    readonly autocomplete?: HasAutocomplete;
+    readonly choices?: Choices;
+  } & ValidAutocompleteChoices<HasAutocomplete, Choices>,
+): NumberOptionDescriptor<Required, HasAutocomplete>;
 function makeNumberOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -375,19 +360,13 @@ function makeNumberOption(config: {
     minValue: Option.fromUndefinedOr(config.minValue),
     maxValue: Option.fromUndefinedOr(config.maxValue),
     choices: Option.fromUndefinedOr(config.choices),
-    autocomplete: normalizeAutocomplete(config.autocomplete),
+    autocomplete: config.autocomplete ?? false,
   };
 }
 
-function makeBooleanOption<const Desc extends string>(
-  config: BooleanOptionConfig<true, Desc> & { readonly required: true },
-): BooleanOptionDescriptor<true>;
-function makeBooleanOption<const Desc extends string>(
-  config: BooleanOptionConfig<false, Desc>,
-): BooleanOptionDescriptor<false>;
-function makeBooleanOption<const Desc extends string>(
-  config: BooleanOptionConfig<boolean, Desc>,
-): BooleanOptionDescriptor<boolean>;
+function makeBooleanOption<const Desc extends string, const Required extends boolean = false>(
+  config: BooleanOptionConfig<Required, Desc>,
+): BooleanOptionDescriptor<Required>;
 function makeBooleanOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -400,15 +379,9 @@ function makeBooleanOption(config: {
   };
 }
 
-function makeUserOption<const Desc extends string>(
-  config: UserOptionConfig<true, Desc> & { readonly required: true },
-): UserOptionDescriptor<true>;
-function makeUserOption<const Desc extends string>(
-  config: UserOptionConfig<false, Desc>,
-): UserOptionDescriptor<false>;
-function makeUserOption<const Desc extends string>(
-  config: UserOptionConfig<boolean, Desc>,
-): UserOptionDescriptor<boolean>;
+function makeUserOption<const Desc extends string, const Required extends boolean = false>(
+  config: UserOptionConfig<Required, Desc>,
+): UserOptionDescriptor<Required>;
 function makeUserOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -421,15 +394,9 @@ function makeUserOption(config: {
   };
 }
 
-function makeChannelOption<const Desc extends string>(
-  config: ChannelOptionConfig<true, Desc> & { readonly required: true },
-): ChannelOptionDescriptor<true>;
-function makeChannelOption<const Desc extends string>(
-  config: ChannelOptionConfig<false, Desc>,
-): ChannelOptionDescriptor<false>;
-function makeChannelOption<const Desc extends string>(
-  config: ChannelOptionConfig<boolean, Desc>,
-): ChannelOptionDescriptor<boolean>;
+function makeChannelOption<const Desc extends string, const Required extends boolean = false>(
+  config: ChannelOptionConfig<Required, Desc>,
+): ChannelOptionDescriptor<Required>;
 function makeChannelOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -444,15 +411,9 @@ function makeChannelOption(config: {
   };
 }
 
-function makeRoleOption<const Desc extends string>(
-  config: RoleOptionConfig<true, Desc> & { readonly required: true },
-): RoleOptionDescriptor<true>;
-function makeRoleOption<const Desc extends string>(
-  config: RoleOptionConfig<false, Desc>,
-): RoleOptionDescriptor<false>;
-function makeRoleOption<const Desc extends string>(
-  config: RoleOptionConfig<boolean, Desc>,
-): RoleOptionDescriptor<boolean>;
+function makeRoleOption<const Desc extends string, const Required extends boolean = false>(
+  config: RoleOptionConfig<Required, Desc>,
+): RoleOptionDescriptor<Required>;
 function makeRoleOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -465,15 +426,9 @@ function makeRoleOption(config: {
   };
 }
 
-function makeMentionableOption<const Desc extends string>(
-  config: MentionableOptionConfig<true, Desc> & { readonly required: true },
-): MentionableOptionDescriptor<true>;
-function makeMentionableOption<const Desc extends string>(
-  config: MentionableOptionConfig<false, Desc>,
-): MentionableOptionDescriptor<false>;
-function makeMentionableOption<const Desc extends string>(
-  config: MentionableOptionConfig<boolean, Desc>,
-): MentionableOptionDescriptor<boolean>;
+function makeMentionableOption<const Desc extends string, const Required extends boolean = false>(
+  config: MentionableOptionConfig<Required, Desc>,
+): MentionableOptionDescriptor<Required>;
 function makeMentionableOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -486,15 +441,9 @@ function makeMentionableOption(config: {
   };
 }
 
-function makeAttachmentOption<const Desc extends string>(
-  config: AttachmentOptionConfig<true, Desc> & { readonly required: true },
-): AttachmentOptionDescriptor<true>;
-function makeAttachmentOption<const Desc extends string>(
-  config: AttachmentOptionConfig<false, Desc>,
-): AttachmentOptionDescriptor<false>;
-function makeAttachmentOption<const Desc extends string>(
-  config: AttachmentOptionConfig<boolean, Desc>,
-): AttachmentOptionDescriptor<boolean>;
+function makeAttachmentOption<const Desc extends string, const Required extends boolean = false>(
+  config: AttachmentOptionConfig<Required, Desc>,
+): AttachmentOptionDescriptor<Required>;
 function makeAttachmentOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -507,169 +456,88 @@ function makeAttachmentOption(config: {
   };
 }
 
-interface MutableLocalizedCommandOption {
-  nameLocalizations?: LocalizationMap;
-  descriptionLocalizations?: LocalizationMap;
-}
+const localizationFields = (descriptor: BaseOptionDescriptor<boolean>) => ({
+  ...Option.match(descriptor.nameLocalizations, {
+    onNone: () => ({}),
+    onSome: (nameLocalizations) => ({ nameLocalizations }),
+  }),
+  ...Option.match(descriptor.descriptionLocalizations, {
+    onNone: () => ({}),
+    onSome: (descriptionLocalizations) => ({ descriptionLocalizations }),
+  }),
+});
 
-const applyOptionLocalizations = (
-  target: MutableLocalizedCommandOption,
-  descriptor: BaseOptionDescriptor<boolean>,
-): void => {
-  Option.match(descriptor.nameLocalizations, {
-    onNone: () => {},
-    onSome: (nameLocalizations) => {
-      target.nameLocalizations = nameLocalizations;
-    },
+const autocompleteField = (autocomplete: boolean) =>
+  Option.match(autocomplete ? Option.some(true as const) : Option.none(), {
+    onNone: () => ({}),
+    onSome: (value) => ({ autocomplete: value }),
   });
-
-  Option.match(descriptor.descriptionLocalizations, {
-    onNone: () => {},
-    onSome: (descriptionLocalizations) => {
-      target.descriptionLocalizations = descriptionLocalizations;
-    },
-  });
-};
-
-interface MutableStringCommandOption extends MutableLocalizedCommandOption {
-  type: typeof ApplicationCommandOptionType.enums.String;
-  name: string;
-  description: string;
-  required: boolean;
-  minLength?: number;
-  maxLength?: number;
-  choices?: ReadonlyArray<StringOptionChoice>;
-  autocomplete?: boolean;
-}
-
-interface MutableNumericCommandOption extends MutableLocalizedCommandOption {
-  type:
-    | typeof ApplicationCommandOptionType.enums.Integer
-    | typeof ApplicationCommandOptionType.enums.Number;
-  name: string;
-  description: string;
-  required: boolean;
-  minValue?: number;
-  maxValue?: number;
-  choices?: ReadonlyArray<NumericOptionChoice>;
-  autocomplete?: boolean;
-}
-
-interface MutableChannelCommandOption extends MutableLocalizedCommandOption {
-  type: typeof ApplicationCommandOptionType.enums.Channel;
-  name: string;
-  description: string;
-  required: boolean;
-  channelTypes?: ReadonlyArray<ChannelType>;
-}
 
 const compileStringOption = (
   name: string,
   descriptor: StringOptionDescriptor<boolean, boolean>,
-): ApplicationCommandOption => {
-  const option: MutableStringCommandOption = {
-    type: ApplicationCommandOptionType.enums.String,
-    name,
-    description: descriptor.description,
-    required: descriptor.required,
-  };
-
-  Option.match(descriptor.minLength, {
-    onNone: () => {},
-    onSome: (minLength) => {
-      option.minLength = minLength;
-    },
-  });
-
-  Option.match(descriptor.maxLength, {
-    onNone: () => {},
-    onSome: (maxLength) => {
-      option.maxLength = maxLength;
-    },
-  });
-
-  Option.match(descriptor.choices, {
-    onNone: () => {},
-    onSome: (choices) => {
-      option.choices = choices;
-    },
-  });
-
-  if (descriptor.autocomplete) {
-    option.autocomplete = true;
-  }
-
-  applyOptionLocalizations(option, descriptor);
-
-  return option;
-};
+): ApplicationCommandOption => ({
+  type: ApplicationCommandOptionType.enums.String,
+  name,
+  description: descriptor.description,
+  required: descriptor.required,
+  ...Option.match(descriptor.minLength, {
+    onNone: () => ({}),
+    onSome: (minLength) => ({ minLength }),
+  }),
+  ...Option.match(descriptor.maxLength, {
+    onNone: () => ({}),
+    onSome: (maxLength) => ({ maxLength }),
+  }),
+  ...Option.match(descriptor.choices, {
+    onNone: () => ({}),
+    onSome: (choices) => ({ choices }),
+  }),
+  ...autocompleteField(descriptor.autocomplete),
+  ...localizationFields(descriptor),
+});
 
 const compileNumericOption = (
   name: string,
   descriptor: IntegerOptionDescriptor<boolean, boolean> | NumberOptionDescriptor<boolean, boolean>,
-): ApplicationCommandOption => {
-  const option: MutableNumericCommandOption = {
-    type:
-      descriptor.kind === "integer"
-        ? ApplicationCommandOptionType.enums.Integer
-        : ApplicationCommandOptionType.enums.Number,
-    name,
-    description: descriptor.description,
-    required: descriptor.required,
-  };
-
-  Option.match(descriptor.minValue, {
-    onNone: () => {},
-    onSome: (minValue) => {
-      option.minValue = minValue;
-    },
-  });
-
-  Option.match(descriptor.maxValue, {
-    onNone: () => {},
-    onSome: (maxValue) => {
-      option.maxValue = maxValue;
-    },
-  });
-
-  Option.match(descriptor.choices, {
-    onNone: () => {},
-    onSome: (choices) => {
-      option.choices = choices;
-    },
-  });
-
-  if (descriptor.autocomplete) {
-    option.autocomplete = true;
-  }
-
-  applyOptionLocalizations(option, descriptor);
-
-  return option;
-};
+): ApplicationCommandOption => ({
+  type:
+    descriptor.kind === "integer"
+      ? ApplicationCommandOptionType.enums.Integer
+      : ApplicationCommandOptionType.enums.Number,
+  name,
+  description: descriptor.description,
+  required: descriptor.required,
+  ...Option.match(descriptor.minValue, {
+    onNone: () => ({}),
+    onSome: (minValue) => ({ minValue }),
+  }),
+  ...Option.match(descriptor.maxValue, {
+    onNone: () => ({}),
+    onSome: (maxValue) => ({ maxValue }),
+  }),
+  ...Option.match(descriptor.choices, {
+    onNone: () => ({}),
+    onSome: (choices) => ({ choices }),
+  }),
+  ...autocompleteField(descriptor.autocomplete),
+  ...localizationFields(descriptor),
+});
 
 const compileChannelOption = (
   name: string,
   descriptor: ChannelOptionDescriptor<boolean>,
-): ApplicationCommandOption => {
-  const option: MutableChannelCommandOption = {
-    type: ApplicationCommandOptionType.enums.Channel,
-    name,
-    description: descriptor.description,
-    required: descriptor.required,
-  };
-
-  Option.match(descriptor.channelTypes, {
-    onNone: () => {},
-    onSome: (channelTypes) => {
-      option.channelTypes = channelTypes;
-    },
-  });
-
-  applyOptionLocalizations(option, descriptor);
-
-  return option;
-};
+): ApplicationCommandOption => ({
+  type: ApplicationCommandOptionType.enums.Channel,
+  name,
+  description: descriptor.description,
+  required: descriptor.required,
+  ...Option.match(descriptor.channelTypes, {
+    onNone: () => ({}),
+    onSome: (channelTypes) => ({ channelTypes }),
+  }),
+  ...localizationFields(descriptor),
+});
 
 type SimpleOptionType =
   | typeof ApplicationCommandOptionType.enums.Boolean
@@ -682,48 +550,33 @@ const compileSimpleOption = (
   type: SimpleOptionType,
   name: string,
   descriptor: BaseOptionDescriptor<boolean>,
-): ApplicationCommandOption => {
-  const option: MutableLocalizedCommandOption & {
-    type: SimpleOptionType;
-    name: string;
-    description: string;
-    required: boolean;
-  } = {
-    type,
-    name,
-    description: descriptor.description,
-    required: descriptor.required,
-  };
-
-  applyOptionLocalizations(option, descriptor);
-
-  return option;
-};
+): ApplicationCommandOption => ({
+  type,
+  name,
+  description: descriptor.description,
+  required: descriptor.required,
+  ...localizationFields(descriptor),
+});
 
 const compileSingleOption = (
   name: string,
   descriptor: AnyCommandOptionDescriptor,
-): ApplicationCommandOption => {
-  switch (descriptor.kind) {
-    case "string":
-      return compileStringOption(name, descriptor);
-    case "integer":
-    case "number":
-      return compileNumericOption(name, descriptor);
-    case "boolean":
-      return compileSimpleOption(ApplicationCommandOptionType.enums.Boolean, name, descriptor);
-    case "user":
-      return compileSimpleOption(ApplicationCommandOptionType.enums.User, name, descriptor);
-    case "channel":
-      return compileChannelOption(name, descriptor);
-    case "role":
-      return compileSimpleOption(ApplicationCommandOptionType.enums.Role, name, descriptor);
-    case "mentionable":
-      return compileSimpleOption(ApplicationCommandOptionType.enums.Mentionable, name, descriptor);
-    case "attachment":
-      return compileSimpleOption(ApplicationCommandOptionType.enums.Attachment, name, descriptor);
-  }
-};
+): ApplicationCommandOption =>
+  Match.value(descriptor).pipe(
+    Match.discriminatorsExhaustive("kind")({
+      string: (d) => compileStringOption(name, d),
+      integer: (d) => compileNumericOption(name, d),
+      number: (d) => compileNumericOption(name, d),
+      boolean: (d) => compileSimpleOption(ApplicationCommandOptionType.enums.Boolean, name, d),
+      user: (d) => compileSimpleOption(ApplicationCommandOptionType.enums.User, name, d),
+      channel: (d) => compileChannelOption(name, d),
+      role: (d) => compileSimpleOption(ApplicationCommandOptionType.enums.Role, name, d),
+      mentionable: (d) =>
+        compileSimpleOption(ApplicationCommandOptionType.enums.Mentionable, name, d),
+      attachment: (d) =>
+        compileSimpleOption(ApplicationCommandOptionType.enums.Attachment, name, d),
+    }),
+  );
 
 export interface CompiledCommandOptionEntry {
   readonly name: string;
@@ -753,17 +606,16 @@ export const compileOptionsSchema = <Opts extends CommandOptionsSchema>(
   Option.match(options, {
     onNone: () => emptyCompiledCommandOptions<Opts>(),
     onSome: (schema) => {
-      const entries: Array<CompiledCommandOptionEntry> = [];
-      const discordOptions: Array<ApplicationCommandOption> = [];
+      const entries = Arr.map(EffectRecord.toEntries(schema), ([name, descriptor]) => ({
+        name,
+        descriptor,
+        discordOption: compileSingleOption(name, descriptor),
+      }));
 
-      for (const [name, descriptor] of EffectRecord.toEntries(schema)) {
-        const discordOption = compileSingleOption(name, descriptor);
-
-        entries.push({ name, descriptor, discordOption });
-        discordOptions.push(discordOption);
-      }
-
-      return { entries, discordOptions };
+      return {
+        entries,
+        discordOptions: Arr.map(entries, (entry) => entry.discordOption),
+      };
     },
   });
 
@@ -853,16 +705,11 @@ export function extractCompiledSlashOptions(
   });
 }
 
-export function extractSlashOptions<Opts extends CommandOptionsSchema>(
+export const extractSlashOptions = <Opts extends CommandOptionsSchema>(
   rawOptions: SlashOptionMap,
   schema: Option.Option<Opts>,
-): Effect.Effect<InferCommandOptions<Opts>, SlashOptionError>;
-export function extractSlashOptions(
-  rawOptions: SlashOptionMap,
-  schema: Option.Option<CommandOptionsSchema>,
-): Effect.Effect<{ readonly [K: string]: ExtractedOptionValue }, SlashOptionError> {
-  return extractCompiledSlashOptions(rawOptions, compileOptionsSchema(schema));
-}
+): Effect.Effect<InferCommandOptions<Opts>, SlashOptionError> =>
+  extractCompiledSlashOptions(rawOptions, compileOptionsSchema(schema));
 
 type ExtractedAutocompleteOptionsMap = {
   readonly [K: string]: Option.Option<AnyBaseOptionValue>;
@@ -872,7 +719,6 @@ export function extractCompiledAutocompleteOptions<Opts extends CommandOptionsSc
   rawOptions: SlashOptionMap,
   compiled: CompiledCommandOptions<Opts>,
 ): InferAutocompleteOptions<Opts>;
-
 export function extractCompiledAutocompleteOptions(
   rawOptions: SlashOptionMap,
   compiled: CompiledCommandOptions,
@@ -881,27 +727,17 @@ export function extractCompiledAutocompleteOptions(
     return {};
   }
 
-  const extracted = EffectRecord.empty<string, Option.Option<AnyBaseOptionValue>>();
-
-  for (const { name, descriptor } of compiled.entries) {
-    extracted[name] = Option.flatMap(HashMap.get(rawOptions, name), (raw) =>
-      matchOptionValue(descriptor, raw),
-    );
-  }
-
-  return extracted;
+  return EffectRecord.fromIterableWith(compiled.entries, ({ name, descriptor }) => [
+    name,
+    Option.flatMap(HashMap.get(rawOptions, name), (raw) => matchOptionValue(descriptor, raw)),
+  ]);
 }
 
-export function extractAutocompleteOptions<Opts extends CommandOptionsSchema>(
+export const extractAutocompleteOptions = <Opts extends CommandOptionsSchema>(
   rawOptions: SlashOptionMap,
   schema: Option.Option<Opts>,
-): InferAutocompleteOptions<Opts>;
-export function extractAutocompleteOptions(
-  rawOptions: SlashOptionMap,
-  schema: Option.Option<CommandOptionsSchema>,
-): { readonly [K: string]: Option.Option<AnyBaseOptionValue> } {
-  return extractCompiledAutocompleteOptions(rawOptions, compileOptionsSchema(schema));
-}
+): InferAutocompleteOptions<Opts> =>
+  extractCompiledAutocompleteOptions(rawOptions, compileOptionsSchema(schema));
 
 export const CommandOption = {
   string: makeStringOption,

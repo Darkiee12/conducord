@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect";
+import { Array as Arr, Effect, Predicate } from "effect";
 import {
   syncGlobalIfChanged,
   syncGuildIfChanged,
@@ -21,34 +21,54 @@ export interface SyncGlobalOptions {
   readonly withLocalizations?: boolean;
 }
 
-export interface SyncGuildOptions {
-  readonly applicationId?: ApplicationId;
+export interface SyncGuildOptions extends SyncGlobalOptions {
   readonly includeGlobal?: boolean;
-  readonly filter?: (command: CreateApplicationCommandBody) => boolean;
-  readonly allowEmpty?: boolean;
-  readonly withLocalizations?: boolean;
 }
 
 const resolveApplicationId = (
-  explicit: Option.Option<ApplicationId>,
+  explicit: ApplicationId | undefined,
 ): Effect.Effect<ApplicationId, CommandSyncError, DiscordRest> =>
-  Option.match(explicit, {
-    onSome: (id) => Effect.succeed(id),
-    onNone: () =>
-      Effect.gen(function* () {
+  Predicate.isNotUndefined(explicit)
+    ? Effect.succeed(explicit)
+    : Effect.gen(function* () {
         const rest = yield* DiscordRest;
         const app = yield* rest.oauth2.getCurrentApplication;
 
         return app.id;
-      }),
-  });
+      });
 
-const buildEffecordSyncOptions = (
-  withLocalizations: Option.Option<boolean>,
-): EffecordCommandSyncOptions | undefined =>
-  Option.match(withLocalizations, {
-    onNone: () => undefined,
-    onSome: (flag) => ({ withLocalizations: flag }),
+const runCommandSync = (
+  scopedCommands: ReadonlyArray<CreateApplicationCommandBody>,
+  options: SyncGlobalOptions,
+  scope: string,
+  emptyReason: string,
+  performSync: (
+    commands: ReadonlyArray<CreateApplicationCommandBody>,
+    applicationId: ApplicationId,
+    syncOptions: EffecordCommandSyncOptions | undefined,
+  ) => Effect.Effect<CommandSyncResult, CommandSyncError, DiscordRest>,
+): Effect.Effect<CommandSyncResult, CommandSyncError | CommandSyncEmptyError, DiscordRest> =>
+  Effect.gen(function* () {
+    const filtered = Predicate.isNotUndefined(options.filter)
+      ? Arr.filter(scopedCommands, options.filter)
+      : scopedCommands;
+
+    if (Arr.isReadonlyArrayEmpty(filtered) && options.allowEmpty !== true) {
+      return yield* new CommandSyncEmptyError({
+        scope,
+        reason: emptyReason,
+      });
+    }
+
+    const applicationId = yield* resolveApplicationId(options.applicationId);
+
+    const syncOptions: EffecordCommandSyncOptions | undefined = Predicate.isBoolean(
+      options.withLocalizations,
+    )
+      ? { withLocalizations: options.withLocalizations }
+      : undefined;
+
+    return yield* performSync(filtered, applicationId, syncOptions);
   });
 
 export const CommandSync = {
@@ -56,69 +76,30 @@ export const CommandSync = {
     app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
     options: SyncGlobalOptions = {},
   ): Effect.Effect<CommandSyncResult, CommandSyncError | CommandSyncEmptyError, DiscordRest> =>
-    Effect.gen(function* () {
-      const scopedCommands = app.registry.toApplicationCommands(
-        (entry) => entry.registration !== "guild",
-      );
-
-      const filtered = Option.match(Option.fromUndefinedOr(options.filter), {
-        onNone: () => scopedCommands,
-        onSome: (predicate) => scopedCommands.filter(predicate),
-      });
-
-      if (filtered.length === 0 && options.allowEmpty !== true) {
-        return yield* new CommandSyncEmptyError({
-          scope: "global",
-          reason:
-            "Refusing to sync 0 global application commands. Pass allowEmpty: true to intentionally clear commands.",
-        });
-      }
-
-      const applicationId = yield* resolveApplicationId(
-        Option.fromUndefinedOr(options.applicationId),
-      );
-
-      return yield* syncGlobalIfChanged(
-        filtered,
-        applicationId,
-        buildEffecordSyncOptions(Option.fromUndefinedOr(options.withLocalizations)),
-      );
-    }),
+    runCommandSync(
+      app.registry.toApplicationCommands((entry) => entry.registration !== "guild"),
+      options,
+      "global",
+      "Refusing to sync 0 global application commands. Pass allowEmpty: true to intentionally clear commands.",
+      syncGlobalIfChanged,
+    ),
 
   syncGuild: <E, RouteR, AppR, AppE, HttpR, HttpE>(
     app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
     guildId: GuildId,
     options: SyncGuildOptions = {},
-  ): Effect.Effect<CommandSyncResult, CommandSyncError | CommandSyncEmptyError, DiscordRest> =>
-    Effect.gen(function* () {
-      const includeGlobal = options.includeGlobal === true;
+  ): Effect.Effect<CommandSyncResult, CommandSyncError | CommandSyncEmptyError, DiscordRest> => {
+    const includeGlobal = options.includeGlobal === true;
 
-      const scopedCommands = app.registry.toApplicationCommands((entry) =>
+    return runCommandSync(
+      app.registry.toApplicationCommands((entry) =>
         includeGlobal ? true : entry.registration === "guild",
-      );
-
-      const filtered = Option.match(Option.fromUndefinedOr(options.filter), {
-        onNone: () => scopedCommands,
-        onSome: (predicate) => scopedCommands.filter(predicate),
-      });
-
-      if (filtered.length === 0 && options.allowEmpty !== true) {
-        return yield* new CommandSyncEmptyError({
-          scope: `guild:${String(guildId)}`,
-          reason:
-            "Refusing to sync 0 guild application commands. Pass allowEmpty: true to intentionally clear commands.",
-        });
-      }
-
-      const applicationId = yield* resolveApplicationId(
-        Option.fromUndefinedOr(options.applicationId),
-      );
-
-      return yield* syncGuildIfChanged(
-        filtered,
-        applicationId,
-        guildId,
-        buildEffecordSyncOptions(Option.fromUndefinedOr(options.withLocalizations)),
-      );
-    }),
+      ),
+      options,
+      `guild:${String(guildId)}`,
+      "Refusing to sync 0 guild application commands. Pass allowEmpty: true to intentionally clear commands.",
+      (commands, applicationId, syncOptions) =>
+        syncGuildIfChanged(commands, applicationId, guildId, syncOptions),
+    );
+  },
 } as const;

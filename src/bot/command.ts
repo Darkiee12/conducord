@@ -206,15 +206,9 @@ export interface NormalizedCommandMetadata {
   readonly descriptionLocalizations: Option.Option<LocalizationMap>;
 }
 
-export interface CommandMetadataInput {
-  readonly integrationTypes?: ReadonlyArray<ApplicationIntegrationType> | undefined;
-  readonly contexts?: ReadonlyArray<InteractionContextType> | undefined;
-  readonly defaultMemberPermissions?: PermissionFlags | null | undefined;
-  readonly nsfw?: boolean | undefined;
-  readonly registration?: CommandRegistration | undefined;
-  readonly nameLocalizations?: LocalizationMap | undefined;
-  readonly descriptionLocalizations?: LocalizationMap | undefined;
-}
+export type CommandMetadataInput = {
+  readonly [K in keyof CommandTopLevelMetadata]?: CommandTopLevelMetadata[K] | undefined;
+};
 
 export const normalizeCommandMetadata = (
   metadata: CommandMetadataInput,
@@ -448,45 +442,44 @@ interface MutableCommandBodyCommon {
   descriptionLocalizations?: LocalizationMap;
 }
 
+const resolveDefault = <A>(
+  override: Option.Option<A>,
+  defaults: Option.Option<CommandDefaults>,
+  pick: (d: CommandDefaults) => A | undefined,
+): Option.Option<A> =>
+  Option.orElse(override, () => Option.flatMap(defaults, (d) => Option.fromUndefinedOr(pick(d))));
+
 const applyCommandMetadata = (
   target: MutableCommandBodyCommon,
   metadata: NormalizedCommandMetadata,
   defaults: Option.Option<CommandDefaults>,
   includeDescriptionLocalizations: boolean,
 ): void => {
-  const effectiveIntegrationTypes = Option.orElse(metadata.integrationTypes, () =>
-    Option.flatMap(defaults, (d) => Option.fromUndefinedOr(d.integrationTypes)),
+  const effectiveIntegrationTypes = resolveDefault(
+    metadata.integrationTypes,
+    defaults,
+    (d) => d.integrationTypes,
   );
 
-  Option.match(effectiveIntegrationTypes, {
-    onNone: () => {},
-    onSome: (integrationTypes) => {
-      target.integrationTypes = integrationTypes;
+  if (Option.isSome(effectiveIntegrationTypes)) {
+    target.integrationTypes = effectiveIntegrationTypes.value;
+  }
+
+  const effectiveContexts = resolveDefault(metadata.contexts, defaults, (d) => d.contexts);
+
+  if (Option.isSome(effectiveContexts)) {
+    target.contexts = effectiveContexts.value;
+  }
+
+  Match.valueTags(metadata.defaultMemberPermissions, {
+    Inherit: () => {
+      if (
+        Option.isSome(defaults) &&
+        Predicate.isNotUndefined(defaults.value.defaultMemberPermissions)
+      ) {
+        target.defaultMemberPermissions = defaults.value.defaultMemberPermissions;
+      }
     },
-  });
-
-  const effectiveContexts = Option.orElse(metadata.contexts, () =>
-    Option.flatMap(defaults, (d) => Option.fromUndefinedOr(d.contexts)),
-  );
-
-  Option.match(effectiveContexts, {
-    onNone: () => {},
-    onSome: (contexts) => {
-      target.contexts = contexts;
-    },
-  });
-
-  const fallbackPerms = Option.match(defaults, {
-    onNone: () => DefaultMemberPermissionsPolicy.Inherit(),
-    onSome: (d) => toDefaultMemberPermissionsPolicy(d.defaultMemberPermissions),
-  });
-
-  const effectiveDefaultPerms = Predicate.isTagged(metadata.defaultMemberPermissions, "Inherit")
-    ? fallbackPerms
-    : metadata.defaultMemberPermissions;
-
-  Match.valueTags(effectiveDefaultPerms, {
-    Inherit: () => {},
     Public: () => {
       target.defaultMemberPermissions = null;
     },
@@ -495,32 +488,74 @@ const applyCommandMetadata = (
     },
   });
 
-  const effectiveNsfw = Option.orElse(metadata.nsfw, () =>
-    Option.flatMap(defaults, (d) => Option.fromUndefinedOr(d.nsfw)),
-  );
+  const effectiveNsfw = resolveDefault(metadata.nsfw, defaults, (d) => d.nsfw);
 
-  Option.match(effectiveNsfw, {
-    onNone: () => {},
-    onSome: (nsfw) => {
-      target.nsfw = nsfw;
-    },
-  });
-
-  Option.match(metadata.nameLocalizations, {
-    onNone: () => {},
-    onSome: (nameLocalizations) => {
-      target.nameLocalizations = nameLocalizations;
-    },
-  });
-
-  if (includeDescriptionLocalizations) {
-    Option.match(metadata.descriptionLocalizations, {
-      onNone: () => {},
-      onSome: (descriptionLocalizations) => {
-        target.descriptionLocalizations = descriptionLocalizations;
-      },
-    });
+  if (Option.isSome(effectiveNsfw)) {
+    target.nsfw = effectiveNsfw.value;
   }
+
+  if (Option.isSome(metadata.nameLocalizations)) {
+    target.nameLocalizations = metadata.nameLocalizations.value;
+  }
+
+  if (includeDescriptionLocalizations && Option.isSome(metadata.descriptionLocalizations)) {
+    target.descriptionLocalizations = metadata.descriptionLocalizations.value;
+  }
+};
+
+const COMMAND_BODY_BUILDERS: Record<
+  CommandTrigger,
+  (
+    name: string,
+    description: string,
+    compiledOptions: CompiledCommandOptions,
+    metadata: NormalizedCommandMetadata,
+    defaults: Option.Option<CommandDefaults>,
+  ) => CreateApplicationCommandBody
+> = {
+  slash: (name, description, compiledOptions, metadata, defaults) => {
+    const body: MutableCommandBodyCommon & {
+      type: typeof ApplicationCommandType.enums.ChatInput;
+      name: string;
+      description: string;
+      options: ReadonlyArray<ApplicationCommandOption>;
+    } = {
+      type: ApplicationCommandType.enums.ChatInput,
+      name,
+      description,
+      options: compiledOptions.discordOptions,
+    };
+
+    applyCommandMetadata(body, metadata, defaults, true);
+
+    return body;
+  },
+  "user-menu": (name, _description, _compiledOptions, metadata, defaults) => {
+    const body: MutableCommandBodyCommon & {
+      type: typeof ApplicationCommandType.enums.User;
+      name: string;
+    } = {
+      type: ApplicationCommandType.enums.User,
+      name,
+    };
+
+    applyCommandMetadata(body, metadata, defaults, false);
+
+    return body;
+  },
+  "message-menu": (name, _description, _compiledOptions, metadata, defaults) => {
+    const body: MutableCommandBodyCommon & {
+      type: typeof ApplicationCommandType.enums.Message;
+      name: string;
+    } = {
+      type: ApplicationCommandType.enums.Message,
+      name,
+    };
+
+    applyCommandMetadata(body, metadata, defaults, false);
+
+    return body;
+  },
 };
 
 const compileCommandBodies = (
@@ -530,61 +565,10 @@ const compileCommandBodies = (
   compiledOptions: CompiledCommandOptions,
   metadata: NormalizedCommandMetadata,
   defaults: Option.Option<CommandDefaults>,
-): ReadonlyArray<CreateApplicationCommandBody> => {
-  const bodies: Array<CreateApplicationCommandBody> = [];
-
-  for (const trigger of triggers) {
-    switch (trigger) {
-      case "slash": {
-        const body: MutableCommandBodyCommon & {
-          type: typeof ApplicationCommandType.enums.ChatInput;
-          name: string;
-          description: string;
-          options: ReadonlyArray<ApplicationCommandOption>;
-        } = {
-          type: ApplicationCommandType.enums.ChatInput,
-          name,
-          description,
-          options: compiledOptions.discordOptions,
-        };
-
-        applyCommandMetadata(body, metadata, defaults, true);
-        bodies.push(body);
-        break;
-      }
-
-      case "user-menu": {
-        const body: MutableCommandBodyCommon & {
-          type: typeof ApplicationCommandType.enums.User;
-          name: string;
-        } = {
-          type: ApplicationCommandType.enums.User,
-          name,
-        };
-
-        applyCommandMetadata(body, metadata, defaults, false);
-        bodies.push(body);
-        break;
-      }
-
-      case "message-menu": {
-        const body: MutableCommandBodyCommon & {
-          type: typeof ApplicationCommandType.enums.Message;
-          name: string;
-        } = {
-          type: ApplicationCommandType.enums.Message,
-          name,
-        };
-
-        applyCommandMetadata(body, metadata, defaults, false);
-        bodies.push(body);
-        break;
-      }
-    }
-  }
-
-  return bodies;
-};
+): ReadonlyArray<CreateApplicationCommandBody> =>
+  Arr.map(triggers, (trigger) =>
+    COMMAND_BODY_BUILDERS[trigger](name, description, compiledOptions, metadata, defaults),
+  );
 
 interface MutableSubcommandOption {
   type: typeof ApplicationCommandOptionType.enums.SubCommand;
@@ -622,19 +606,13 @@ const buildSubcommandOption = (
     option.options = compiled;
   }
 
-  Option.match(metadata.nameLocalizations, {
-    onNone: () => {},
-    onSome: (nameLocalizations) => {
-      option.nameLocalizations = nameLocalizations;
-    },
-  });
+  if (Option.isSome(metadata.nameLocalizations)) {
+    option.nameLocalizations = metadata.nameLocalizations.value;
+  }
 
-  Option.match(metadata.descriptionLocalizations, {
-    onNone: () => {},
-    onSome: (descriptionLocalizations) => {
-      option.descriptionLocalizations = descriptionLocalizations;
-    },
-  });
+  if (Option.isSome(metadata.descriptionLocalizations)) {
+    option.descriptionLocalizations = metadata.descriptionLocalizations.value;
+  }
 
   return option;
 };
@@ -899,29 +877,20 @@ const buildCommandRoute = <
   };
 };
 
-function normalizeAutocompleteHandlers<Opts extends CommandOptionsSchema, AutoE, AutoR>(
-  raw: AutocompleteHandlersMap<Opts, unknown, unknown> | undefined,
-): Option.Option<HashMap.HashMap<string, RawAutocompleteHandler<AutoE, AutoR>>>;
-function normalizeAutocompleteHandlers<AutoE, AutoR>(
+const isNamedCommandConfig = <
+  Named extends { readonly name: string },
+  Unnamed extends { readonly name?: never },
+>(
+  config: Named | Unnamed,
+): config is Named => Predicate.isString(config.name);
+
+const normalizeAutocompleteHandlers = <AutoE, AutoR>(
   raw: Record<string, RawAutocompleteHandler<AutoE, AutoR>> | undefined,
-): Option.Option<HashMap.HashMap<string, RawAutocompleteHandler<AutoE, AutoR>>> {
-  return Option.flatMap(Option.fromUndefinedOr(raw), (record) => {
-    const map = HashMap.fromIterable(EffectRecord.toEntries(record));
-
-    return HashMap.isEmpty(map) ? Option.none() : Option.some(map);
-  });
-}
-
-function wrapCommandHandler<Opts extends CommandOptionsSchema, Triggers extends TriggerTuple, E, R>(
-  handler:
-    | ((context: CommandHandlerContext<Opts, Triggers>) => Effect.Effect<void, E, R>)
-    | ((context: CommandHandlerContext<Opts, readonly ["slash"]>) => Effect.Effect<void, E, R>),
-): (context: CommandHandlerContext<Opts, Triggers>) => Effect.Effect<void, E, R>;
-function wrapCommandHandler<Opts extends CommandOptionsSchema, E, R>(
-  handler: (context: CommandHandlerContext<Opts, TriggerTuple>) => Effect.Effect<void, E, R>,
-): (context: CommandHandlerContext<Opts, TriggerTuple>) => Effect.Effect<void, E, R> {
-  return handler;
-}
+): Option.Option<HashMap.HashMap<string, RawAutocompleteHandler<AutoE, AutoR>>> =>
+  Option.fromUndefinedOr(raw).pipe(
+    Option.map((record) => HashMap.fromIterable(EffectRecord.toEntries(record))),
+    Option.filter(Predicate.not(HashMap.isEmpty)),
+  );
 
 function makeCommand<
   const Name extends string,
@@ -1051,7 +1020,8 @@ function makeCommand<
   const Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
-  AutoMap extends AutocompleteHandlersMap<Opts, unknown, unknown>,
+  AutoE,
+  AutoR,
   IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
   Contexts extends ReadonlyArray<InteractionContextType> | undefined,
   Perms extends PermissionFlags | null | undefined,
@@ -1072,7 +1042,7 @@ function makeCommand<
         Mws,
         E,
         R,
-        AutoMap,
+        Record<string, RawAutocompleteHandler<AutoE, AutoR>>,
         IntegrationTypes,
         Contexts,
         Perms,
@@ -1090,7 +1060,7 @@ function makeCommand<
         Mws,
         E,
         R,
-        AutoMap,
+        Record<string, RawAutocompleteHandler<AutoE, AutoR>>,
         IntegrationTypes,
         Contexts,
         Perms,
@@ -1099,23 +1069,20 @@ function makeCommand<
       >,
 ):
   | CommandRouteDefinition<
-      E | AckE | AutocompleteMapError<AutoMap> | MwE,
+      E | AckE | AutoE | MwE,
       Exclude<R | MwR, AllResponders>,
       AckR,
       CommandRouteScope,
-      AutocompleteMapRequirements<AutoMap> | MwR
+      AutoR | MwR
     >
   | UnboundCommandRouteDefinition<
-      E | AckE | AutocompleteMapError<AutoMap> | MwE,
+      E | AckE | AutoE | MwE,
       Exclude<R | MwR, AllResponders>,
       AckR,
       CommandRouteScope,
-      AutocompleteMapRequirements<AutoMap> | MwR
+      AutoR | MwR
     > {
-  const triggers: TriggerTuple = Option.getOrElse(
-    Option.fromUndefinedOr(config.triggers),
-    () => DEFAULT_TRIGGERS,
-  );
+  const triggers: TriggerTuple = config.triggers ?? DEFAULT_TRIGGERS;
 
   const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
     Option.fromUndefinedOr(config.ackPolicy),
@@ -1124,40 +1091,22 @@ function makeCommand<
 
   const compiledOptions = compileOptionsSchema(Option.fromUndefinedOr(config.options));
 
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
-    Option.fromUndefinedOr(config.middleware),
-    () => [],
-  );
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
 
-  const autocompleteHandlers = normalizeAutocompleteHandlers<
-    Opts,
-    AutocompleteMapError<AutoMap>,
-    AutocompleteMapRequirements<AutoMap>
-  >(config.autocomplete);
+  const autocompleteHandlers = normalizeAutocompleteHandlers<AutoE, AutoR>(config.autocomplete);
 
   const metadata = normalizeCommandMetadata(config);
-  const explicitName = Option.fromUndefinedOr(config.name);
 
-  if (Option.isSome(explicitName)) {
-    return buildCommandRoute<
-      E | AckE,
-      R,
-      AckR,
-      AutocompleteMapError<AutoMap>,
-      AutocompleteMapRequirements<AutoMap>,
-      MwE,
-      MwR,
-      Opts,
-      Triggers
-    >(
-      explicitName.value,
+  if (isNamedCommandConfig(config)) {
+    return buildCommandRoute<E | AckE, R, AckR, AutoE, AutoR, MwE, MwR, Opts, Triggers>(
+      config.name,
       config.description,
       triggers,
       compiledOptions,
       metadata,
       resolveAckPolicy,
       middleware,
-      wrapCommandHandler(config.handler),
+      config.handler,
       autocompleteHandlers,
     );
   }
@@ -1169,16 +1118,7 @@ function makeCommand<
     scope,
     description: config.description,
     bind: (name: string) =>
-      buildCommandRoute<
-        E | AckE,
-        R,
-        AckR,
-        AutocompleteMapError<AutoMap>,
-        AutocompleteMapRequirements<AutoMap>,
-        MwE,
-        MwR,
-        Opts
-      >(
+      buildCommandRoute<E | AckE, R, AckR, AutoE, AutoR, MwE, MwR, Opts>(
         name,
         config.description,
         DEFAULT_TRIGGERS,
@@ -1202,27 +1142,17 @@ function bindCommandName<
 >(
   route: UnboundCommandRouteDefinition<E, R, AckR, Scope, AutoR>,
   name: Name & ValidSlashName<Name>,
-): Scope extends "leaf"
-  ? LeafCommandRouteDefinition<E, R, AckR, AutoR>
-  : TopLevelCommandRouteDefinition<E, R, AckR, AutoR>;
-function bindCommandName<E, R, AckR, AutoR = never>(
-  route: LeafCommandRouteDefinition<E, R, AckR, AutoR>,
+): CommandRouteDefinition<E, R, AckR, Scope, AutoR>;
+function bindCommandName<E, R, AckR, Scope extends CommandRouteScope, AutoR = never>(
+  route: CommandRouteDefinition<E, R, AckR, Scope, AutoR>,
   name: string,
-): LeafCommandRouteDefinition<E, R, AckR, AutoR>;
-function bindCommandName<E, R, AckR, AutoR = never>(
-  route: TopLevelCommandRouteDefinition<E, R, AckR, AutoR>,
-  name: string,
-): TopLevelCommandRouteDefinition<E, R, AckR, AutoR>;
-function bindCommandName<E, R, AckR, AutoR = never>(
-  route: CommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR>,
-  name: string,
-): CommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR>;
-function bindCommandName<E, R, AckR, AutoR = never>(
+): CommandRouteDefinition<E, R, AckR, Scope, AutoR>;
+function bindCommandName<E, R, AckR, Scope extends CommandRouteScope, AutoR = never>(
   route:
-    | UnboundCommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR>
-    | CommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR>,
+    | UnboundCommandRouteDefinition<E, R, AckR, Scope, AutoR>
+    | CommandRouteDefinition<E, R, AckR, Scope, AutoR>,
   name: string,
-): CommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR> {
+): CommandRouteDefinition<E, R, AckR, Scope, AutoR> {
   if (route.kind === "UnboundCommandRoute") {
     return route.bind(name);
   }
@@ -1263,19 +1193,8 @@ function makeCommandGroupMeta<
   PreAckMiddlewareProvides<Mws[number]>,
   PostAckMiddlewareProvides<Mws[number]>,
   AutocompleteMiddlewareProvides<Mws[number]>
->;
-function makeCommandGroupMeta<
-  const Desc extends string,
-  MwE = never,
-  MwR = never,
-  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
->(
-  options: CommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
-): CommandGroupMeta<MwE, MwR, never, never, never> {
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
-    Option.fromUndefinedOr(options.middleware),
-    () => [],
-  );
+> {
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = options.middleware ?? [];
 
   const partitioned = partitionMiddlewareByPhase(middleware);
 
@@ -1303,19 +1222,8 @@ function makeSubcommandGroupMeta<
   PreAckMiddlewareProvides<Mws[number]>,
   PostAckMiddlewareProvides<Mws[number]>,
   AutocompleteMiddlewareProvides<Mws[number]>
->;
-function makeSubcommandGroupMeta<
-  const Desc extends string,
-  MwE = never,
-  MwR = never,
-  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
->(
-  options: SubcommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
-): SubcommandGroupMeta<MwE, MwR, never, never, never> {
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
-    Option.fromUndefinedOr(options.middleware),
-    () => [],
-  );
+> {
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = options.middleware ?? [];
 
   const partitioned = partitionMiddlewareByPhase(middleware);
 
@@ -1382,7 +1290,6 @@ export interface SubcommandGroupWithMetaOptions<
 > {
   readonly name: Name & ValidSlashName<Name>;
   readonly meta: SubcommandGroupMeta<MwE, MwR, PreMwProvides, PostMwProvides, AutoMwProvides>;
-  readonly description?: never;
   readonly subcommands: Subcommands;
 }
 
@@ -1393,7 +1300,6 @@ export interface SubcommandGroupInlineOptions<
 > extends CommandLocalizationMetadata {
   readonly name: Name & ValidSlashName<Name>;
   readonly description: Desc & ValidCommandDescription<Desc>;
-  readonly meta?: never;
   readonly subcommands: Subcommands;
 }
 
@@ -1536,19 +1442,13 @@ function buildSubcommandGroup<
       options: subcommands.map((leaf) => leaf.toSubcommandOption()),
     };
 
-    Option.match(metadata.nameLocalizations, {
-      onNone: () => {},
-      onSome: (nameLocalizations) => {
-        option.nameLocalizations = nameLocalizations;
-      },
-    });
+    if (Option.isSome(metadata.nameLocalizations)) {
+      option.nameLocalizations = metadata.nameLocalizations.value;
+    }
 
-    Option.match(metadata.descriptionLocalizations, {
-      onNone: () => {},
-      onSome: (descriptionLocalizations) => {
-        option.descriptionLocalizations = descriptionLocalizations;
-      },
-    });
+    if (Option.isSome(metadata.descriptionLocalizations)) {
+      option.descriptionLocalizations = metadata.descriptionLocalizations.value;
+    }
 
     return option;
   };
@@ -1633,7 +1533,6 @@ export interface CommandGroupWithMetaOptions<
 > {
   readonly name: Name & ValidSlashName<Name>;
   readonly meta: CommandGroupMeta<MwE, MwR, PreMwProvides, PostMwProvides, AutoMwProvides>;
-  readonly description?: never;
   readonly subcommands: Children;
 }
 
@@ -1644,7 +1543,6 @@ export interface CommandGroupInlineOptions<
 > extends CommandTopLevelMetadata {
   readonly name: Name & ValidSlashName<Name>;
   readonly description: Desc & ValidCommandDescription<Desc>;
-  readonly meta?: never;
   readonly subcommands: Children;
 }
 

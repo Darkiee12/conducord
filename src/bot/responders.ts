@@ -1,4 +1,12 @@
-import { Context, Data, Match, Option, Predicate, type Effect } from "effect";
+import {
+  Context,
+  Data,
+  Match,
+  Option,
+  Predicate,
+  Record as EffectRecord,
+  type Effect,
+} from "effect";
 import { isMessageBuilder, type MessageBuilder } from "effecord/builders";
 import type {
   FollowupEditInput,
@@ -47,11 +55,15 @@ const normalizeBuilder = (builder: MessageBuilder, fallback: AllowedMentions): M
     ? builder.allowedMentions(fallback)
     : builder;
 
-export const normalizeResponsePayload = (
-  payload: InteractionResponseInput,
+const normalizePayload = <T extends { readonly allowedMentions?: AllowedMentions | null }>(
+  payload: string | MessageBuilder | T,
   policy: AllowedMentionsPolicy,
   skipEmpty = false,
-): InteractionResponseInput =>
+):
+  | string
+  | MessageBuilder
+  | T
+  | { readonly content: string; readonly allowedMentions: AllowedMentions } =>
   Option.match(resolveAllowedMentions(policy), {
     onNone: () => payload,
     onSome: (fallback) => {
@@ -63,7 +75,11 @@ export const normalizeResponsePayload = (
         return normalizeBuilder(payload, fallback);
       }
 
-      if (skipEmpty && Object.keys(payload).length === 0) {
+      if (
+        skipEmpty &&
+        Predicate.isObject(payload) &&
+        EffectRecord.isEmptyRecord<string, unknown>(payload)
+      ) {
         return payload;
       }
 
@@ -71,43 +87,21 @@ export const normalizeResponsePayload = (
     },
   });
 
+export const normalizeResponsePayload = (
+  payload: InteractionResponseInput,
+  policy: AllowedMentionsPolicy,
+  skipEmpty = false,
+): InteractionResponseInput => normalizePayload(payload, policy, skipEmpty);
+
 export const normalizeFollowupEditPayload = (
   payload: FollowupEditInput,
   policy: AllowedMentionsPolicy,
-): FollowupEditInput =>
-  Option.match(resolveAllowedMentions(policy), {
-    onNone: () => payload,
-    onSome: (fallback) => {
-      if (Predicate.isString(payload)) {
-        return { content: payload, allowedMentions: fallback };
-      }
-
-      if (isMessageBuilder(payload)) {
-        return normalizeBuilder(payload, fallback);
-      }
-
-      return withFallbackMentions(payload, fallback);
-    },
-  });
+): FollowupEditInput => normalizePayload(payload, policy);
 
 export const normalizeFollowupSendPayload = (
   payload: FollowupSendInput,
   policy: AllowedMentionsPolicy,
-): FollowupSendInput =>
-  Option.match(resolveAllowedMentions(policy), {
-    onNone: () => payload,
-    onSome: (fallback) => {
-      if (Predicate.isString(payload)) {
-        return { content: payload, allowedMentions: fallback };
-      }
-
-      if (isMessageBuilder(payload)) {
-        return normalizeBuilder(payload, fallback);
-      }
-
-      return withFallbackMentions(payload, fallback);
-    },
-  });
+): FollowupSendInput => normalizePayload(payload, policy);
 
 export interface InitialResponderService {
   readonly reply: (

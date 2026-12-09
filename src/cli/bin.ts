@@ -205,23 +205,16 @@ const syncCommand = Command.make(
         });
       }
 
-      const report = yield* Option.match(app, {
-        onSome: (appPath) =>
-          CommandSyncCli.run({
-            appPath: Option.some(appPath),
-            dryRun,
-            global: isGlobal,
-            guildId: guild,
-            allowEmpty,
-          }),
-        onNone: () =>
-          CommandSyncCli.run({
-            manifestPath: Option.getOrElse(manifest, () => "./src/conducord.bot.gen.ts"),
-            dryRun,
-            global: isGlobal,
-            guildId: guild,
-            allowEmpty,
-          }),
+      const sourceOptions = Option.isSome(app)
+        ? { appPath: app }
+        : { manifestPath: Option.getOrElse(manifest, () => "./src/conducord.bot.gen.ts") };
+
+      const report = yield* CommandSyncCli.run({
+        ...sourceOptions,
+        dryRun,
+        global: isGlobal,
+        guildId: guild,
+        allowEmpty,
       });
 
       yield* Console.log(
@@ -281,12 +274,9 @@ export const runConducordCli = (args: ReadonlyArray<string>) =>
   );
 
 const isMainModule = (): boolean => {
-  const entry = Option.fromUndefinedOr(process.argv[1]);
+  const entry = process.argv[1];
 
-  return Option.match(entry, {
-    onNone: () => false,
-    onSome: (filePath) => pathToFileURL(resolve(filePath)).href === import.meta.url,
-  });
+  return entry !== undefined && pathToFileURL(resolve(entry)).href === import.meta.url;
 };
 
 if (isMainModule()) {

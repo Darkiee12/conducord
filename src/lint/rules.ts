@@ -36,37 +36,36 @@ const MAX_ACTION_ROW_SELECTS = 1;
 const MAX_ACTION_ROW_TEXT_INPUTS = 1;
 const MAX_CLASSIC_TOP_LEVEL_ROWS = 5;
 
+const EMPTY_COMPONENT_SET: ReadonlySet<ConducordUiComponentName> = new Set();
+
+const ALLOWED_CHILDREN: Readonly<
+  Record<ConducordUiComponentName, ReadonlySet<ConducordUiComponentName>>
+> = {
+  ActionRow: ACTION_ROW_MESSAGE_CHILDREN,
+  Section: SECTION_CHILDREN,
+  Container: CONTAINER_CHILDREN,
+  Modal: MODAL_CHILDREN,
+  Message: MESSAGE_TOP_LEVEL_CHILDREN,
+  Button: EMPTY_COMPONENT_SET,
+  ChannelSelect: EMPTY_COMPONENT_SET,
+  File: EMPTY_COMPONENT_SET,
+  Fragment: EMPTY_COMPONENT_SET,
+  MediaGallery: EMPTY_COMPONENT_SET,
+  MentionableSelect: EMPTY_COMPONENT_SET,
+  RoleSelect: EMPTY_COMPONENT_SET,
+  Separator: EMPTY_COMPONENT_SET,
+  StringSelect: EMPTY_COMPONENT_SET,
+  TextDisplay: EMPTY_COMPONENT_SET,
+  TextInput: EMPTY_COMPONENT_SET,
+  Thumbnail: EMPTY_COMPONENT_SET,
+  UserSelect: EMPTY_COMPONENT_SET,
+};
+
 const getAllowedChildren = (
   parent: ConducordUiComponentName,
   insideModal: boolean,
-): ReadonlySet<ConducordUiComponentName> => {
-  switch (parent) {
-    case "ActionRow":
-      return insideModal ? ACTION_ROW_MODAL_CHILDREN : ACTION_ROW_MESSAGE_CHILDREN;
-    case "Section":
-      return SECTION_CHILDREN;
-    case "Container":
-      return CONTAINER_CHILDREN;
-    case "Modal":
-      return MODAL_CHILDREN;
-    case "Message":
-      return MESSAGE_TOP_LEVEL_CHILDREN;
-    case "Button":
-    case "ChannelSelect":
-    case "File":
-    case "Fragment":
-    case "MediaGallery":
-    case "MentionableSelect":
-    case "RoleSelect":
-    case "Separator":
-    case "StringSelect":
-    case "TextDisplay":
-    case "TextInput":
-    case "Thumbnail":
-    case "UserSelect":
-      return new Set();
-  }
-};
+): ReadonlySet<ConducordUiComponentName> =>
+  parent === "ActionRow" && insideModal ? ACTION_ROW_MODAL_CHILDREN : ALLOWED_CHILDREN[parent];
 
 export const noInvalidChildRule: OxlintRule = {
   meta: {

@@ -153,7 +153,7 @@ const resolveHeaders = async (options: ClientOptions): Promise<Headers> => {
 };
 
 const isErrorResponse = <A, E>(raw: JsonRpcWireResponse<A, E>): raw is JsonRpcErrorResponse<E> =>
-  "error" in raw;
+  Object.hasOwn(raw, "error");
 
 const isValidEnvelope = <A, E>(
   raw: RawJsonRpcEnvelope<A, E> | null | undefined,
@@ -163,8 +163,8 @@ const isValidEnvelope = <A, E>(
   raw !== undefined &&
   raw instanceof Object &&
   raw.jsonrpc === "2.0" &&
-  (raw.id === requestId || (raw.id === null && "error" in raw)) &&
-  ("result" in raw || "error" in raw);
+  (raw.id === requestId || (raw.id === null && Object.hasOwn(raw, "error"))) &&
+  (Object.hasOwn(raw, "result") || Object.hasOwn(raw, "error"));
 
 const decodeWireResponse = <A, E>(
   raw: RawJsonRpcEnvelope<A, E> | null | undefined,

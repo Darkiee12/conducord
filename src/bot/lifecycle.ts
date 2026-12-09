@@ -11,8 +11,9 @@ import {
   Metric,
   Option,
   Predicate,
-  Record,
+  Record as EffectRecord,
   Ref,
+  Result,
   type Struct,
   Tracer,
 } from "effect";
@@ -74,7 +75,7 @@ import {
 import { decodeCustomId } from "#custom-id/codec";
 import {
   AckPolicyViolationError,
-  GuardError,
+  type GuardError,
   ResponderError,
   RouteNotFoundError,
   StaleInteractionError,
@@ -155,7 +156,8 @@ const defaultErrorFormatter = (traceId: Option.Option<string>): FollowupEditInpu
       `Something went wrong while handling this interaction.\n-# Reference ID: \`${id}\``,
   });
 
-const isGuardErrorValue = (value: unknown): value is GuardError => value instanceof GuardError;
+const isGuardErrorValue = (value: unknown): value is GuardError =>
+  Predicate.isTagged(value, "GuardError");
 
 const extractGuardError = <E>(cause: Cause.Cause<E>): Option.Option<GuardError> => {
   const errOption = Cause.findErrorOption(cause);
@@ -201,62 +203,41 @@ const toEphemeralResponsePayload = (
 
   const options: Struct.Mutable<InteractionResponseMessageOptions> = {};
 
-  Option.match(Option.fromNullishOr(input.content), {
-    onNone: () => {},
-    onSome: (content) => {
-      options.content = content;
-    },
-  });
+  if (Predicate.isNotNullish(input.content)) {
+    options.content = input.content;
+  }
 
-  Option.match(Option.fromNullishOr(input.embeds), {
-    onNone: () => {},
-    onSome: (embeds) => {
-      options.embeds = embeds;
-    },
-  });
+  if (Predicate.isNotNullish(input.embeds)) {
+    options.embeds = input.embeds;
+  }
 
-  Option.match(Option.fromNullishOr(input.allowedMentions), {
-    onNone: () => {},
-    onSome: (allowedMentions) => {
-      options.allowedMentions = allowedMentions;
-    },
-  });
+  if (Predicate.isNotNullish(input.allowedMentions)) {
+    options.allowedMentions = input.allowedMentions;
+  }
 
-  Option.match(Option.fromNullishOr(input.components), {
-    onNone: () => {},
-    onSome: (components) => {
-      options.components = components;
-    },
-  });
+  if (Predicate.isNotNullish(input.components)) {
+    options.components = input.components;
+  }
 
-  Option.match(Option.fromNullishOr(input.flags), {
-    onNone: () => {},
-    onSome: (flags) => {
-      options.flags = flags;
-    },
-  });
+  if (Predicate.isNotNullish(input.flags)) {
+    options.flags = input.flags;
+  }
 
-  Option.match(Option.fromUndefinedOr(input.attachments), {
-    onNone: () => {},
-    onSome: (attachments) => {
-      options.attachments = attachments;
-    },
-  });
+  if (Predicate.isNotUndefined(input.attachments)) {
+    options.attachments = input.attachments;
+  }
 
-  Option.match(Option.fromUndefinedOr(input.componentsV2), {
-    onNone: () => {},
-    onSome: (componentsV2) => {
-      options.componentsV2 = componentsV2;
-    },
-  });
+  if (Predicate.isNotUndefined(input.componentsV2)) {
+    options.componentsV2 = input.componentsV2;
+  }
 
   return InteractionResponse.ephemeral(options);
 };
 
 const lookupResolved = <A>(
-  entries: Option.Option<Record.ReadonlyRecord<string, A>>,
+  entries: Option.Option<EffectRecord.ReadonlyRecord<string, A>>,
   id: bigint,
-): Option.Option<A> => Option.flatMap(entries, (record) => Record.get(record, String(id)));
+): Option.Option<A> => Option.flatMap(entries, (record) => EffectRecord.get(record, String(id)));
 
 const resolveUserParts = (resolved: Option.Option<ResolvedData>, id: bigint) => ({
   user: lookupResolved(
@@ -436,12 +417,10 @@ const appendSlashOptions = (
         break;
       case ApplicationCommandOptionType.enums.SubCommand:
       case ApplicationCommandOptionType.enums.SubCommandGroup:
-        Option.match(Option.fromUndefinedOr(option.options), {
-          onNone: () => {},
-          onSome: (nested) => {
-            appendSlashOptions(target, nested, resolved);
-          },
-        });
+        if (Predicate.isNotUndefined(option.options)) {
+          appendSlashOptions(target, option.options, resolved);
+        }
+
         break;
     }
   }
@@ -453,27 +432,21 @@ const flattenSlashOptions = (
 ): SlashOptionMap =>
   Option.match(options, {
     onNone: () => HashMap.empty(),
-    onSome: (items) => {
-      const mutable = HashMap.beginMutation(HashMap.empty<string, SlashOptionValue>());
-
-      appendSlashOptions(mutable, items, resolved);
-
-      return HashMap.endMutation(mutable);
-    },
+    onSome: (items) =>
+      HashMap.mutate(HashMap.empty<string, SlashOptionValue>(), (mutable) => {
+        appendSlashOptions(mutable, items, resolved);
+      }),
   });
 
-const resolveCommandTrigger = (type: ApplicationCommandType): Option.Option<CommandTrigger> => {
-  switch (type) {
-    case ApplicationCommandType.enums.ChatInput:
-      return Option.some("slash");
-    case ApplicationCommandType.enums.User:
-      return Option.some("user-menu");
-    case ApplicationCommandType.enums.Message:
-      return Option.some("message-menu");
-    case ApplicationCommandType.enums.PrimaryEntryPoint:
-      return Option.none();
-  }
+const COMMAND_TRIGGER_BY_TYPE: Record<ApplicationCommandType, Option.Option<CommandTrigger>> = {
+  [ApplicationCommandType.enums.ChatInput]: Option.some("slash"),
+  [ApplicationCommandType.enums.User]: Option.some("user-menu"),
+  [ApplicationCommandType.enums.Message]: Option.some("message-menu"),
+  [ApplicationCommandType.enums.PrimaryEntryPoint]: Option.none(),
 };
+
+const resolveCommandTrigger = (type: ApplicationCommandType): Option.Option<CommandTrigger> =>
+  COMMAND_TRIGGER_BY_TYPE[type];
 
 const buildCommandInvocation = (
   interaction: ApplicationCommandInteraction,
@@ -769,14 +742,14 @@ const ackBodyForPolicy = (
   policy: Exclude<AckPolicy, "Immediate">,
   trigger: string,
   allowDeferUpdate: boolean,
-): Effect.Effect<CreateInteractionResponseBody, AckPolicyViolationError> => {
-  switch (policy) {
-    case "Defer":
-      return Effect.succeed(InteractionResponse.defer());
-    case "DeferEphemeral":
-      return Effect.succeed(InteractionResponse.defer({ ephemeral: true }));
-    case "DeferUpdate":
-      return allowDeferUpdate
+): Effect.Effect<CreateInteractionResponseBody, AckPolicyViolationError> =>
+  Match.value(policy).pipe(
+    Match.when("Defer", () => Effect.succeed(InteractionResponse.defer())),
+    Match.when("DeferEphemeral", () =>
+      Effect.succeed(InteractionResponse.defer({ ephemeral: true })),
+    ),
+    Match.when("DeferUpdate", () =>
+      allowDeferUpdate
         ? Effect.succeed(InteractionResponse.deferUpdate())
         : Effect.fail(
             new AckPolicyViolationError({
@@ -784,31 +757,29 @@ const ackBodyForPolicy = (
               policy,
               reason: "DeferUpdate is only valid on message component or modal interactions.",
             }),
-          );
-  }
-};
+          ),
+    ),
+    Match.exhaustive,
+  );
 
 const correlationFieldsFor = (interaction: Interaction, routeKey: string): CorrelationFields => {
-  const fields = Record.empty<string, string>();
+  const fields = EffectRecord.empty<string, string>();
 
   fields.interaction_id = String(interaction.id);
   fields.route_key = routeKey;
 
-  if (interaction.type !== InteractionType.enums.Ping) {
-    Option.match(Option.fromUndefinedOr(interaction.guildId), {
-      onNone: () => {},
-      onSome: (guildId) => {
-        fields.guild_id = String(guildId);
-      },
-    });
+  if (
+    interaction.type !== InteractionType.enums.Ping &&
+    Predicate.isNotUndefined(interaction.guildId)
+  ) {
+    fields.guild_id = String(interaction.guildId);
   }
 
-  Option.match(interactionUser(interaction), {
-    onNone: () => {},
-    onSome: (user) => {
-      fields.user_id = String(user.id);
-    },
-  });
+  const user = interactionUser(interaction);
+
+  if (Option.isSome(user)) {
+    fields.user_id = String(user.value.id);
+  }
 
   return fields;
 };
@@ -1044,7 +1015,7 @@ const resolveInteractionRoute = <E, R>(
         return {
           routeKey: decoded.routeKey,
           trigger: "modal",
-          allowUpdate: Option.isSome(Option.fromUndefinedOr(modalInteraction.message)),
+          allowUpdate: Predicate.isNotUndefined(modalInteraction.message),
           invocation,
           preAckMiddleware: route.preAckMiddleware,
           resolveAckPolicy: route.resolveAckPolicy,
@@ -1070,53 +1041,49 @@ interface ExtractedFocusedOption {
 const extractFocusedOption = (
   options: Option.Option<ReadonlyArray<ApplicationCommandInteractionDataOption>>,
 ): Option.Option<ExtractedFocusedOption> =>
-  Option.flatMap(options, (items) => {
-    for (const option of items) {
-      if (
-        (option.type === ApplicationCommandOptionType.enums.String ||
-          option.type === ApplicationCommandOptionType.enums.Integer ||
-          option.type === ApplicationCommandOptionType.enums.Number) &&
-        option.focused === true
-      ) {
-        return Option.some({ name: option.name, value: option.value });
-      }
-    }
-
-    return Option.none();
-  });
+  Option.flatMap(options, (items) =>
+    Arr.findFirst(items, (option): Option.Option<ExtractedFocusedOption> =>
+      (option.type === ApplicationCommandOptionType.enums.String ||
+        option.type === ApplicationCommandOptionType.enums.Integer ||
+        option.type === ApplicationCommandOptionType.enums.Number) &&
+      option.focused === true
+        ? Option.some({ name: option.name, value: option.value })
+        : Option.none(),
+    ),
+  );
 
 const sanitizeAutocompleteChoices = (
   choices: ReadonlyArray<ApplicationCommandOptionChoice>,
   routeKey: string,
 ): Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>> => {
-  const valid: Array<ApplicationCommandOptionChoice> = [];
+  const valid = Arr.filterMap(
+    choices,
+    (choice): Result.Result<ApplicationCommandOptionChoice, void> => {
+      if (choice.name.trim().length === 0) {
+        return Result.failVoid;
+      }
 
-  for (const choice of choices) {
-    if (choice.name.trim().length === 0) {
-      continue;
-    }
+      if (Predicate.isNumber(choice.value) && !Number.isFinite(choice.value)) {
+        return Result.failVoid;
+      }
 
-    if (Predicate.isNumber(choice.value) && !Number.isFinite(choice.value)) {
-      continue;
-    }
+      const truncatedName = choice.name.slice(0, MAX_AUTOCOMPLETE_TEXT_LENGTH);
 
-    const truncatedName = choice.name.slice(0, MAX_AUTOCOMPLETE_TEXT_LENGTH);
+      const truncatedValue = Predicate.isString(choice.value)
+        ? choice.value.slice(0, MAX_AUTOCOMPLETE_TEXT_LENGTH)
+        : choice.value;
 
-    const truncatedValue = Predicate.isString(choice.value)
-      ? choice.value.slice(0, MAX_AUTOCOMPLETE_TEXT_LENGTH)
-      : choice.value;
-
-    valid.push(
-      Option.match(Option.fromNullishOr(choice.nameLocalizations), {
-        onNone: () => ({ name: truncatedName, value: truncatedValue }),
-        onSome: (nameLocalizations) => ({
-          name: truncatedName,
-          nameLocalizations,
-          value: truncatedValue,
-        }),
-      }),
-    );
-  }
+      return Result.succeed(
+        Predicate.isNotNullish(choice.nameLocalizations)
+          ? {
+              name: truncatedName,
+              nameLocalizations: choice.nameLocalizations,
+              value: truncatedValue,
+            }
+          : { name: truncatedName, value: truncatedValue },
+      );
+    },
+  );
 
   if (valid.length > MAX_AUTOCOMPLETE_CHOICES) {
     return Effect.logWarning(
@@ -1255,10 +1222,13 @@ const dispatchAutocomplete = <E, R>(
 
     const endedAt = yield* Clock.currentTimeMillis;
 
-    yield* Effect.all([
-      Metric.update(ConducordMetrics.interactionsTotal, 1),
-      Metric.update(ConducordMetrics.interactionDurationMs, endedAt - startedAt),
-    ]).pipe(Effect.asVoid);
+    yield* Effect.all(
+      [
+        Metric.update(ConducordMetrics.interactionsTotal, 1),
+        Metric.update(ConducordMetrics.interactionDurationMs, endedAt - startedAt),
+      ],
+      { discard: true },
+    );
 
     if (Option.isNone(completed)) {
       return {
@@ -1289,15 +1259,10 @@ export const InteractionDispatcher = {
     const onError = Option.fromUndefinedOr(options.onError);
     const configuredAdapter = Option.fromUndefinedOr(options.followupAdapter);
 
-    const defaultAllowedMentions = Option.getOrElse(
-      Option.fromUndefinedOr(options.defaultAllowedMentions),
-      () => AllowedMentionsPolicy.Unrestricted(),
-    );
+    const defaultAllowedMentions =
+      options.defaultAllowedMentions ?? AllowedMentionsPolicy.Unrestricted();
 
-    const autocompleteTimeoutMs = Option.getOrElse(
-      Option.fromUndefinedOr(options.autocompleteTimeoutMs),
-      () => DEFAULT_AUTOCOMPLETE_TIMEOUT_MS,
-    );
+    const autocompleteTimeoutMs = options.autocompleteTimeoutMs ?? DEFAULT_AUTOCOMPLETE_TIMEOUT_MS;
 
     const dispatchWithFollowup = (
       interaction: Interaction,
@@ -1438,10 +1403,13 @@ export const InteractionDispatcher = {
 
         const recordImmediateMetrics = Clock.currentTimeMillis.pipe(
           Effect.flatMap((endedAt) =>
-            Effect.all([
-              Metric.update(ConducordMetrics.interactionsTotal, 1),
-              Metric.update(ConducordMetrics.interactionDurationMs, endedAt - startedAt),
-            ]).pipe(Effect.asVoid),
+            Effect.all(
+              [
+                Metric.update(ConducordMetrics.interactionsTotal, 1),
+                Metric.update(ConducordMetrics.interactionDurationMs, endedAt - startedAt),
+              ],
+              { discard: true },
+            ),
           ),
         );
 

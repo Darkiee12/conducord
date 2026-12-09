@@ -1,4 +1,13 @@
-import { Array as Arr, Data, Effect, type Layer, Match, Option, Schema } from "effect";
+import {
+  Array as Arr,
+  Data,
+  Effect,
+  type Layer,
+  Match,
+  Option,
+  Record as EffectRecord,
+  Schema,
+} from "effect";
 import { ModalFields } from "effecord/interactions";
 import type { ChannelId } from "effecord/model/channel";
 import type {
@@ -162,47 +171,33 @@ export const actionKindLabel = (actionKind: ActionKind): string =>
     Select: ({ kind }) => `select:${kind}`,
   });
 
-function encodeActionParams<const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>>(
+const encodeActionParams = <const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>>(
   paramCodecs: Option.Option<Params>,
   params: InferActionParams<Params>,
-): Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError>;
-function encodeActionParams(
-  paramCodecs: Option.Option<ReadonlyArray<ActionParamCodec<ActionParamValue>>>,
-  params: ReadonlyArray<ActionParamValue>,
-): Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError> {
-  return Effect.gen(function* () {
-    const encodedParams: Array<string> = [];
-
-    if (Option.isSome(paramCodecs)) {
-      const codecs = paramCodecs.value;
-
-      for (let index = 0; index < codecs.length; index += 1) {
-        const codecOption = Arr.get(codecs, index);
+): Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError> =>
+  Option.match(paramCodecs, {
+    onNone: () => Effect.succeed([]),
+    onSome: (codecs) =>
+      Effect.forEach(codecs, (codec, index) => {
         const valueOption = Arr.get(params, index);
 
-        if (Option.isSome(codecOption) && Option.isSome(valueOption)) {
-          const value = valueOption.value;
-
-          const encoded = yield* Schema.encodeEffect(codecOption.value)(value).pipe(
-            Effect.mapError(
-              (err) =>
-                new CustomIdDecodeError({
-                  raw: String(value),
-                  reason: String(err),
-                }),
-            ),
-          );
-
-          encodedParams.push(encoded);
-        } else {
-          encodedParams.push("");
+        if (Option.isNone(valueOption)) {
+          return Effect.succeed("");
         }
-      }
-    }
 
-    return encodedParams;
+        const value = valueOption.value;
+
+        return Schema.encodeEffect(codec)(value).pipe(
+          Effect.mapError(
+            (err) =>
+              new CustomIdDecodeError({
+                raw: String(value),
+                reason: String(err),
+              }),
+          ),
+        );
+      }),
   });
-}
 
 function decodeActionParams<const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>>(
   paramCodecs: Option.Option<Params>,
@@ -212,90 +207,84 @@ function decodeActionParams(
   paramCodecs: Option.Option<ReadonlyArray<ActionParamCodec<ActionParamValue>>>,
   rawParams: ReadonlyArray<string>,
 ): Effect.Effect<ReadonlyArray<ActionParamValue>, CustomIdDecodeError> {
-  return Effect.gen(function* () {
-    const decoded: Array<ActionParamValue> = [];
-
-    if (Option.isSome(paramCodecs)) {
-      const codecs = paramCodecs.value;
-
-      for (let index = 0; index < codecs.length; index += 1) {
-        const codecOption = Arr.get(codecs, index);
+  return Option.match(paramCodecs, {
+    onNone: () => Effect.succeed([]),
+    onSome: (codecs) =>
+      Effect.forEach(codecs, (codec, index) => {
         const raw = Option.getOrElse(Arr.get(rawParams, index), () => "");
 
-        if (Option.isSome(codecOption)) {
-          const value = yield* Schema.decodeEffect(codecOption.value)(raw).pipe(
-            Effect.mapError(
-              (err) =>
-                new CustomIdDecodeError({
-                  raw,
-                  reason: String(err),
-                }),
-            ),
-          );
-
-          decoded.push(value);
-        }
-      }
-    }
-
-    return decoded;
+        return Schema.decodeEffect(codec)(raw).pipe(
+          Effect.mapError(
+            (err) =>
+              new CustomIdDecodeError({
+                raw,
+                reason: String(err),
+              }),
+          ),
+        );
+      }),
   });
 }
 
-function extractSelectValues<Kind extends SelectKind>(
+const staleSelectError = (
+  kind: SelectKind,
+  componentType: string | number,
+  routeKey: string,
+): StaleInteractionError =>
+  new StaleInteractionError({
+    routeKey,
+    expected: `select:${kind}`,
+    actual: `componentType:${String(componentType)}`,
+    reason: `Expected ${kind} select component interaction, received componentType ${String(componentType)}.`,
+  });
+
+type SelectValueExtractors = {
+  readonly [K in SelectKind]: (
+    interaction: MessageComponentInteraction,
+    routeKey: string,
+  ) => Effect.Effect<SelectValuesFor<K>, StaleInteractionError>;
+};
+
+const SELECT_VALUE_EXTRACTORS: SelectValueExtractors = {
+  string: (interaction, routeKey) =>
+    interaction.data.componentType === 3
+      ? Effect.succeed(interaction.data.values)
+      : Effect.fail(staleSelectError("string", interaction.data.componentType, routeKey)),
+  user: (interaction, routeKey) =>
+    interaction.data.componentType === 5
+      ? Effect.succeed(interaction.data.values)
+      : Effect.fail(staleSelectError("user", interaction.data.componentType, routeKey)),
+  role: (interaction, routeKey) =>
+    interaction.data.componentType === 6
+      ? Effect.succeed(interaction.data.values)
+      : Effect.fail(staleSelectError("role", interaction.data.componentType, routeKey)),
+  mentionable: (interaction, routeKey) =>
+    interaction.data.componentType === 7
+      ? Effect.succeed(interaction.data.values)
+      : Effect.fail(staleSelectError("mentionable", interaction.data.componentType, routeKey)),
+  channel: (interaction, routeKey) =>
+    interaction.data.componentType === 8
+      ? Effect.succeed(interaction.data.values)
+      : Effect.fail(staleSelectError("channel", interaction.data.componentType, routeKey)),
+};
+
+const extractSelectValues = <Kind extends SelectKind>(
   kind: Kind,
   interaction: MessageComponentInteraction,
   routeKey: string,
-): Effect.Effect<SelectValuesFor<Kind>, StaleInteractionError>;
-function extractSelectValues(
-  kind: SelectKind,
-  interaction: MessageComponentInteraction,
-  routeKey: string,
-): Effect.Effect<SelectValuesFor<SelectKind>, StaleInteractionError> {
-  const data = interaction.data;
-
-  if (kind === "string" && data.componentType === 3) {
-    return Effect.succeed(data.values);
-  }
-
-  if (kind === "user" && data.componentType === 5) {
-    return Effect.succeed(data.values);
-  }
-
-  if (kind === "role" && data.componentType === 6) {
-    return Effect.succeed(data.values);
-  }
-
-  if (kind === "mentionable" && data.componentType === 7) {
-    return Effect.succeed(data.values);
-  }
-
-  if (kind === "channel" && data.componentType === 8) {
-    return Effect.succeed(data.values);
-  }
-
-  return Effect.fail(
-    new StaleInteractionError({
-      routeKey,
-      expected: `select:${kind}`,
-      actual: `componentType:${String(data.componentType)}`,
-      reason: `Expected ${kind} select component interaction, received componentType ${String(data.componentType)}.`,
-    }),
-  );
-}
+): Effect.Effect<SelectValuesFor<Kind>, StaleInteractionError> =>
+  SELECT_VALUE_EXTRACTORS[kind](interaction, routeKey);
 
 function buildModalFieldHandles<const Fields extends ReadonlyArray<string>>(
   fields: Option.Option<Fields>,
 ): ModalFieldHandles<Fields>;
 function buildModalFieldHandles(
   fields: Option.Option<ReadonlyArray<string>>,
-): ModalFieldHandles<ReadonlyArray<string>> {
-  const entries = Option.match(fields, {
-    onNone: (): ReadonlyArray<readonly [string, string]> => [],
-    onSome: (keys) => keys.map((key) => [key, key] as const),
+): Record<string, string> {
+  return Option.match(fields, {
+    onNone: () => EffectRecord.empty<string, string>(),
+    onSome: (keys) => EffectRecord.fromIterableWith(keys, (key) => [key, key]),
   });
-
-  return Object.fromEntries(entries);
 }
 
 function extractDeclaredModalFields<const Fields extends ReadonlyArray<string>>(
@@ -308,30 +297,40 @@ function extractDeclaredModalFields(
   modalFields: ModalFields,
   routeKey: string,
 ): Effect.Effect<Record<string, string>, StaleInteractionError> {
-  return Effect.suspend(() => {
-    const result: Record<string, string> = {};
-
-    if (Option.isSome(declared)) {
-      for (const key of declared.value) {
-        const value = modalFields.getText(key);
-
-        if (Option.isNone(value)) {
-          return Effect.fail(
-            new StaleInteractionError({
-              routeKey,
-              expected: `modal:field:${key}`,
-              actual: "missing_or_non_text_field",
-              reason: `Expected text input field "${key}" in modal submission.`,
-            }),
-          );
-        }
-
-        result[key] = value.value;
-      }
-    }
-
-    return Effect.succeed(result);
+  return Option.match(declared, {
+    onNone: () => Effect.succeed(EffectRecord.empty<string, string>()),
+    onSome: (keys) =>
+      Effect.forEach(keys, (key) =>
+        Option.match(modalFields.getText(key), {
+          onNone: () =>
+            Effect.fail(
+              new StaleInteractionError({
+                routeKey,
+                expected: `modal:field:${key}`,
+                actual: "missing_or_non_text_field",
+                reason: `Expected text input field "${key}" in modal submission.`,
+              }),
+            ),
+          onSome: (value) => Effect.succeed([key, value] as const),
+        }),
+      ).pipe(Effect.map(EffectRecord.fromEntries)),
   });
+}
+
+export interface BaseActionMakeOptions<
+  Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
+  Policy extends AckPolicy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  Mws extends MiddlewareTuple<MwE, MwR>,
+> {
+  readonly id?: string;
+  readonly routePath?: string;
+  readonly params?: Params;
+  readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
+  readonly middleware?: Mws;
 }
 
 export interface ButtonActionMakeOptions<
@@ -344,12 +343,7 @@ export interface ButtonActionMakeOptions<
   Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
-> {
-  readonly id?: string;
-  readonly routePath?: string;
-  readonly params?: Params;
-  readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
-  readonly middleware?: Mws;
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
   readonly handler: (context: ButtonActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
 }
 
@@ -364,13 +358,8 @@ export interface SelectActionMakeOptions<
   Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
-> {
-  readonly id?: string;
-  readonly routePath?: string;
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
   readonly kind: Kind;
-  readonly params?: Params;
-  readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
-  readonly middleware?: Mws;
   readonly handler: (
     context: SelectActionHandlerContext<Kind, Params>,
   ) => Effect.Effect<void, E, R>;
@@ -387,13 +376,8 @@ export interface ModalActionMakeOptions<
   Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
-> {
-  readonly id?: string;
-  readonly routePath?: string;
-  readonly params?: Params;
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
   readonly fields?: Fields;
-  readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
-  readonly middleware?: Mws;
   readonly handler: (
     context: ModalActionHandlerContext<Params, Fields>,
   ) => Effect.Effect<void, E, R>;
@@ -441,11 +425,7 @@ function makeButtonAction<
   ButtonCustomId
 > {
   const id = Option.fromUndefinedOr(config.id);
-
-  const routePath = Option.getOrElse(
-    Option.orElse(Option.fromUndefinedOr(config.routePath), () => id),
-    () => "action/button/anonymous",
-  );
+  const routePath = config.routePath ?? config.id ?? "action/button/anonymous";
 
   const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
     Option.fromUndefinedOr(config.ackPolicy),
@@ -453,12 +433,7 @@ function makeButtonAction<
   );
 
   const paramCodecs = Option.fromUndefinedOr(config.params);
-
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
-    Option.fromUndefinedOr(config.middleware),
-    () => [],
-  );
-
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
   const partitioned = partitionMiddlewareByPhase(middleware);
 
   const routeKey: Effect.Effect<string> = Option.match(id, {
@@ -580,11 +555,7 @@ function makeSelectAction<
   SelectCustomId<Kind>
 > {
   const id = Option.fromUndefinedOr(config.id);
-
-  const routePath = Option.getOrElse(
-    Option.orElse(Option.fromUndefinedOr(config.routePath), () => id),
-    () => `action/select/${config.kind}/anonymous`,
-  );
+  const routePath = config.routePath ?? config.id ?? `action/select/${config.kind}/anonymous`;
 
   const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
     Option.fromUndefinedOr(config.ackPolicy),
@@ -592,12 +563,7 @@ function makeSelectAction<
   );
 
   const paramCodecs = Option.fromUndefinedOr(config.params);
-
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
-    Option.fromUndefinedOr(config.middleware),
-    () => [],
-  );
-
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
   const partitioned = partitionMiddlewareByPhase(middleware);
 
   const routeKey: Effect.Effect<string> = Option.match(id, {
@@ -723,11 +689,7 @@ function makeModalAction<
   Fields
 > {
   const id = Option.fromUndefinedOr(config.id);
-
-  const routePath = Option.getOrElse(
-    Option.orElse(Option.fromUndefinedOr(config.routePath), () => id),
-    () => "action/modal/anonymous",
-  );
+  const routePath = config.routePath ?? config.id ?? "action/modal/anonymous";
 
   const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
     Option.fromUndefinedOr(config.ackPolicy),
@@ -737,12 +699,7 @@ function makeModalAction<
   const paramCodecs = Option.fromUndefinedOr(config.params);
   const declaredFields = Option.fromUndefinedOr(config.fields);
   const fieldHandles = buildModalFieldHandles(declaredFields);
-
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
-    Option.fromUndefinedOr(config.middleware),
-    () => [],
-  );
-
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
   const partitioned = partitionMiddlewareByPhase(middleware);
 
   const routeKey: Effect.Effect<string> = Option.match(id, {

@@ -107,7 +107,7 @@ const toButtonKind = (props: ButtonProps): ButtonKind => {
   }
 
   return ButtonKind.Interactive({
-    style: Option.getOrElse(Option.fromUndefinedOr(props.style), () => "primary"),
+    style: props.style ?? "primary",
     customId: props.customId,
     label: Option.fromUndefinedOr(props.label),
     emoji: Option.map(Option.fromUndefinedOr(props.emoji), normalizeEmoji),
@@ -149,90 +149,64 @@ export const StringSelect = (props: StringSelectProps): StringSelectNode =>
     disabled: Option.fromUndefinedOr(props.disabled),
   });
 
-export interface UserSelectProps {
-  readonly customId: SelectCustomId<"user">;
+export interface EntitySelectBaseProps {
   readonly placeholder?: string;
   readonly defaultValues?: ReadonlyArray<SelectDefaultValue>;
   readonly minValues?: number;
   readonly maxValues?: number;
   readonly required?: boolean;
   readonly disabled?: boolean;
+}
+
+const normalizeEntitySelectFields = (props: EntitySelectBaseProps) => ({
+  placeholder: Option.fromUndefinedOr(props.placeholder),
+  defaultValues: Option.fromUndefinedOr(props.defaultValues),
+  minValues: Option.fromUndefinedOr(props.minValues),
+  maxValues: Option.fromUndefinedOr(props.maxValues),
+  required: Option.fromUndefinedOr(props.required),
+  disabled: Option.fromUndefinedOr(props.disabled),
+});
+
+export interface UserSelectProps extends EntitySelectBaseProps {
+  readonly customId: SelectCustomId<"user">;
 }
 
 export const UserSelect = (props: UserSelectProps): UserSelectNode =>
   UiNode.UserSelect({
     customId: props.customId,
-    placeholder: Option.fromUndefinedOr(props.placeholder),
-    defaultValues: Option.fromUndefinedOr(props.defaultValues),
-    minValues: Option.fromUndefinedOr(props.minValues),
-    maxValues: Option.fromUndefinedOr(props.maxValues),
-    required: Option.fromUndefinedOr(props.required),
-    disabled: Option.fromUndefinedOr(props.disabled),
+    ...normalizeEntitySelectFields(props),
   });
 
-export interface RoleSelectProps {
+export interface RoleSelectProps extends EntitySelectBaseProps {
   readonly customId: SelectCustomId<"role">;
-  readonly placeholder?: string;
-  readonly defaultValues?: ReadonlyArray<SelectDefaultValue>;
-  readonly minValues?: number;
-  readonly maxValues?: number;
-  readonly required?: boolean;
-  readonly disabled?: boolean;
 }
 
 export const RoleSelect = (props: RoleSelectProps): RoleSelectNode =>
   UiNode.RoleSelect({
     customId: props.customId,
-    placeholder: Option.fromUndefinedOr(props.placeholder),
-    defaultValues: Option.fromUndefinedOr(props.defaultValues),
-    minValues: Option.fromUndefinedOr(props.minValues),
-    maxValues: Option.fromUndefinedOr(props.maxValues),
-    required: Option.fromUndefinedOr(props.required),
-    disabled: Option.fromUndefinedOr(props.disabled),
+    ...normalizeEntitySelectFields(props),
   });
 
-export interface ChannelSelectProps {
+export interface ChannelSelectProps extends EntitySelectBaseProps {
   readonly customId: SelectCustomId<"channel">;
   readonly channelTypes?: ReadonlyArray<KnownChannelType>;
-  readonly placeholder?: string;
-  readonly defaultValues?: ReadonlyArray<SelectDefaultValue>;
-  readonly minValues?: number;
-  readonly maxValues?: number;
-  readonly required?: boolean;
-  readonly disabled?: boolean;
 }
 
 export const ChannelSelect = (props: ChannelSelectProps): ChannelSelectNode =>
   UiNode.ChannelSelect({
     customId: props.customId,
     channelTypes: Option.fromUndefinedOr(props.channelTypes),
-    placeholder: Option.fromUndefinedOr(props.placeholder),
-    defaultValues: Option.fromUndefinedOr(props.defaultValues),
-    minValues: Option.fromUndefinedOr(props.minValues),
-    maxValues: Option.fromUndefinedOr(props.maxValues),
-    required: Option.fromUndefinedOr(props.required),
-    disabled: Option.fromUndefinedOr(props.disabled),
+    ...normalizeEntitySelectFields(props),
   });
 
-export interface MentionableSelectProps {
+export interface MentionableSelectProps extends EntitySelectBaseProps {
   readonly customId: SelectCustomId<"mentionable">;
-  readonly placeholder?: string;
-  readonly defaultValues?: ReadonlyArray<SelectDefaultValue>;
-  readonly minValues?: number;
-  readonly maxValues?: number;
-  readonly required?: boolean;
-  readonly disabled?: boolean;
 }
 
 export const MentionableSelect = (props: MentionableSelectProps): MentionableSelectNode =>
   UiNode.MentionableSelect({
     customId: props.customId,
-    placeholder: Option.fromUndefinedOr(props.placeholder),
-    defaultValues: Option.fromUndefinedOr(props.defaultValues),
-    minValues: Option.fromUndefinedOr(props.minValues),
-    maxValues: Option.fromUndefinedOr(props.maxValues),
-    required: Option.fromUndefinedOr(props.required),
-    disabled: Option.fromUndefinedOr(props.disabled),
+    ...normalizeEntitySelectFields(props),
   });
 
 export interface TextInputProps {
@@ -250,7 +224,7 @@ export const TextInput = (props: TextInputProps): TextInputNode =>
   UiNode.TextInput({
     customId: props.customId,
     label: props.label,
-    style: Option.getOrElse(Option.fromUndefinedOr(props.style), () => "short"),
+    style: props.style ?? "short",
     placeholder: Option.fromUndefinedOr(props.placeholder),
     value: Option.fromUndefinedOr(props.value),
     minLength: Option.fromUndefinedOr(props.minLength),
@@ -281,64 +255,56 @@ export type TextDisplayProps =
       readonly children?: TextDisplayChild;
     };
 
-interface FlattenedText {
-  readonly text: string;
-  readonly invalidChild: boolean;
-}
-
 const isTextDisplayChildArray = (
   value: Exclude<TextDisplayChild, null | undefined>,
 ): value is ReadonlyArray<TextDisplayChild> => Array.isArray(value);
 
-const flattenTextDisplayChild = (child: TextDisplayChild): FlattenedText =>
-  Option.match(Option.fromNullishOr(child), {
-    onNone: () => ({ text: "", invalidChild: false }),
-    onSome: (present) => {
-      if (present === false) {
-        return { text: "", invalidChild: false };
-      }
+const flattenTextDisplayChild = (child: TextDisplayChild, parts: Array<string>): boolean => {
+  if (Predicate.isNullish(child) || child === false) {
+    return false;
+  }
 
-      if (Predicate.isString(present)) {
-        return { text: present, invalidChild: false };
-      }
+  if (Predicate.isString(child)) {
+    parts.push(child);
 
-      if (Predicate.isNumber(present)) {
-        return { text: String(present), invalidChild: false };
-      }
+    return false;
+  }
 
-      if (isTextDisplayChildArray(present)) {
-        let text = "";
-        let invalidChild = false;
+  if (Predicate.isNumber(child)) {
+    parts.push(String(child));
 
-        for (const item of present) {
-          const part = flattenTextDisplayChild(item);
-          text += part.text;
-          invalidChild = invalidChild || part.invalidChild;
-        }
+    return false;
+  }
 
-        return { text, invalidChild };
-      }
+  if (isTextDisplayChildArray(child)) {
+    let invalidChild = false;
 
-      return { text: "", invalidChild: true };
-    },
+    for (const item of child) {
+      invalidChild = flattenTextDisplayChild(item, parts) || invalidChild;
+    }
+
+    return invalidChild;
+  }
+
+  return true;
+};
+
+export const TextDisplay = (props: TextDisplayProps): TextDisplayNode => {
+  if (Predicate.isString(props.content)) {
+    return UiNode.TextDisplay({
+      content: props.content,
+      invalidChild: false,
+    });
+  }
+
+  const parts: Array<string> = [];
+  const invalidChild = flattenTextDisplayChild(props.children, parts);
+
+  return UiNode.TextDisplay({
+    content: parts.join(""),
+    invalidChild,
   });
-
-export const TextDisplay = (props: TextDisplayProps): TextDisplayNode =>
-  Option.match(Option.fromUndefinedOr(props.content), {
-    onSome: (content) =>
-      UiNode.TextDisplay({
-        content,
-        invalidChild: false,
-      }),
-    onNone: () => {
-      const flattened = flattenTextDisplayChild(props.children);
-
-      return UiNode.TextDisplay({
-        content: flattened.text,
-        invalidChild: flattened.invalidChild,
-      });
-    },
-  });
+};
 
 export interface SeparatorProps {
   readonly divider?: boolean;

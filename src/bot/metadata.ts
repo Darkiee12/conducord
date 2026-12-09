@@ -89,7 +89,7 @@ type ExceedsMaxLength<
     ? ExceedsMaxLength<Tail, Max, readonly [...Acc, 1]>
     : false;
 
-export type ValidSlashName<S extends string> = S extends SlashCommandName
+type ValidIdentifierName<S extends string, Brand extends string> = S extends Brand
   ? S
   : string extends S
     ? never
@@ -104,6 +104,8 @@ export type ValidSlashName<S extends string> = S extends SlashCommandName
               ? never
               : S
             : never;
+
+export type ValidSlashName<S extends string> = ValidIdentifierName<S, SlashCommandName>;
 
 export type ValidContextMenuName<S extends string> = S extends ContextMenuCommandName
   ? S
@@ -125,21 +127,7 @@ export type ValidCommandDescription<S extends string> = S extends CommandDescrip
         ? never
         : S;
 
-export type ValidOptionName<S extends string> = S extends OptionName
-  ? S
-  : string extends S
-    ? never
-    : S extends ""
-      ? never
-      : ContainsWhitespace<S> extends true
-        ? never
-        : ContainsInvalidAsciiPunctuation<S> extends true
-          ? never
-          : S extends Lowercase<S>
-            ? ExceedsMaxLength<S, 32> extends true
-              ? never
-              : S
-            : never;
+export type ValidOptionName<S extends string> = ValidIdentifierName<S, OptionName>;
 
 export type ValidOptionsMap<Opts> = {
   readonly [K in keyof Opts]: K extends string
