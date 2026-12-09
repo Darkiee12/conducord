@@ -685,16 +685,16 @@ const ackBodyForPolicy = (
 };
 
 const correlationFieldsFor = (interaction: Interaction, routeKey: string): CorrelationFields => {
-  let fields: CorrelationFields = HashMap.make(
-    ["interaction_id", String(interaction.id)],
-    ["route_key", routeKey],
-  );
+  const fields = Record.empty<string, string>();
+
+  fields.interaction_id = String(interaction.id);
+  fields.route_key = routeKey;
 
   if (interaction.type !== InteractionType.enums.Ping) {
     Option.match(Option.fromUndefinedOr(interaction.guildId), {
       onNone: () => {},
       onSome: (guildId) => {
-        fields = HashMap.set(fields, "guild_id", String(guildId));
+        fields.guild_id = String(guildId);
       },
     });
   }
@@ -702,7 +702,7 @@ const correlationFieldsFor = (interaction: Interaction, routeKey: string): Corre
   Option.match(interactionUser(interaction), {
     onNone: () => {},
     onSome: (user) => {
-      fields = HashMap.set(fields, "user_id", String(user.id));
+      fields.user_id = String(user.id);
     },
   });
 

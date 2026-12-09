@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Cause, Effect, HashMap, Logger, Option } from "effect";
+import { Cause, Effect, Logger, Option } from "effect";
 import {
   ConsoleLogger,
   Observability,
@@ -23,7 +23,7 @@ describe("observability", () => {
     });
 
     const program = Effect.logInfo("interaction handled").pipe(
-      withCorrelation(HashMap.make(["guild_id", "1234567890"], ["token", "super-secret-value"])),
+      withCorrelation({ guild_id: "1234567890", token: "super-secret-value" }),
       Effect.withSpan("conducord.interaction"),
       Effect.provide(Logger.layer([collector])),
     );
@@ -57,7 +57,7 @@ describe("observability", () => {
     });
 
     const program = Effect.logInfo("concise json").pipe(
-      withCorrelation(HashMap.make(["guild_id", "1234567890"])),
+      withCorrelation({ guild_id: "1234567890" }),
       Effect.withSpan("conducord.interaction"),
       Effect.provide(Logger.layer([collector])),
     );
@@ -97,9 +97,7 @@ describe("observability", () => {
 
     const program = (logger: Logger.Logger<unknown, string>, out: Array<string>) =>
       Effect.logInfo("slash ready").pipe(
-        withCorrelation(
-          HashMap.make(["route_key", "slash:ping"], ["trigger", "slash"], ["secret", "abc"]),
-        ),
+        withCorrelation({ route_key: "slash:ping", trigger: "slash", secret: "abc" }),
         Effect.withSpan("conducord.interaction"),
         Effect.provide(
           Logger.layer([
@@ -203,14 +201,12 @@ describe("observability", () => {
 
     const runWith = (logger: Logger.Logger<unknown, string>, out: Array<string>) =>
       Effect.logInfo("sensitive check").pipe(
-        withCorrelation(
-          HashMap.make(
-            ["Authorization", "Bearer raw-secret"],
-            ["interaction_token", "int-tok-123"],
-            ["custom_key", "custom-secret"],
-            ["guild_id", "999"],
-          ),
-        ),
+        withCorrelation({
+          Authorization: "Bearer raw-secret",
+          interaction_token: "int-tok-123",
+          custom_key: "custom-secret",
+          guild_id: "999",
+        }),
         Effect.provide(
           Logger.layer([
             Logger.make((options) => {

@@ -2,7 +2,6 @@ import {
   Cause,
   Context,
   Effect,
-  HashMap,
   HashSet,
   Layer,
   Logger,
@@ -41,7 +40,7 @@ export interface LoggerMakeOptions {
 
 export type CorrelationValue = string | number | boolean;
 
-export type CorrelationFields = HashMap.HashMap<string, CorrelationValue>;
+export type CorrelationFields = EffectRecord.ReadonlyRecord<string, CorrelationValue>;
 
 interface StructuredLogPayload {
   time: string;
@@ -427,9 +426,7 @@ export const currentTraceId: Effect.Effect<Option.Option<string>> = Effect.servi
 export const withCorrelation =
   (fields: CorrelationFields) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    HashMap.isEmpty(fields)
-      ? effect
-      : Effect.annotateLogs(effect, EffectRecord.fromEntries(HashMap.entries(fields)));
+    EffectRecord.isEmptyRecord(fields) ? effect : Effect.annotateLogs(effect, fields);
 
 export const Observability = {
   layer: (options: ObservabilityOptions): Layer.Layer<never> =>
