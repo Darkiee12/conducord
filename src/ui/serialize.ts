@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, HashSet, Match, Option, Result, Schema } from "effect";
+import { Array as Arr, Effect, HashSet, Match, Option, Result, Schema, type Types } from "effect";
 import { validateMessageComponents, validateModalComponent } from "effecord/builders";
 import type { InteractionResponseMessageOptions } from "effecord/interactions";
 import { EmojiId } from "effecord/model/emoji";
@@ -9,12 +9,10 @@ import {
   SeparatorSpacing,
   TextInputStyle,
   type ActionRowComponent,
-  type AllowedMentions,
   type ButtonComponent,
   type ChannelSelectComponent,
   type ContainerChildComponent,
   type ContainerComponent,
-  type Embed,
   type FileComponent,
   type MediaGalleryComponent,
   type MediaGalleryItem,
@@ -24,7 +22,6 @@ import {
   type PartialComponentEmoji,
   type RoleSelectComponent,
   type SectionComponent,
-  type SelectDefaultValue,
   type SelectOption,
   type SeparatorComponent,
   type StringSelectComponent,
@@ -37,7 +34,6 @@ import type { InteractionModalCallbackData } from "effecord/rest";
 import { UiValidationError } from "#errors";
 import {
   ButtonKind,
-  ThumbnailAccessory,
   UiEmoji,
   UiNode,
   type ActionRowNode,
@@ -45,6 +41,7 @@ import {
   type ChannelSelectNode,
   type ContainerNode,
   type FileNode,
+  type InteractiveButtonStyle,
   type MediaGalleryNode,
   type MentionableSelectNode,
   type MessageNode,
@@ -52,15 +49,42 @@ import {
   type SectionNode,
   type SelectOptionNode,
   type SeparatorNode,
+  type SeparatorSize,
   type StringSelectNode,
   type TextDisplayNode,
   type TextInputNode,
+  type TextInputVariant,
   type UserSelectNode,
 } from "#ui/nodes";
 
 const MAX_CLASSIC_ACTION_ROWS = 5;
 const MAX_BUTTONS_PER_ROW = 5;
 const MAX_V2_COMPONENTS = 40;
+
+const INTERACTIVE_BUTTON_STYLES: Readonly<
+  Record<
+    InteractiveButtonStyle,
+    | typeof ButtonStyle.enums.Primary
+    | typeof ButtonStyle.enums.Secondary
+    | typeof ButtonStyle.enums.Success
+    | typeof ButtonStyle.enums.Danger
+  >
+> = {
+  primary: ButtonStyle.enums.Primary,
+  secondary: ButtonStyle.enums.Secondary,
+  success: ButtonStyle.enums.Success,
+  danger: ButtonStyle.enums.Danger,
+};
+
+const SEPARATOR_SPACINGS: Readonly<Record<SeparatorSize, SeparatorSpacing>> = {
+  small: SeparatorSpacing.enums.Small,
+  large: SeparatorSpacing.enums.Large,
+};
+
+const TEXT_INPUT_STYLES: Readonly<Record<TextInputVariant, TextInputStyle>> = {
+  short: TextInputStyle.enums.Short,
+  paragraph: TextInputStyle.enums.Paragraph,
+};
 
 export interface SerializedUiMessage extends InteractionResponseMessageOptions {
   readonly components: ReadonlyArray<MessageComponent>;
@@ -72,10 +96,7 @@ const isFragmentNode = UiNode.$is("Fragment");
 const isButtonNode = UiNode.$is("Button");
 const isMessageNode = UiNode.$is("Message");
 const isModalNode = UiNode.$is("Modal");
-const isTextDisplayNode = UiNode.$is("TextDisplay");
 const isTextInputNode = UiNode.$is("TextInput");
-const isActionRowNode = UiNode.$is("ActionRow");
-const isThumbnailAccessory = ThumbnailAccessory.$is("Thumbnail");
 
 const appendFlattenedFragments = (nodes: ReadonlyArray<UiNode>, out: Array<UiNode>): void => {
   for (const node of nodes) {
@@ -296,12 +317,6 @@ const checkDuplicateCustomIds = (
     return currentSeen;
   });
 
-interface MutablePartialComponentEmoji {
-  id?: EmojiId;
-  name?: string;
-  animated?: boolean;
-}
-
 const decodeEmoji = (
   emoji: UiEmoji,
   path: string,
@@ -310,7 +325,7 @@ const decodeEmoji = (
     Unicode: ({ name }) => Effect.succeed({ name }),
     Custom: ({ id, name, animated }) =>
       Effect.gen(function* () {
-        const payload: MutablePartialComponentEmoji = {};
+        const payload: Types.Mutable<PartialComponentEmoji> = {};
 
         if (Option.isSome(id)) {
           payload.id = yield* Schema.decodeEffect(EmojiId)(id.value).pipe(
@@ -339,35 +354,6 @@ const decodeEmoji = (
       }),
   });
 
-interface MutableLinkButtonPayload {
-  type: typeof ComponentType.enums.Button;
-  style: typeof ButtonStyle.enums.Link;
-  url: string;
-  label?: string;
-  emoji?: PartialComponentEmoji;
-  disabled?: boolean;
-}
-
-interface MutablePremiumButtonPayload {
-  type: typeof ComponentType.enums.Button;
-  style: typeof ButtonStyle.enums.Premium;
-  skuId: SkuId;
-  disabled?: boolean;
-}
-
-interface MutableInteractiveButtonPayload {
-  type: typeof ComponentType.enums.Button;
-  style:
-    | typeof ButtonStyle.enums.Primary
-    | typeof ButtonStyle.enums.Secondary
-    | typeof ButtonStyle.enums.Success
-    | typeof ButtonStyle.enums.Danger;
-  customId: string;
-  label?: string;
-  emoji?: PartialComponentEmoji;
-  disabled?: boolean;
-}
-
 const buildButtonComponent = (
   node: ButtonNode,
   path: string,
@@ -375,7 +361,9 @@ const buildButtonComponent = (
   ButtonKind.$match(node.variant, {
     Link: ({ url, label, emoji }) =>
       Effect.gen(function* () {
-        const linkBtn: MutableLinkButtonPayload = {
+        const linkBtn: Types.Mutable<
+          Extract<ButtonComponent, { readonly style: typeof ButtonStyle.enums.Link }>
+        > = {
           type: ComponentType.enums.Button,
           style: ButtonStyle.enums.Link,
           url,
@@ -410,7 +398,9 @@ const buildButtonComponent = (
           ),
         );
 
-        const premiumBtn: MutablePremiumButtonPayload = {
+        const premiumBtn: Types.Mutable<
+          Extract<ButtonComponent, { readonly style: typeof ButtonStyle.enums.Premium }>
+        > = {
           type: ComponentType.enums.Button,
           style: ButtonStyle.enums.Premium,
           skuId,
@@ -424,17 +414,11 @@ const buildButtonComponent = (
       }),
     Interactive: ({ style, customId, label, emoji }) =>
       Effect.gen(function* () {
-        const styleCode = Match.value(style).pipe(
-          Match.when("primary", () => ButtonStyle.enums.Primary),
-          Match.when("secondary", () => ButtonStyle.enums.Secondary),
-          Match.when("success", () => ButtonStyle.enums.Success),
-          Match.when("danger", () => ButtonStyle.enums.Danger),
-          Match.exhaustive,
-        );
-
-        const interactiveBtn: MutableInteractiveButtonPayload = {
+        const interactiveBtn: Types.Mutable<
+          Extract<ButtonComponent, { readonly customId: string }>
+        > = {
           type: ComponentType.enums.Button,
-          style: styleCode,
+          style: INTERACTIVE_BUTTON_STYLES[style],
           customId,
         };
 
@@ -454,20 +438,12 @@ const buildButtonComponent = (
       }),
   });
 
-interface MutableSelectOption {
-  label: string;
-  value: string;
-  description?: string;
-  emoji?: PartialComponentEmoji;
-  default?: boolean;
-}
-
 const buildSelectOption = (
   option: SelectOptionNode,
   path: string,
 ): Effect.Effect<SelectOption, UiValidationError> =>
   Effect.gen(function* () {
-    const payload: MutableSelectOption = {
+    const payload: Types.Mutable<SelectOption> = {
       label: option.label,
       value: option.value,
     };
@@ -487,17 +463,6 @@ const buildSelectOption = (
     return payload;
   });
 
-interface MutableStringSelectPayload {
-  type: typeof ComponentType.enums.StringSelect;
-  customId: string;
-  options: ReadonlyArray<SelectOption>;
-  placeholder?: string;
-  minValues?: number;
-  maxValues?: number;
-  required?: boolean;
-  disabled?: boolean;
-}
-
 const buildStringSelectComponent = (
   node: StringSelectNode,
   path: string,
@@ -509,7 +474,7 @@ const buildStringSelectComponent = (
       options.push(yield* buildSelectOption(option, `${path}.options[${String(index)}]`));
     }
 
-    const payload: MutableStringSelectPayload = {
+    const payload: Types.Mutable<StringSelectComponent> = {
       type: ComponentType.enums.StringSelect,
       customId: node.customId,
       options,
@@ -538,18 +503,12 @@ const buildStringSelectComponent = (
     return payload;
   });
 
-interface MutableEntitySelectBase {
-  customId: string;
-  placeholder?: string;
-  defaultValues?: ReadonlyArray<SelectDefaultValue>;
-  minValues?: number;
-  maxValues?: number;
-  required?: boolean;
-  disabled?: boolean;
-}
-
 const applyEntitySelectFields = (
-  payload: MutableEntitySelectBase,
+  payload:
+    | Types.Mutable<UserSelectComponent>
+    | Types.Mutable<RoleSelectComponent>
+    | Types.Mutable<ChannelSelectComponent>
+    | Types.Mutable<MentionableSelectComponent>,
   node: UserSelectNode | RoleSelectNode | ChannelSelectNode | MentionableSelectNode,
 ): void => {
   if (Option.isSome(node.placeholder)) {
@@ -577,12 +536,8 @@ const applyEntitySelectFields = (
   }
 };
 
-interface MutableUserSelectPayload extends MutableEntitySelectBase {
-  type: typeof ComponentType.enums.UserSelect;
-}
-
 const buildUserSelectComponent = (node: UserSelectNode): UserSelectComponent => {
-  const payload: MutableUserSelectPayload = {
+  const payload: Types.Mutable<UserSelectComponent> = {
     type: ComponentType.enums.UserSelect,
     customId: node.customId,
   };
@@ -592,12 +547,8 @@ const buildUserSelectComponent = (node: UserSelectNode): UserSelectComponent => 
   return payload;
 };
 
-interface MutableRoleSelectPayload extends MutableEntitySelectBase {
-  type: typeof ComponentType.enums.RoleSelect;
-}
-
 const buildRoleSelectComponent = (node: RoleSelectNode): RoleSelectComponent => {
-  const payload: MutableRoleSelectPayload = {
+  const payload: Types.Mutable<RoleSelectComponent> = {
     type: ComponentType.enums.RoleSelect,
     customId: node.customId,
   };
@@ -607,13 +558,8 @@ const buildRoleSelectComponent = (node: RoleSelectNode): RoleSelectComponent => 
   return payload;
 };
 
-interface MutableChannelSelectPayload extends MutableEntitySelectBase {
-  type: typeof ComponentType.enums.ChannelSelect;
-  channelTypes?: ReadonlyArray<number>;
-}
-
 const buildChannelSelectComponent = (node: ChannelSelectNode): ChannelSelectComponent => {
-  const payload: MutableChannelSelectPayload = {
+  const payload: Types.Mutable<ChannelSelectComponent> = {
     type: ComponentType.enums.ChannelSelect,
     customId: node.customId,
   };
@@ -627,14 +573,10 @@ const buildChannelSelectComponent = (node: ChannelSelectNode): ChannelSelectComp
   return payload;
 };
 
-interface MutableMentionableSelectPayload extends MutableEntitySelectBase {
-  type: typeof ComponentType.enums.MentionableSelect;
-}
-
 const buildMentionableSelectComponent = (
   node: MentionableSelectNode,
 ): MentionableSelectComponent => {
-  const payload: MutableMentionableSelectPayload = {
+  const payload: Types.Mutable<MentionableSelectComponent> = {
     type: ComponentType.enums.MentionableSelect,
     customId: node.customId,
   };
@@ -775,14 +717,8 @@ const buildTextDisplayComponent = (
   });
 };
 
-interface MutableSeparatorPayload {
-  type: typeof ComponentType.enums.Separator;
-  divider?: boolean;
-  spacing?: SeparatorSpacing;
-}
-
 const buildSeparatorComponent = (node: SeparatorNode): SeparatorComponent => {
-  const payload: MutableSeparatorPayload = {
+  const payload: Types.Mutable<SeparatorComponent> = {
     type: ComponentType.enums.Separator,
   };
 
@@ -791,24 +727,17 @@ const buildSeparatorComponent = (node: SeparatorNode): SeparatorComponent => {
   }
 
   if (Option.isSome(node.spacing)) {
-    payload.spacing =
-      node.spacing.value === "large" ? SeparatorSpacing.enums.Large : SeparatorSpacing.enums.Small;
+    payload.spacing = SEPARATOR_SPACINGS[node.spacing.value];
   }
 
   return payload;
 };
 
-interface MutableMediaGalleryItem {
-  media: { readonly url: string };
-  description?: string;
-  spoiler?: boolean;
-}
-
 const buildMediaGalleryComponent = (node: MediaGalleryNode): MediaGalleryComponent => {
   const items: Array<MediaGalleryItem> = [];
 
   for (const entry of node.items) {
-    const item: MutableMediaGalleryItem = {
+    const item: Types.Mutable<MediaGalleryItem> = {
       media: { url: entry.url },
     };
 
@@ -829,14 +758,8 @@ const buildMediaGalleryComponent = (node: MediaGalleryNode): MediaGalleryCompone
   };
 };
 
-interface MutableFilePayload {
-  type: typeof ComponentType.enums.File;
-  file: { readonly url: string };
-  spoiler?: boolean;
-}
-
 const buildFileComponent = (node: FileNode): FileComponent => {
-  const payload: MutableFilePayload = {
+  const payload: Types.Mutable<FileComponent> = {
     type: ComponentType.enums.File,
     file: { url: node.url },
   };
@@ -848,60 +771,86 @@ const buildFileComponent = (node: FileNode): FileComponent => {
   return payload;
 };
 
-interface MutableThumbnailPayload {
-  type: typeof ComponentType.enums.Thumbnail;
-  media: { readonly url: string };
-  description?: string;
-  spoiler?: boolean;
-}
-
 const buildSectionAccessory = (
   accessory: SectionNode["accessory"],
   path: string,
-): Effect.Effect<SectionComponent["accessory"], UiValidationError> => {
-  if (isButtonNode(accessory)) {
-    return buildButtonComponent(accessory, path);
-  }
+): Effect.Effect<SectionComponent["accessory"], UiValidationError> =>
+  Match.value(accessory).pipe(
+    Match.tag("Button", (button) => buildButtonComponent(button, path)),
+    Match.tag("Message", () =>
+      Effect.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Message must be the root component and cannot be used as a Section accessory.",
+        }),
+      ),
+    ),
+    Match.tag("Thumbnail", (thumbnail) => {
+      const thumb: Types.Mutable<
+        Extract<
+          SectionComponent["accessory"],
+          { readonly type: typeof ComponentType.enums.Thumbnail }
+        >
+      > = {
+        type: ComponentType.enums.Thumbnail,
+        media: { url: thumbnail.url },
+      };
 
-  if (isMessageNode(accessory)) {
-    return Effect.fail(
-      new UiValidationError({
-        code: "INVALID_NESTING",
-        path,
-        limit: Option.none(),
-        actual: Option.none(),
-        message: "Message must be the root component and cannot be used as a Section accessory.",
-      }),
-    );
-  }
+      if (Option.isSome(thumbnail.description)) {
+        thumb.description = thumbnail.description.value;
+      }
 
-  if (!isThumbnailAccessory(accessory)) {
-    return Effect.fail(
-      new UiValidationError({
-        code: "BUILDER_VALIDATION",
-        path,
-        limit: Option.none(),
-        actual: Option.none(),
-        message: `Unsupported Section accessory kind: ${accessory._tag}`,
-      }),
-    );
-  }
+      if (Option.isSome(thumbnail.spoiler)) {
+        thumb.spoiler = thumbnail.spoiler.value;
+      }
 
-  const thumb: MutableThumbnailPayload = {
-    type: ComponentType.enums.Thumbnail,
-    media: { url: accessory.url },
-  };
+      return Effect.succeed(thumb);
+    }),
+    Match.orElse(({ _tag }) =>
+      Effect.fail(
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Unsupported Section accessory kind: ${_tag}`,
+        }),
+      ),
+    ),
+  );
 
-  if (Option.isSome(accessory.description)) {
-    thumb.description = accessory.description.value;
-  }
-
-  if (Option.isSome(accessory.spoiler)) {
-    thumb.spoiler = accessory.spoiler.value;
-  }
-
-  return Effect.succeed(thumb);
-};
+const buildSectionChild = (
+  child: UiNode,
+  childPath: string,
+): Effect.Effect<TextDisplayComponent, UiValidationError> =>
+  Match.value(child).pipe(
+    Match.tag("TextDisplay", (textDisplay) => buildTextDisplayComponent(textDisplay, childPath)),
+    Match.tag("Message", () =>
+      Effect.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Message must be the root component and cannot be nested inside Section.",
+        }),
+      ),
+    ),
+    Match.orElse(({ _tag }) =>
+      Effect.fail(
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Section only accepts TextDisplay children, received "${_tag}".`,
+        }),
+      ),
+    ),
+  );
 
 const buildSectionComponent = (
   node: SectionNode,
@@ -912,29 +861,7 @@ const buildSectionComponent = (
     const flat = flattenFragments(node.children);
 
     for (const [index, child] of flat.entries()) {
-      const childPath = `${path}.children[${String(index)}]`;
-
-      if (isMessageNode(child)) {
-        return yield* new UiValidationError({
-          code: "INVALID_NESTING",
-          path: childPath,
-          limit: Option.none(),
-          actual: Option.none(),
-          message: "Message must be the root component and cannot be nested inside Section.",
-        });
-      }
-
-      if (!isTextDisplayNode(child)) {
-        return yield* new UiValidationError({
-          code: "BUILDER_VALIDATION",
-          path: childPath,
-          limit: Option.none(),
-          actual: Option.none(),
-          message: `Section only accepts TextDisplay children, received "${child._tag}".`,
-        });
-      }
-
-      texts.push(yield* buildTextDisplayComponent(child, childPath));
+      texts.push(yield* buildSectionChild(child, `${path}.children[${String(index)}]`));
     }
 
     const accessory = yield* buildSectionAccessory(node.accessory, `${path}.accessory`);
@@ -993,13 +920,6 @@ const buildContainerChild = (
     UserSelect: ({ _tag }) => failInvalidContainerChild(_tag, childPath),
   });
 
-interface MutableContainerPayload {
-  type: typeof ComponentType.enums.Container;
-  components: ReadonlyArray<ContainerChildComponent>;
-  accentColor?: number | null;
-  spoiler?: boolean;
-}
-
 const buildContainerComponent = (
   node: ContainerNode,
   path: string,
@@ -1012,7 +932,7 @@ const buildContainerComponent = (
       children.push(yield* buildContainerChild(child, `${path}.children[${String(index)}]`));
     }
 
-    const payload: MutableContainerPayload = {
+    const payload: Types.Mutable<ContainerComponent> = {
       type: ComponentType.enums.Container,
       components: children,
     };
@@ -1087,28 +1007,15 @@ const addMessageFlag = (
     }),
   );
 
-interface MutableSerializedUiMessage {
-  components: ReadonlyArray<MessageComponent>;
-  componentsV2: boolean;
-  content?: string;
-  embeds?: ReadonlyArray<Embed>;
-  ephemeral?: boolean;
-  tts?: boolean;
-  allowedMentions?: AllowedMentions;
-  flags?: MessageBitSet;
-}
-
 const finalizeSerializedMessage = (
-  rootMessage: Option.Option<MessageNode>,
+  rootMessage: MessageNode | undefined,
   components: ReadonlyArray<MessageComponent>,
   hasV2: boolean,
 ): SerializedUiMessage => {
-  let flags = Option.flatMap(rootMessage, (message) => message.flags);
+  let flags = rootMessage !== undefined ? rootMessage.flags : Option.none<MessageBitSet>();
 
-  const isEphemeral = Option.exists(
-    Option.flatMap(rootMessage, (message) => message.ephemeral),
-    (value) => value,
-  );
+  const isEphemeral =
+    rootMessage !== undefined && Option.exists(rootMessage.ephemeral, (value) => value);
 
   if (isEphemeral) {
     flags = addMessageFlag(flags, "Ephemeral");
@@ -1118,32 +1025,30 @@ const finalizeSerializedMessage = (
     flags = addMessageFlag(flags, "IsComponentsV2");
   }
 
-  const result: MutableSerializedUiMessage = {
+  const result: Types.Mutable<SerializedUiMessage> = {
     components,
     componentsV2: hasV2,
   };
 
-  if (Option.isSome(rootMessage)) {
-    const message = rootMessage.value;
-
-    if (Option.isSome(message.content)) {
-      result.content = message.content.value;
+  if (rootMessage !== undefined) {
+    if (Option.isSome(rootMessage.content)) {
+      result.content = rootMessage.content.value;
     }
 
-    if (Option.isSome(message.embeds)) {
-      result.embeds = message.embeds.value;
+    if (Option.isSome(rootMessage.embeds)) {
+      result.embeds = rootMessage.embeds.value;
     }
 
-    if (Option.isSome(message.ephemeral)) {
-      result.ephemeral = message.ephemeral.value;
+    if (Option.isSome(rootMessage.ephemeral)) {
+      result.ephemeral = rootMessage.ephemeral.value;
     }
 
-    if (Option.isSome(message.tts)) {
-      result.tts = message.tts.value;
+    if (Option.isSome(rootMessage.tts)) {
+      result.tts = rootMessage.tts.value;
     }
 
-    if (Option.isSome(message.allowedMentions)) {
-      result.allowedMentions = message.allowedMentions.value;
+    if (Option.isSome(rootMessage.allowedMentions)) {
+      result.allowedMentions = rootMessage.allowedMentions.value;
     }
   }
 
@@ -1156,14 +1061,8 @@ const finalizeSerializedMessage = (
 
 export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, UiValidationError> =>
   Effect.gen(function* () {
-    const rootMessage: Option.Option<MessageNode> = isMessageNode(node)
-      ? Option.some(node)
-      : Option.none();
-
-    const rawChildren = Option.match(rootMessage, {
-      onNone: () => [node],
-      onSome: (message) => message.children,
-    });
+    const rootMessage = isMessageNode(node) ? node : undefined;
+    const rawChildren = rootMessage !== undefined ? rootMessage.children : [node];
 
     yield* checkNoNestedMessage(rawChildren, "root");
 
@@ -1171,9 +1070,9 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
     const hasV2 = topLevel.some(isV2Node);
 
     if (
-      Option.isSome(rootMessage) &&
+      rootMessage !== undefined &&
       hasV2 &&
-      (Option.isSome(rootMessage.value.content) || Option.isSome(rootMessage.value.embeds))
+      (Option.isSome(rootMessage.content) || Option.isSome(rootMessage.embeds))
     ) {
       return yield* new UiValidationError({
         code: "V2_INCOMPATIBLE_FIELDS",
@@ -1233,24 +1132,12 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
     return finalizeSerializedMessage(rootMessage, components, hasV2);
   });
 
-interface MutableTextInputPayload {
-  type: typeof ComponentType.enums.TextInput;
-  customId: string;
-  label: string;
-  style: TextInputStyle;
-  placeholder?: string;
-  value?: string;
-  minLength?: number;
-  maxLength?: number;
-  required?: boolean;
-}
-
 const buildTextInputComponent = (node: TextInputNode): TextInputComponent => {
-  const payload: MutableTextInputPayload = {
+  const payload: Types.Mutable<TextInputComponent> & { label: string } = {
     type: ComponentType.enums.TextInput,
     customId: node.customId,
     label: node.label,
-    style: node.style === "paragraph" ? TextInputStyle.enums.Paragraph : TextInputStyle.enums.Short,
+    style: TEXT_INPUT_STYLES[node.style],
   };
 
   if (Option.isSome(node.placeholder)) {
@@ -1275,6 +1162,68 @@ const buildTextInputComponent = (node: TextInputNode): TextInputComponent => {
 
   return payload;
 };
+
+const buildModalRow = (
+  inputNode: TextInputNode,
+  rowPath: string,
+): Effect.Effect<InteractionModalCallbackData["components"][number], UiValidationError> => {
+  const input = buildTextInputComponent(inputNode);
+  const validation = validateModalComponent(input);
+
+  if (Result.isFailure(validation)) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path: rowPath,
+        limit: Option.none(),
+        actual: Option.none(),
+        message: validation.failure.reason,
+      }),
+    );
+  }
+
+  return Effect.succeed({
+    type: ComponentType.enums.ActionRow,
+    components: [input],
+  });
+};
+
+const buildModalChildRow = (
+  child: UiNode,
+  rowPath: string,
+): Effect.Effect<InteractionModalCallbackData["components"][number], UiValidationError> =>
+  Match.value(child).pipe(
+    Match.tag("TextInput", (input) => buildModalRow(input, rowPath)),
+    Match.tag("ActionRow", (row) => {
+      const inputs = flattenFragments(row.children);
+      const first = Arr.get(inputs, 0);
+
+      if (inputs.length !== 1 || Option.isNone(first) || !isTextInputNode(first.value)) {
+        return Effect.fail(
+          new UiValidationError({
+            code: "BUILDER_VALIDATION",
+            path: rowPath,
+            limit: Option.none(),
+            actual: Option.none(),
+            message: "Modal ActionRow must contain exactly one TextInput.",
+          }),
+        );
+      }
+
+      return buildModalRow(first.value, rowPath);
+    }),
+    Match.orElse(({ _tag }) =>
+      Effect.fail(
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: rowPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Modal does not accept child component kind "${_tag}".`,
+        }),
+      ),
+    ),
+  );
 
 export const serializeModal = (
   node: UiNode,
@@ -1317,70 +1266,7 @@ export const serializeModal = (
     const modalComponents: Array<InteractionModalCallbackData["components"][number]> = [];
 
     for (const [index, child] of flatChildren.entries()) {
-      const rowPath = `modal[${String(index)}]`;
-
-      if (isTextInputNode(child)) {
-        const input = buildTextInputComponent(child);
-        const validation = validateModalComponent(input);
-
-        if (Result.isFailure(validation)) {
-          return yield* new UiValidationError({
-            code: "BUILDER_VALIDATION",
-            path: rowPath,
-            limit: Option.none(),
-            actual: Option.none(),
-            message: validation.failure.reason,
-          });
-        }
-
-        const row: InteractionModalCallbackData["components"][number] = {
-          type: ComponentType.enums.ActionRow,
-          components: [input],
-        };
-
-        modalComponents.push(row);
-      } else if (isActionRowNode(child)) {
-        const inputs = flattenFragments(child.children);
-        const first = Arr.get(inputs, 0);
-
-        if (inputs.length !== 1 || Option.isNone(first) || !isTextInputNode(first.value)) {
-          return yield* new UiValidationError({
-            code: "BUILDER_VALIDATION",
-            path: rowPath,
-            limit: Option.none(),
-            actual: Option.none(),
-            message: "Modal ActionRow must contain exactly one TextInput.",
-          });
-        }
-
-        const input = buildTextInputComponent(first.value);
-        const validation = validateModalComponent(input);
-
-        if (Result.isFailure(validation)) {
-          return yield* new UiValidationError({
-            code: "BUILDER_VALIDATION",
-            path: rowPath,
-            limit: Option.none(),
-            actual: Option.none(),
-            message: validation.failure.reason,
-          });
-        }
-
-        const row: InteractionModalCallbackData["components"][number] = {
-          type: ComponentType.enums.ActionRow,
-          components: [input],
-        };
-
-        modalComponents.push(row);
-      } else {
-        return yield* new UiValidationError({
-          code: "BUILDER_VALIDATION",
-          path: rowPath,
-          limit: Option.none(),
-          actual: Option.none(),
-          message: `Modal does not accept child component kind "${child._tag}".`,
-        });
-      }
+      modalComponents.push(yield* buildModalChildRow(child, `modal[${String(index)}]`));
     }
 
     return {

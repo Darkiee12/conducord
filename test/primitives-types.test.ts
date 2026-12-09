@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Context, Data, Effect, Layer, Option, Schema } from "effect";
+import { HttpRouter, HttpServerResponse } from "effect/http";
 import {
   ApplicationCommandType,
   Interaction,
@@ -9,10 +10,13 @@ import {
 import {
   Action,
   Command,
+  Conducord,
+  CustomId,
   DeferredResponder,
   InitialResponder,
   InteractionDispatcher,
   Middleware,
+  Plugin,
   RouteRegistry,
   SnowflakeBase62,
   type AckPolicyViolationError,
@@ -21,6 +25,7 @@ import {
   type FollowupAdapter,
   type ResponderError,
 } from "../src/index";
+import { Button, StringSelect } from "../src/ui/index";
 
 const decodeInteraction = Schema.decodeSync(Interaction);
 
@@ -91,7 +96,7 @@ class SettingsError extends Data.TaggedError("SettingsError")<{
 }> {}
 
 describe("primitives type safety", () => {
-  it("preserves exact tuple arity and per-position types in Action.make link and handler", async () => {
+  it("preserves exact tuple arity and per-position types in Action.button customId and handler", async () => {
     const captured: Array<{ readonly snowflake: string; readonly count: number }> = [];
 
     const adapter: FollowupAdapter = {
@@ -99,7 +104,7 @@ describe("primitives type safety", () => {
       followup: () => Effect.void,
     };
 
-    const action = Action.make({
+    const action = Action.button({
       id: "review",
       params: [SnowflakeBase62, Schema.FiniteFromString],
       ackPolicy: "DeferUpdate",
@@ -117,7 +122,7 @@ describe("primitives type safety", () => {
 
     const route: AnyBotRoute<ResponderError> = action;
     const targetSnowflake = "123456789012345678";
-    const customId = await Effect.runPromise(action.link([targetSnowflake, 42]));
+    const customId = await Effect.runPromise(action.customId([targetSnowflake, 42]));
 
     const registry = await Effect.runPromise(RouteRegistry.make([route]));
 
@@ -184,5 +189,60 @@ describe("primitives type safety", () => {
     );
 
     expect(trace).toEqual(["user-99:en-US"]);
+  });
+
+  it("enforces branded CustomId kinds, trigger-narrowed context menu invocations, and phantom-spec Plugin HTTP inference", async () => {
+    const buttonId = CustomId.unsafeButton("c1:btn");
+    const selectId = CustomId.unsafeSelect<"string">("c1:sel");
+
+    const okButton = Button({ label: "OK", customId: buttonId });
+
+    const okSelect = StringSelect({
+      customId: selectId,
+      options: [{ label: "A", value: "a" }],
+    });
+
+    expect(okButton._tag).toBe("Button");
+    expect(okSelect._tag).toBe("StringSelect");
+
+    const typeChecksOnly = () => {
+      // @ts-expect-error raw strings are rejected by branded ButtonCustomId
+      Button({ label: "Bad", customId: "c1:raw" });
+
+      // @ts-expect-error SelectCustomId cannot be passed to Button
+      Button({ label: "Bad", customId: selectId });
+
+      // @ts-expect-error ButtonCustomId cannot be passed to StringSelect
+      StringSelect({ customId: buttonId, options: [{ label: "A", value: "a" }] });
+
+      Command.make({
+        name: "Inspect User",
+        description: "User context menu",
+        triggers: ["user-menu"],
+        handler: ({ invocation }) => {
+          const username: string = invocation.targetUser.username;
+
+          // @ts-expect-error targetMessage does not exist on UserMenuInvocation
+          return Effect.log(username, invocation.targetMessage);
+        },
+      });
+    };
+
+    expect(typeChecksOnly).toBeDefined();
+
+    const httpPlugin = Plugin.make({
+      name: "type-check-http",
+      rawRoutes: [HttpRouter.route("GET", "/typecheck", HttpServerResponse.text("ok"))],
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [],
+        plugins: [httpPlugin],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    expect(app.rawRoutes.length).toBe(1);
   });
 });

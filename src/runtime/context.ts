@@ -13,14 +13,7 @@ export class GatewayCapability extends Context.Service<
   });
 }
 
-export type RuntimeBindingsTag<Id extends string, Env> = Context.ServiceClass<
-  RuntimeBindingsTag<Id, Env>,
-  Id,
-  Env
->;
-
 export const RuntimeBindings = {
-  tag: <Env, const Id extends string = "conducord/RuntimeBindings">(
-    id: Id,
-  ): Context.Service<Env, Env> => Context.Service<Env>(id),
+  tag: <Env, Id extends string = "conducord/RuntimeBindings">(id: Id): Context.Service<Env, Env> =>
+    Context.Service<Env>(id),
 } as const;

@@ -24,7 +24,7 @@ import {
   InteractionDispatcher,
   Middleware,
   Plugin,
-  PreconditionError,
+  GuardError,
   RouteCollisionError,
   RouteRegistry,
   type FollowupAdapter,
@@ -399,14 +399,15 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
     let ackPolicyCalled = false;
     let handlerCalled = false;
 
-    const modGuard = Middleware.make<never, PreconditionError>({
+    const modGuard = Middleware.make<never, GuardError>({
       name: "require-mod",
       phase: "pre-ack",
       run: () =>
         Effect.fail(
-          new PreconditionError({
+          new GuardError({
             code: "missing_mod_role",
             message: "You need the Moderator role.",
+            retryAfterMs: Option.none(),
           }),
         ),
     });
@@ -433,7 +434,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
       onError: ({ cause }) => {
         const err = Cause.squash(cause);
 
-        return err instanceof PreconditionError ? err.message : "Error";
+        return err instanceof GuardError ? err.message : "Error";
       },
     });
 
@@ -473,9 +474,10 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
       description: "Dynamic ackPolicy that fails",
       ackPolicy: () =>
         Effect.fail(
-          new PreconditionError({
+          new GuardError({
             code: "config_unavailable",
             message: "Guild settings unavailable",
+            retryAfterMs: Option.none(),
           }),
         ),
       handler: () => Effect.void,
@@ -487,7 +489,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
       onError: ({ cause }) => {
         const err = Cause.squash(cause);
 
-        return err instanceof PreconditionError ? err.message : "Unexpected";
+        return err instanceof GuardError ? err.message : "Unexpected";
       },
     });
 
@@ -518,7 +520,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
     const followups: Array<string> = [];
     const edits: Array<string> = [];
 
-    const toolAction = Action.make({
+    const toolAction = Action.button({
       id: "gisttool",
       params: [Schema.String],
       ackPolicy: (invocation) =>
@@ -571,7 +573,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
       Option.fromUndefinedOr(dispatcher.dispatchWithFollowup),
     );
 
-    const modalCustomId = await Effect.runPromise(toolAction.link(["modal"]));
+    const modalCustomId = await Effect.runPromise(toolAction.customId(["modal"]));
 
     const immediateRes = await Effect.runPromise(
       dispatchWithFollowup(makeButtonInteraction(modalCustomId)),
@@ -580,7 +582,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
     expect(immediateRes.body.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
     expect(followups).toEqual(["Immediate followup ping"]);
 
-    const deferCustomId = await Effect.runPromise(toolAction.link(["refresh"]));
+    const deferCustomId = await Effect.runPromise(toolAction.customId(["refresh"]));
 
     const deferredRes = await Effect.runPromise(
       dispatchWithFollowup(makeButtonInteraction(deferCustomId)),

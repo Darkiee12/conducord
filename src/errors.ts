@@ -54,9 +54,25 @@ export class CommandHierarchyError extends Data.TaggedError("CommandHierarchyErr
   readonly reason: string;
 }> {}
 
-export class PreconditionError extends Data.TaggedError("PreconditionError")<{
-  readonly code: string;
+export type GuardErrorCode =
+  | "GUILD_ONLY"
+  | "DM_ONLY"
+  | "MISSING_PERMISSIONS"
+  | "OWNERS_ONLY"
+  | "RATE_LIMITED"
+  | (string & {});
+
+export class GuardError extends Data.TaggedError("GuardError")<{
+  readonly code: GuardErrorCode;
   readonly message: string;
+  readonly retryAfterMs: Option.Option<number>;
+}> {}
+
+export class StaleInteractionError extends Data.TaggedError("StaleInteractionError")<{
+  readonly routeKey: string;
+  readonly expected: string;
+  readonly actual: string;
+  readonly reason: string;
 }> {}
 
 export class UiValidationError extends Data.TaggedError("UiValidationError")<{
@@ -75,5 +91,10 @@ export class AckPolicyViolationError extends Data.TaggedError("AckPolicyViolatio
 
 export class ResponderError extends Data.TaggedError("ResponderError")<{
   readonly operation: ResponderOperation;
+  readonly reason: string;
+}> {}
+
+export class CommandSyncEmptyError extends Data.TaggedError("CommandSyncEmptyError")<{
+  readonly scope: string;
   readonly reason: string;
 }> {}

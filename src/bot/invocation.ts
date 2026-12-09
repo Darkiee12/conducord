@@ -2,6 +2,7 @@ import { Data, Option, type HashMap } from "effect";
 import type {
   ResolvedAttachmentOption,
   ResolvedChannelOption,
+  ResolvedMember,
   ResolvedMentionableOption,
   ResolvedRoleOption,
   ResolvedUserOption,
@@ -16,8 +17,8 @@ import {
   type MessageComponentInteraction,
   type ModalSubmitInteraction,
 } from "effecord/model/interaction";
-import type { MessageId } from "effecord/model/message";
-import type { UserId } from "effecord/model/user";
+import type { Message, MessageId } from "effecord/model/message";
+import type { User, UserId } from "effecord/model/user";
 
 export type SlashOptionValue = Data.TaggedEnum<{
   readonly String: { readonly value: string };
@@ -46,17 +47,15 @@ export const invocationInstallMetadata = (interaction: Interaction): InvocationI
 });
 
 export type Invocation = Data.TaggedEnum<{
-  readonly SlashInvocation: {
+  readonly SlashInvocation: InvocationInstallMetadata & {
     readonly interaction: ApplicationCommandInteraction;
     readonly commandName: string;
     readonly subcommandGroup: Option.Option<string>;
     readonly subcommand: Option.Option<string>;
     readonly routeKey: string;
-    readonly context: Option.Option<InteractionContextType>;
-    readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
     readonly options: SlashOptionMap;
   };
-  readonly AutocompleteInvocation: {
+  readonly AutocompleteInvocation: InvocationInstallMetadata & {
     readonly interaction: ApplicationCommandAutocompleteInteraction;
     readonly commandName: string;
     readonly subcommandGroup: Option.Option<string>;
@@ -64,39 +63,32 @@ export type Invocation = Data.TaggedEnum<{
     readonly routeKey: string;
     readonly focusedOptionName: string;
     readonly focusedOptionValue: string | number;
-    readonly context: Option.Option<InteractionContextType>;
-    readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
     readonly options: SlashOptionMap;
   };
-  readonly UserMenuInvocation: {
+  readonly UserMenuInvocation: InvocationInstallMetadata & {
     readonly interaction: ApplicationCommandInteraction;
     readonly commandName: string;
     readonly routeKey: string;
-    readonly context: Option.Option<InteractionContextType>;
-    readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
     readonly targetId: UserId;
+    readonly targetUser: User;
+    readonly targetMember: Option.Option<ResolvedMember>;
   };
-  readonly MessageMenuInvocation: {
+  readonly MessageMenuInvocation: InvocationInstallMetadata & {
     readonly interaction: ApplicationCommandInteraction;
     readonly commandName: string;
     readonly routeKey: string;
-    readonly context: Option.Option<InteractionContextType>;
-    readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
     readonly targetId: MessageId;
+    readonly targetMessage: Message;
   };
-  readonly ComponentInvocation: {
+  readonly ComponentInvocation: InvocationInstallMetadata & {
     readonly interaction: MessageComponentInteraction;
     readonly routeKey: string;
-    readonly context: Option.Option<InteractionContextType>;
-    readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
     readonly customId: string;
     readonly rawParams: ReadonlyArray<string>;
   };
-  readonly ModalInvocation: {
+  readonly ModalInvocation: InvocationInstallMetadata & {
     readonly interaction: ModalSubmitInteraction;
     readonly routeKey: string;
-    readonly context: Option.Option<InteractionContextType>;
-    readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
     readonly customId: string;
     readonly rawParams: ReadonlyArray<string>;
   };

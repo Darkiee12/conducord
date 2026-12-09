@@ -4,6 +4,37 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-09
+
+### Breaking Changes
+- **Typed `Action` Split & Branded `CustomId`**:
+  - Removed `Action.make` in favor of `Action.button`, `Action.select` (`kind: "string" | "user" | "role" | "channel" | "mentionable"`), and `Action.modal` (`fields: [...] as const`).
+  - Renamed `action.link(...)` to `action.customId(...)`, returning branded `ButtonCustomId`, `SelectCustomId<Kind>`, or `ModalCustomId` values enforced by `<Button>`, `<*Select>`, and `<Modal>`. Use `CustomId.unsafeButton` / `CustomId.unsafeSelect` / `CustomId.unsafeModal` for manual custom IDs.
+- **Guards & Error Rename**:
+  - Replaced `PreconditionError` with `GuardError` (`code`, `message`, `retryAfterMs: Option<number>`).
+- **Safe Mentions Default (`AllowedMentionsPolicy`)**:
+  - `Conducord.make` now defaults `defaultAllowedMentions` to `AllowedMentionsPolicy.None()` (`{ parse: [] }`). Pass `AllowedMentionsPolicy.Unrestricted()` to opt out globally, `AllowedMentionsPolicy.Custom({ allowedMentions })` for a custom app default, or set `allowedMentions` on individual replies.
+
+### Added
+- **Stateless `Guards` Middleware**:
+  - Added `Guards.guildOnly`, `Guards.dmOnly`, `Guards.requirePermissions` (backed by `effecord/util` `hasEffectivePermissions`), `Guards.ownersOnly` (static array or `Effect`), and `Guards.deny`.
+  - `GuardError` logs at `Debug` with structured `rate_limited` / `guard_denied` outcome annotations and routes through `onError` (defaulting to an ephemeral reply).
+- **Context-Menu Targets & Trigger Narrowing**:
+  - `UserMenuInvocation` exposes resolved `targetUser` and `targetMember`; `MessageMenuInvocation` exposes resolved `targetMessage`.
+  - `Command.make` narrows `invocation` automatically based on `triggers` (`"slash" | "user-menu" | "message-menu"`).
+  - `StaleInteractionError` (component/modal kind mismatch) and `MissingCommandTargetError` now route through `onError`.
+- **Programmatic `CommandSync` & `registration: "guild"`**:
+  - Added `workerd`-safe `CommandSync.syncGlobal` and `CommandSync.syncGuild` (`includeGlobal`, `filter`, `allowEmpty`, `withLocalizations`) with `CommandSyncEmptyError` empty-wipe protection.
+  - Added `registration?: "global" | "guild"` on `Command.make` and `CommandGroup.make` (rejecting `registration: "guild"` combined with `UserInstall`).
+- **Full-Stack `Plugin.make` & `HttpEdge.fromApp`**:
+  - Extended `Plugin.make` with `rpcGroup` (`PluginRpcGroup`) and `rawRoutes` (`HttpRouter.Route`) using a phantom-spec architecture, with eager RPC-tag and normalized raw-route collision checks in `Conducord.make`.
+  - Added `HttpEdge.fromApp` combining Discord interactions, plugin RPC groups, and raw HTTP routes on a single shared `Layer.MemoMap`, plus `CloudflareEnv` and `CloudflareExecutionContext` services and `ready()` / `dispose()` lifecycle hooks.
+- **Vite Gateway HMR & `dev --sync-guild`**:
+  - Added `conducord dev --hmr` (using optional peer dependency `vite` `^7 || ^8`) to hot-reload bot route modules while keeping the Discord Gateway shard alive, draining in-flight interaction/event fibers with a timeout warning and checking for missing Gateway intents on reload.
+  - Added `conducord dev --sync-guild <id>` for automatic diff-gated guild command syncing on startup and reload.
+- **Linting**:
+  - Updated `no-duplicate-static-custom-id` to unwrap `CustomId.unsafeButton` / `unsafeSelect` / `unsafeModal` calls.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

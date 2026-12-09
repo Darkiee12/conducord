@@ -9,7 +9,6 @@ import {
 
 export type {
   AstExpression,
-  BaseAstNode,
   ConditionalExpressionNode,
   IdentifierNode,
   ImportClauseSpecifier,
@@ -53,13 +52,17 @@ export type {
   TemplateLiteralNode,
 } from "./ast.js";
 
-export type RecommendedRulesConfig = {
-  readonly "conducord/no-invalid-child": OxlintRuleSeverity;
-  readonly "conducord/max-action-row-children": OxlintRuleSeverity;
-  readonly "conducord/max-top-level-rows": OxlintRuleSeverity;
-  readonly "conducord/no-v2-with-content": OxlintRuleSeverity;
-  readonly "conducord/no-duplicate-static-custom-id": OxlintRuleSeverity;
-};
+const rules = {
+  "no-invalid-child": noInvalidChildRule,
+  "max-action-row-children": maxActionRowChildrenRule,
+  "max-top-level-rows": maxTopLevelRowsRule,
+  "no-v2-with-content": noV2WithContentRule,
+  "no-duplicate-static-custom-id": noDuplicateStaticCustomIdRule,
+} as const;
+
+export type RecommendedRulesConfig = Readonly<
+  Record<`conducord/${keyof typeof rules}`, OxlintRuleSeverity>
+>;
 
 export const recommendedRules: RecommendedRulesConfig = {
   "conducord/no-invalid-child": "error",
@@ -73,13 +76,7 @@ export const conducordLintPlugin: OxlintPlugin = {
   meta: {
     name: "conducord",
   },
-  rules: {
-    "no-invalid-child": noInvalidChildRule,
-    "max-action-row-children": maxActionRowChildrenRule,
-    "max-top-level-rows": maxTopLevelRowsRule,
-    "no-v2-with-content": noV2WithContentRule,
-    "no-duplicate-static-custom-id": noDuplicateStaticCustomIdRule,
-  },
+  rules,
 };
 
 export default conducordLintPlugin;

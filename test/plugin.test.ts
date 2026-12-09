@@ -33,7 +33,7 @@ import {
 } from "effecord/model/interaction";
 import { DiscordRest } from "effecord/rest";
 import { runConducordCli } from "../src/cli/bin";
-import { CommandSync } from "../src/cli/sync";
+import { CommandSyncCli } from "../src/cli/sync";
 import {
   Action,
   BotRunner,
@@ -561,7 +561,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
         }),
     });
 
-    const confirmAction = Action.make({
+    const confirmAction = Action.button({
       id: "confirm",
       ackPolicy: "Immediate",
       handler: () =>
@@ -636,7 +636,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
     ]);
 
     await Effect.runPromise(Ref.set(trace, []));
-    const customId = await Effect.runPromise(confirmAction.link([]));
+    const customId = await Effect.runPromise(confirmAction.customId([]));
     const compInteraction = await Effect.runPromise(makeComponentInteraction(customId));
     await Effect.runPromise(dispatcher.dispatch(compInteraction));
 
@@ -777,7 +777,7 @@ export default built;
           );
         });
 
-        const effectReport = yield* CommandSync.run({
+        const effectReport = yield* CommandSyncCli.run({
           appPath: Option.some(effectAppPath),
           dryRun: true,
           global: true,
@@ -791,7 +791,7 @@ export default built;
         expect(effectReport.summary).toContain("+ ping");
         expect(effectReport.summary).toContain("+ stats");
 
-        const directReport = yield* CommandSync.run({
+        const directReport = yield* CommandSyncCli.run({
           appPath: Option.some(directAppPath),
           dryRun: true,
           global: false,
@@ -804,7 +804,7 @@ export default built;
         expect(directReport.summary).toContain("+ health");
 
         const bothPassedExit = yield* Effect.exit(
-          CommandSync.run({
+          CommandSyncCli.run({
             manifestPath: effectAppPath,
             appPath: Option.some(effectAppPath),
             dryRun: true,

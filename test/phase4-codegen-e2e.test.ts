@@ -24,12 +24,12 @@ import {
   InitialResponder,
   InteractionDispatcher,
   Middleware,
-  PreconditionError,
+  GuardError,
   UpdateResponder,
   type FollowupAdapter,
 } from "../src/index";
 import { RouteCodegen } from "../src/cli/generate";
-import { CommandSync } from "../src/cli/sync";
+import { CommandSyncCli } from "../src/cli/sync";
 
 const decodeInteraction = Schema.decodeSync(Interaction);
 
@@ -273,7 +273,7 @@ export const botRoutes = [
           ),
         );
 
-        const report = yield* CommandSync.run({
+        const report = yield* CommandSyncCli.run({
           manifestPath,
           dryRun: true,
           global: true,
@@ -325,7 +325,7 @@ export const botRoutes = [
 
     const editedPayloads: Array<unknown> = [];
 
-    const paginateAction = Action.make({
+    const paginateAction = Action.button({
       routePath: "actions/gist-page",
       params: [Schema.String] as const,
       ackPolicy: (invocation) =>
@@ -452,8 +452,8 @@ export const botRoutes = [
     expect(cmdRes.files?.length).toBe(1);
     expect(cmdRes.files?.[0]?.filename).toBe("snippet.txt");
 
-    const fastCustomId = await Effect.runPromise(paginateAction.link(["fast"]));
-    const slowCustomId = await Effect.runPromise(paginateAction.link(["slow"]));
+    const fastCustomId = await Effect.runPromise(paginateAction.customId(["fast"]));
+    const slowCustomId = await Effect.runPromise(paginateAction.customId(["slow"]));
 
     const fastRes = await Effect.runPromise(
       dispatchWithFollowup(
@@ -569,7 +569,7 @@ export const botRoutes = [
       },
     });
 
-    const requireMod = Middleware.make<never, PreconditionError, GuildConfig>({
+    const requireMod = Middleware.make<never, GuardError, GuildConfig>({
       name: "require-mod",
       phase: "pre-ack",
       scope: "execute",
@@ -590,9 +590,10 @@ export const botRoutes = [
           );
 
           if (!hasModRole) {
-            return yield* new PreconditionError({
+            return yield* new GuardError({
               code: "MOD_REQUIRED",
               message: "Moderator role required.",
+              retryAfterMs: Option.none(),
             });
           }
 
@@ -660,7 +661,7 @@ export const botRoutes = [
         onError: ({ cause }) => {
           const squashed = Cause.squash(cause);
 
-          return squashed instanceof PreconditionError ? `Denied: ${squashed.message}` : "Error";
+          return squashed instanceof GuardError ? `Denied: ${squashed.message}` : "Error";
         },
       }),
     );

@@ -100,6 +100,12 @@
       "rules": {
         "effecttsgo/strict-effect-provide": "off"
       }
+    },
+    {
+      "files": ["src/client/index.ts", "src/lint/**/*.ts"],
+      "rules": {
+        "anti-slop/no-runtime-typeof": "off"
+      }
     }
   ]
 }

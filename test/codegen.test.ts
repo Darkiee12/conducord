@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { Effect, Option } from "effect";
 import { RouteCodegen } from "../src/cli/generate";
-import { CommandSync } from "../src/cli/sync";
+import { CommandSyncCli } from "../src/cli/sync";
 
 const withTempProject = <A, E>(fn: (rootDir: string) => Effect.Effect<A, E>): Promise<A> =>
   Effect.runPromise(
@@ -139,7 +139,7 @@ export const botRoutes = [ping] as const;
           await writeFile(emptyManifestPath, "export const botRoutes = [] as const;\n");
         });
 
-        const report = yield* CommandSync.run({
+        const report = yield* CommandSyncCli.run({
           manifestPath,
           dryRun: true,
           global: true,
@@ -154,7 +154,7 @@ export const botRoutes = [ping] as const;
         expect(report.summary).toContain("+ ping");
 
         const emptyExit = yield* Effect.exit(
-          CommandSync.run({
+          CommandSyncCli.run({
             manifestPath: emptyManifestPath,
             dryRun: true,
             global: true,
@@ -165,7 +165,7 @@ export const botRoutes = [ping] as const;
 
         expect(emptyExit._tag).toBe("Failure");
 
-        const allowedEmpty = yield* CommandSync.run({
+        const allowedEmpty = yield* CommandSyncCli.run({
           manifestPath: emptyManifestPath,
           dryRun: true,
           global: true,
@@ -180,7 +180,7 @@ export const botRoutes = [ping] as const;
   });
 
   it("formats CommandSyncDiff cleanly", () => {
-    const formatted = CommandSync.formatDiff({
+    const formatted = CommandSyncCli.formatDiff({
       unchanged: [],
       toCreate: [{ name: "ping", description: "Ping", type: 1 }],
       toUpdate: [],
@@ -191,7 +191,7 @@ export const botRoutes = [ping] as const;
     expect(formatted).toContain("+ ping");
     expect(formatted).toContain("Summary: +1 ~0 -0 (0 unchanged)");
 
-    const noChanges = CommandSync.formatDiff({
+    const noChanges = CommandSyncCli.formatDiff({
       unchanged: [],
       toCreate: [],
       toUpdate: [],

@@ -74,6 +74,8 @@ const RecursiveUnsupportedError = Schema.Struct({
   code: Schema.Literal("ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"),
 });
 
+const isRecursiveUnsupportedError = Schema.is(RecursiveUnsupportedError);
+
 interface RawDirEntry {
   readonly name: string;
   readonly absolutePath: string;
@@ -442,12 +444,9 @@ const collectCommandPaths = (
       continue;
     }
 
-    Option.match(entry.metaPath, {
-      onNone: () => {},
-      onSome: (metaPath) => {
-        metaPaths.push(metaPath);
-      },
-    });
+    if (Option.isSome(entry.metaPath)) {
+      metaPaths.push(entry.metaPath.value);
+    }
 
     for (const child of entry.children) {
       if (child.kind === "Leaf") {
@@ -455,12 +454,9 @@ const collectCommandPaths = (
         continue;
       }
 
-      Option.match(child.metaPath, {
-        onNone: () => {},
-        onSome: (metaPath) => {
-          metaPaths.push(metaPath);
-        },
-      });
+      if (Option.isSome(child.metaPath)) {
+        metaPaths.push(child.metaPath.value);
+      }
 
       for (const leaf of child.subcommands) {
         leafPaths.push(leaf.absolutePath);
@@ -621,17 +617,16 @@ const insertApiRoute = (
     let cursor = root;
 
     for (let index = 0; index < segments.length; index += 1) {
-      const segmentOption = Option.fromUndefinedOr(segments[index]);
+      const segment = segments[index];
 
-      if (Option.isNone(segmentOption)) {
+      if (segment === undefined) {
         continue;
       }
 
-      const segment = segmentOption.value;
       const isLeaf = index === segments.length - 1;
-      const existingChild = Option.fromUndefinedOr(cursor.children.get(segment));
+      const existing = cursor.children.get(segment);
 
-      if (Option.isNone(existingChild)) {
+      if (existing === undefined) {
         const nextNode: ApiContractTree = {
           children: new Map<string, ApiContractTree>(),
           identifier: isLeaf ? Option.some(route.identifier) : Option.none(),
@@ -641,8 +636,6 @@ const insertApiRoute = (
         cursor.children.set(segment, nextNode);
         cursor = nextNode;
       } else {
-        const existing = existingChild.value;
-
         if (Option.isSome(existing.identifier) || (isLeaf && existing.children.size > 0)) {
           return yield* new RouteCollisionError({
             routeKey: methodKey,
@@ -705,11 +698,7 @@ const renderContractTree = (node: ApiContractTree, indent: string): string => {
 const lookupIdentifier = (
   map: ReadonlyMap<string, DiscoveredRoute>,
   absolutePath: string,
-): string =>
-  Option.match(Option.fromUndefinedOr(map.get(absolutePath)), {
-    onNone: () => "",
-    onSome: (route) => route.identifier,
-  });
+): string => map.get(absolutePath)?.identifier ?? "";
 
 const renderSubgroupExpr = (
   subgroup: RawSubgroupNode,
@@ -887,29 +876,32 @@ const openFsWatcher = (
   listener: (eventType: string, filename: string | null) => void,
 ): Effect.Effect<FSWatcher, CodegenIoError> =>
   Effect.try({
-    try: () => {
-      try {
-        return watch(directory, { recursive: true }, listener);
-      } catch (err) {
-        if (Schema.is(RecursiveUnsupportedError)(err)) {
-          return watch(directory, listener);
-        }
-
-        throw err;
-      }
-    },
-    catch: (err) =>
-      new CodegenIoError({
+    try: () => watch(directory, { recursive: true }, listener),
+    catch: (err) => ({
+      recursiveUnsupported: isRecursiveUnsupportedError(err),
+      error: new CodegenIoError({
         path: directory,
         reason: err instanceof Error ? err.message : String(err),
       }),
-  });
+    }),
+  }).pipe(
+    Effect.catchIf(
+      (failure) => failure.recursiveUnsupported,
+      () =>
+        Effect.try({
+          try: () => watch(directory, listener),
+          catch: (err) =>
+            new CodegenIoError({
+              path: directory,
+              reason: err instanceof Error ? err.message : String(err),
+            }),
+        }),
+    ),
+    Effect.mapError((failure) => (failure instanceof CodegenIoError ? failure : failure.error)),
+  );
 
 const isIgnoredWatchFilename = (filename: Option.Option<string>): boolean =>
-  Option.match(filename, {
-    onNone: () => false,
-    onSome: (name) => name.endsWith(".gen.ts"),
-  });
+  Option.exists(filename, (name) => name.endsWith(".gen.ts"));
 
 export const RouteCodegen = {
   generate: (options: RouteCodegenOptions): Effect.Effect<RouteCodegenResult, RouteCodegenError> =>
@@ -1010,14 +1002,8 @@ export const RouteCodegen = {
   watch: (options: RouteCodegenWatchOptions): Effect.Effect<void, CodegenIoError, Scope.Scope> =>
     Effect.gen(function* () {
       const resolvedRoutesDir = resolve(options.routesDir);
-
-      const debounceMs = Option.getOrElse(
-        Option.fromUndefinedOr(options.debounceMs),
-        () => DEFAULT_WATCH_DEBOUNCE_MS,
-      );
-
-      const onGenerated = Option.fromUndefinedOr(options.onGenerated);
-      const onError = Option.fromUndefinedOr(options.onError);
+      const debounceMs = options.debounceMs ?? DEFAULT_WATCH_DEBOUNCE_MS;
+      const { onGenerated, onError } = options;
       const services = yield* Effect.context<never>();
       const runFork = Effect.runForkWith(services);
 
@@ -1048,17 +1034,9 @@ export const RouteCodegen = {
               outDir: options.outDir,
             }).pipe(
               Effect.flatMap((result) =>
-                Option.match(onGenerated, {
-                  onNone: () => Effect.void,
-                  onSome: (cb) => cb(result),
-                }),
+                onGenerated !== undefined ? onGenerated(result) : Effect.void,
               ),
-              Effect.catchCause((cause) =>
-                Option.match(onError, {
-                  onNone: () => Effect.void,
-                  onSome: (cb) => cb(cause),
-                }),
-              ),
+              Effect.catchCause((cause) => (onError !== undefined ? onError(cause) : Effect.void)),
               Effect.ensuring(
                 Effect.sync(() => {
                   running = false;
@@ -1110,8 +1088,8 @@ export const RouteCodegen = {
               reason: err.message,
             });
 
-            if (Option.isSome(onError)) {
-              runFork(onError.value(Cause.fail(ioError)));
+            if (onError !== undefined) {
+              runFork(onError(Cause.fail(ioError)));
             }
           });
 

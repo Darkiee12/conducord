@@ -1,4 +1,13 @@
-import { Context, type Effect } from "effect";
+import {
+  Context,
+  Data,
+  Match,
+  Option,
+  Predicate,
+  Record as EffectRecord,
+  type Effect,
+} from "effect";
+import { isMessageBuilder, type MessageBuilder } from "effecord/builders";
 import type {
   FollowupEditInput,
   FollowupEditOptions,
@@ -8,12 +17,91 @@ import type {
   InteractionResponseMessageOptions,
   ModalInput,
 } from "effecord/interactions";
+import type { AllowedMentions } from "effecord/model/message";
 import type { UploadFile } from "effecord/rest";
 import type { AckPolicyViolationError, ResponderError } from "#errors";
+
+export const DEFAULT_ALLOWED_MENTIONS: AllowedMentions = { parse: [] };
+
+export type AllowedMentionsPolicy = Data.TaggedEnum<{
+  readonly None: {};
+  readonly Unrestricted: {};
+  readonly Custom: { readonly allowedMentions: AllowedMentions };
+}>;
+
+export const AllowedMentionsPolicy = Data.taggedEnum<AllowedMentionsPolicy>();
 
 export type RenderableMessageOptions = InteractionResponseMessageOptions;
 
 export type RenderableMessagePayload = InteractionResponseInput;
+
+const resolveAllowedMentions = (policy: AllowedMentionsPolicy): Option.Option<AllowedMentions> =>
+  Match.valueTags(policy, {
+    None: () => Option.some(DEFAULT_ALLOWED_MENTIONS),
+    Unrestricted: () => Option.none(),
+    Custom: ({ allowedMentions }) => Option.some(allowedMentions),
+  });
+
+const withFallbackMentions = <T extends { readonly allowedMentions?: AllowedMentions | null }>(
+  payload: T,
+  fallback: AllowedMentions,
+): T =>
+  Predicate.isUndefined(payload.allowedMentions)
+    ? { ...payload, allowedMentions: fallback }
+    : payload;
+
+const normalizeBuilder = (builder: MessageBuilder, fallback: AllowedMentions): MessageBuilder =>
+  Predicate.isUndefined(builder.build().allowedMentions)
+    ? builder.allowedMentions(fallback)
+    : builder;
+
+const normalizePayload = <T extends { readonly allowedMentions?: AllowedMentions | null }>(
+  payload: string | MessageBuilder | T,
+  policy: AllowedMentionsPolicy,
+  skipEmpty = false,
+):
+  | string
+  | MessageBuilder
+  | T
+  | { readonly content: string; readonly allowedMentions: AllowedMentions } =>
+  Option.match(resolveAllowedMentions(policy), {
+    onNone: () => payload,
+    onSome: (fallback) => {
+      if (Predicate.isString(payload)) {
+        return { content: payload, allowedMentions: fallback };
+      }
+
+      if (isMessageBuilder(payload)) {
+        return normalizeBuilder(payload, fallback);
+      }
+
+      if (
+        skipEmpty &&
+        Predicate.isObject(payload) &&
+        EffectRecord.isEmptyRecord<string, unknown>(payload)
+      ) {
+        return payload;
+      }
+
+      return withFallbackMentions(payload, fallback);
+    },
+  });
+
+export const normalizeResponsePayload = (
+  payload: InteractionResponseInput,
+  policy: AllowedMentionsPolicy,
+  skipEmpty = false,
+): InteractionResponseInput => normalizePayload(payload, policy, skipEmpty);
+
+export const normalizeFollowupEditPayload = (
+  payload: FollowupEditInput,
+  policy: AllowedMentionsPolicy,
+): FollowupEditInput => normalizePayload(payload, policy);
+
+export const normalizeFollowupSendPayload = (
+  payload: FollowupSendInput,
+  policy: AllowedMentionsPolicy,
+): FollowupSendInput => normalizePayload(payload, policy);
 
 export interface InitialResponderService {
   readonly reply: (

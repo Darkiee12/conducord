@@ -53,14 +53,14 @@ const ManifestModuleSchema = Schema.Struct({
   botRoutes: Schema.Array(AnyBotRouteSchema),
 });
 
-const decodeManifestModuleSync = Schema.decodeUnknownSync(ManifestModuleSchema);
+const decodeManifestModule = Schema.decodeUnknownEffect(ManifestModuleSchema);
 
 const AppModuleSchema = Schema.Struct({
   app: Schema.optionalKey(Schema.Unknown),
   default: Schema.optionalKey(Schema.Unknown),
 });
 
-const decodeAppModuleSync = Schema.decodeUnknownSync(AppModuleSchema);
+const decodeAppModule = Schema.decodeUnknownEffect(AppModuleSchema);
 
 const ConducordAppSchema = Schema.Struct({
   kind: Schema.Literal("ConducordApp"),
@@ -72,24 +72,17 @@ const ConducordAppSchema = Schema.Struct({
   }),
 });
 
-const decodeConducordAppSync = Schema.decodeUnknownSync(ConducordAppSchema);
+const decodeConducordApp = Schema.decodeUnknownEffect(ConducordAppSchema);
 
-const RunnableAppEffectSchema = Schema.declare(
-  (input): input is Effect.Effect<typeof ConducordAppSchema.Type, Error, never> =>
-    Effect.isEffect(input),
-);
+const isRunnableAppEffect = (value: unknown): value is Effect.Effect<unknown, Error, never> =>
+  Effect.isEffect(value);
 
-const isRunnableAppEffect = Schema.is(RunnableAppEffectSchema);
-
-const loadManifestRoutes = (
-  manifestPath: string,
-): Effect.Effect<ReadonlyArray<AnyBotRoute>, CommandSyncCliError> =>
+const importDynamicModule = (filePath: string) =>
   Effect.tryPromise({
     try: async () => {
-      const moduleUrl = pathToFileURL(resolve(manifestPath)).href;
-      const decoded = decodeManifestModuleSync(await import(moduleUrl));
+      const value: unknown = await import(pathToFileURL(resolve(filePath)).href);
 
-      return decoded.botRoutes;
+      return { value };
     },
     catch: (err) =>
       new CommandSyncCliError({
@@ -97,33 +90,45 @@ const loadManifestRoutes = (
       }),
   });
 
+const loadManifestRoutes = (
+  manifestPath: string,
+): Effect.Effect<ReadonlyArray<AnyBotRoute>, CommandSyncCliError> =>
+  importDynamicModule(manifestPath).pipe(
+    Effect.flatMap(({ value }) =>
+      decodeManifestModule(value).pipe(
+        Effect.mapError(
+          (err) =>
+            new CommandSyncCliError({
+              reason: String(err),
+            }),
+        ),
+      ),
+    ),
+    Effect.map((decoded) => decoded.botRoutes),
+  );
+
 const loadAppCommands = (
   appPath: string,
 ): Effect.Effect<ReadonlyArray<CreateApplicationCommandBody>, CommandSyncCliError> =>
   Effect.gen(function* () {
-    const decodedModule = yield* Effect.tryPromise({
-      try: async () => {
-        const moduleUrl = pathToFileURL(resolve(appPath)).href;
+    const { value: rawModule } = yield* importDynamicModule(appPath);
 
-        return decodeAppModuleSync(await import(moduleUrl));
-      },
-      catch: (err) =>
-        new CommandSyncCliError({
-          reason: err instanceof Error ? err.message : String(err),
-        }),
-    });
-
-    const candidate = Option.orElse(Option.fromUndefinedOr(decodedModule.app), () =>
-      Option.fromUndefinedOr(decodedModule.default),
+    const decodedModule = yield* decodeAppModule(rawModule).pipe(
+      Effect.mapError(
+        (err) =>
+          new CommandSyncCliError({
+            reason: String(err),
+          }),
+      ),
     );
 
-    if (Option.isNone(candidate)) {
+    const rawValue = decodedModule.app ?? decodedModule.default;
+
+    if (rawValue === undefined) {
       return yield* new CommandSyncCliError({
         reason: `App module "${appPath}" must export "app" or a default ConducordApp (or Effect<ConducordApp>).`,
       });
     }
-
-    const rawValue = candidate.value;
 
     const resolvedApp = yield* isRunnableAppEffect(rawValue)
       ? rawValue.pipe(
@@ -137,13 +142,14 @@ const loadAppCommands = (
         )
       : Effect.succeed(rawValue);
 
-    const decodedApp = yield* Effect.try({
-      try: () => decodeConducordAppSync(resolvedApp),
-      catch: (err) =>
-        new CommandSyncCliError({
-          reason: err instanceof Error ? err.message : String(err),
-        }),
-    });
+    const decodedApp = yield* decodeConducordApp(resolvedApp).pipe(
+      Effect.mapError(
+        (err) =>
+          new CommandSyncCliError({
+            reason: String(err),
+          }),
+      ),
+    );
 
     return decodedApp.registry.toApplicationCommands();
   });
@@ -156,7 +162,7 @@ const formatDesiredList = (commands: ReadonlyArray<CreateApplicationCommandBody>
   return commands.map((cmd) => `+ ${cmd.name}`).join("\n");
 };
 
-export const CommandSync = {
+export const CommandSyncCli = {
   formatDiff: (diff: CommandSyncDiff): string => {
     const lines: Array<string> = [];
 
@@ -190,10 +196,10 @@ export const CommandSync = {
     CommandSyncCliError | RouteCollisionError | CommandHierarchyError
   > =>
     Effect.gen(function* () {
-      const appPath = Option.flatten(Option.fromUndefinedOr(options.appPath));
-      const manifestPath = Option.fromUndefinedOr(options.manifestPath);
+      const appPath = options.appPath ?? Option.none<string>();
+      const { manifestPath } = options;
 
-      if (Option.isSome(appPath) && Option.isSome(manifestPath)) {
+      if (Option.isSome(appPath) && manifestPath !== undefined) {
         return yield* new CommandSyncCliError({
           reason: "Cannot specify both --manifest and --app. Choose one source.",
         });
@@ -207,10 +213,7 @@ export const CommandSync = {
               "Syncing from raw --manifest without --app: commandDefaults and plugin-contributed commands are not applied. Prefer --app <path> for full application sync.",
             );
 
-            const routes = yield* loadManifestRoutes(
-              Option.getOrElse(manifestPath, () => DEFAULT_MANIFEST_PATH),
-            );
-
+            const routes = yield* loadManifestRoutes(manifestPath ?? DEFAULT_MANIFEST_PATH);
             const registry = yield* RouteRegistry.make(routes);
 
             return registry.toApplicationCommands();
@@ -300,7 +303,7 @@ export const CommandSync = {
           updated: syncResult.updated,
           dryRun: false,
           scope,
-          summary: CommandSync.formatDiff(syncResult.diff),
+          summary: CommandSyncCli.formatDiff(syncResult.diff),
         };
       }
 
@@ -319,7 +322,7 @@ export const CommandSync = {
         updated: syncResult.updated,
         dryRun: false,
         scope,
-        summary: CommandSync.formatDiff(syncResult.diff),
+        summary: CommandSyncCli.formatDiff(syncResult.diff),
       };
     }),
 

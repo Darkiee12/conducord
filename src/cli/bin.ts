@@ -18,7 +18,7 @@ import { ChildProcessSpawner } from "effect/process";
 import { DevRunner } from "./dev";
 import { RouteCodegen } from "./generate";
 import { runInit } from "./init";
-import { CommandSync, CommandSyncCliError } from "./sync";
+import { CommandSyncCli, CommandSyncCliError } from "./sync";
 
 const dirArgument = Argument.String("dir").pipe(
   Argument.withDescription("Target directory for the new Conducord project (default: .)"),
@@ -124,6 +124,16 @@ const targetFlag = Flag.String("target").pipe(
   Flag.optional,
 );
 
+const hmrFlag = Flag.Boolean("hmr").pipe(
+  Flag.withDescription("Enable Vite module-runner Gateway HMR for VPS dev mode (requires vite)"),
+  Flag.withDefault(false),
+);
+
+const syncGuildFlag = Flag.String("sync-guild").pipe(
+  Flag.withDescription("Sync application commands to a dev guild ID on startup and reload"),
+  Flag.optional,
+);
+
 const devCommand = Command.make(
   "dev",
   {
@@ -131,13 +141,17 @@ const devCommand = Command.make(
     out: outFlag,
     entry: entryFlag,
     target: targetFlag,
+    hmr: hmrFlag,
+    syncGuild: syncGuildFlag,
   },
-  ({ routes, out, entry, target }) =>
+  ({ routes, out, entry, target, hmr, syncGuild }) =>
     DevRunner.run({
       routesDir: routes,
       outDir: out,
       entry,
       target,
+      hmr,
+      syncGuild,
     }),
 ).pipe(Command.withDescription("Run debounced route codegen alongside the local dev server"));
 
@@ -191,23 +205,16 @@ const syncCommand = Command.make(
         });
       }
 
-      const report = yield* Option.match(app, {
-        onSome: (appPath) =>
-          CommandSync.run({
-            appPath: Option.some(appPath),
-            dryRun,
-            global: isGlobal,
-            guildId: guild,
-            allowEmpty,
-          }),
-        onNone: () =>
-          CommandSync.run({
-            manifestPath: Option.getOrElse(manifest, () => "./src/conducord.bot.gen.ts"),
-            dryRun,
-            global: isGlobal,
-            guildId: guild,
-            allowEmpty,
-          }),
+      const sourceOptions = Option.isSome(app)
+        ? { appPath: app }
+        : { manifestPath: Option.getOrElse(manifest, () => "./src/conducord.bot.gen.ts") };
+
+      const report = yield* CommandSyncCli.run({
+        ...sourceOptions,
+        dryRun,
+        global: isGlobal,
+        guildId: guild,
+        allowEmpty,
       });
 
       yield* Console.log(
@@ -262,17 +269,14 @@ const cliEnvironmentLayer = Layer.mergeAll(
 );
 
 export const runConducordCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(conducordCli, { version: "0.3.0" })(args).pipe(
+  Command.runWith(conducordCli, { version: "0.4.0" })(args).pipe(
     Effect.provide(cliEnvironmentLayer),
   );
 
 const isMainModule = (): boolean => {
-  const entry = Option.fromUndefinedOr(process.argv[1]);
+  const entry = process.argv[1];
 
-  return Option.match(entry, {
-    onNone: () => false,
-    onSome: (filePath) => pathToFileURL(resolve(filePath)).href === import.meta.url,
-  });
+  return entry !== undefined && pathToFileURL(resolve(entry)).href === import.meta.url;
 };
 
 if (isMainModule()) {

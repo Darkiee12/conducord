@@ -4,7 +4,58 @@ export {
   type ConducordApp,
   type ConducordMakeOptions,
   type ConducordMakeWithPluginsOptions,
+  type WorkerHandlerBaseOptions,
 } from "#app";
+
+export {
+  Action,
+  ActionKind,
+  type ActionParamCodec,
+  type ActionParamValue,
+  type ActionRouteDefinition,
+  type ButtonActionHandlerContext,
+  type ModalActionHandlerContext,
+  type ModalActionRouteDefinition,
+  type SelectActionHandlerContext,
+  type SelectValuesFor,
+} from "#bot/action";
+
+export {
+  Command,
+  CommandGroup,
+  CommandRouteScope,
+  CommandTrigger,
+  DefaultMemberPermissionsPolicy,
+  SubcommandGroup,
+  type AutocompleteHandlerContext,
+  type AutocompleteHandlersMap,
+  type AutocompleteInvocationValue,
+  type CommandDefaults,
+  type CommandGroupInlineOptions,
+  type CommandGroupMeta,
+  type CommandGroupMetaOptions,
+  type CommandGroupRouteDefinition,
+  type CommandGroupWithMetaOptions,
+  type CommandHandlerContext,
+  type CommandLocalizationMetadata,
+  type CommandRegistration,
+  type CommandRouteDefinition,
+  type CommandTopLevelMetadata,
+  type InvocationForTriggers,
+  type LeafCommandRouteDefinition,
+  type ResolvedSubcommandLeaf,
+  type SubcommandGroupDefinition,
+  type SubcommandGroupInlineOptions,
+  type SubcommandGroupMeta,
+  type SubcommandGroupMetaOptions,
+  type SubcommandGroupWithMetaOptions,
+  type TopLevelCommandRouteDefinition,
+  type UnboundCommandRouteDefinition,
+} from "#bot/command";
+
+export { Event, type EventMakeOptions, type EventRouteDefinition } from "#bot/event";
+
+export { Guards, type GuardDenyOptions } from "#bot/guards";
 
 export {
   Invocation,
@@ -97,11 +148,17 @@ export {
   type UserOptionDescriptor,
 } from "#bot/options";
 
+export { Page, PageDelivery, type PageDefinition, type PageMakeOptions } from "#bot/page";
+
 export {
   Plugin,
   type AnyPlugin,
+  type AnyPluginSpec,
+  type EmptyPluginSpec,
   type PluginAutoMwProvides,
   type PluginDefinition,
+  type PluginHttpE,
+  type PluginHttpR,
   type PluginLayerE,
   type PluginLayerR,
   type PluginMakeOptions,
@@ -115,56 +172,21 @@ export {
   type PluginRouteAutoR,
   type PluginRouteE,
   type PluginRouteR,
+  type PluginRpcGroup,
+  type PluginSpec,
 } from "#bot/plugin";
 
 export {
   AckPolicy,
-  Action,
-  Command,
-  CommandGroup,
-  CommandTrigger,
-  SubcommandGroup,
-  Event,
-  Page,
-  PageDelivery,
   type AckPolicyConfig,
   type AckPolicyResolver,
-  type ActionHandlerContext,
-  type ActionParamCodec,
-  type ActionParamValue,
-  type ActionRouteDefinition,
   type AnyBotRoute,
-  type AutocompleteHandlerContext,
-  type AutocompleteHandlersMap,
-  type AutocompleteInvocationValue,
-  type CommandDefaults,
-  type CommandGroupInlineOptions,
-  type CommandGroupMeta,
-  type CommandGroupMetaOptions,
-  type CommandGroupRouteDefinition,
-  type CommandGroupWithMetaOptions,
-  type CommandHandlerContext,
-  type CommandLocalizationMetadata,
-  type CommandRouteDefinition,
-  CommandRouteScope,
-  type CommandTopLevelMetadata,
-  type EventMakeOptions,
-  type EventRouteDefinition,
-  type LeafCommandRouteDefinition,
-  type PageDefinition,
-  type PageMakeOptions,
-  type ResolvedSubcommandLeaf,
   type ResponderRequirementsFor,
-  type SubcommandGroupDefinition,
-  type SubcommandGroupInlineOptions,
-  type SubcommandGroupMeta,
-  type SubcommandGroupMetaOptions,
-  type SubcommandGroupWithMetaOptions,
-  type TopLevelCommandRouteDefinition,
-  type UnboundCommandRouteDefinition,
 } from "#bot/primitives";
 
 export {
+  AllowedMentionsPolicy,
+  DEFAULT_ALLOWED_MENTIONS,
   DeferredResponder,
   FollowupResponder,
   InitialResponder,
@@ -180,6 +202,13 @@ export {
 export { BotRunner } from "#bot/runner";
 
 export {
+  CommandSync,
+  type CommandSyncResult,
+  type SyncGlobalOptions,
+  type SyncGuildOptions,
+} from "#bot/sync";
+
+export {
   Base62,
   CUSTOM_ID_MAX_LENGTH,
   CUSTOM_ID_VERSION,
@@ -192,22 +221,29 @@ export {
   escapeCustomIdSegment,
   hashRoutePath,
   unescapeCustomIdSegment,
+  type ButtonCustomId,
   type DecodedCustomId,
+  type ModalCustomId,
+  type SelectCustomId,
+  SelectKind,
 } from "#custom-id/codec";
 
 export {
   AckPolicyViolationError,
   CommandHierarchyError,
+  CommandSyncEmptyError,
   CustomIdDecodeError,
   CustomIdOverflowError,
+  GuardError,
   PluginCollisionError,
-  PreconditionError,
   ResponderError,
   ResponderOperation,
   RouteCollisionError,
   RouteNotFoundError,
+  StaleInteractionError,
   UiValidationError,
   UiValidationErrorCode,
+  type GuardErrorCode,
 } from "#errors";
 
 export { RouteRegistry, type RouteRegistryMakeOptions } from "#registry";

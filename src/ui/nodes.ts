@@ -276,27 +276,23 @@ export type UiChild = UiNode | ReadonlyArray<UiNode> | false | null | undefined;
 
 const EMPTY_UI_NODES: ReadonlyArray<UiNode> = [];
 
-const isUiNode = (
-  value: Exclude<UiChild | ReadonlyArray<UiChild>, null | undefined>,
-): value is UiNode => value !== false && !Array.isArray(value);
+const isUiNode = (value: UiNode | ReadonlyArray<UiChild>): value is UiNode => !Array.isArray(value);
 
 const appendNormalizedChildren = (
   children: UiChild | ReadonlyArray<UiChild>,
   out: Array<UiNode>,
 ): void => {
-  const present = Option.fromNullishOr(children);
-
-  if (Option.isNone(present) || present.value === false) {
+  if (Predicate.isNullish(children) || children === false) {
     return;
   }
 
-  if (isUiNode(present.value)) {
-    out.push(present.value);
+  if (isUiNode(children)) {
+    out.push(children);
 
     return;
   }
 
-  for (const item of present.value) {
+  for (const item of children) {
     appendNormalizedChildren(item, out);
   }
 };
@@ -304,22 +300,20 @@ const appendNormalizedChildren = (
 export const normalizeChildren = (
   children: UiChild | ReadonlyArray<UiChild>,
 ): ReadonlyArray<UiNode> => {
-  const present = Option.fromNullishOr(children);
-
-  if (Option.isNone(present) || present.value === false) {
+  if (Predicate.isNullish(children) || children === false) {
     return EMPTY_UI_NODES;
   }
 
-  if (isUiNode(present.value)) {
-    return [present.value];
+  if (isUiNode(children)) {
+    return [children];
   }
 
-  if (present.value.length === 0) {
+  if (children.length === 0) {
     return EMPTY_UI_NODES;
   }
 
   const flattened: Array<UiNode> = [];
-  appendNormalizedChildren(present.value, flattened);
+  appendNormalizedChildren(children, flattened);
 
   return flattened;
 };

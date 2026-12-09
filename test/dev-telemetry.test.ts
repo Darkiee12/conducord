@@ -307,7 +307,7 @@ describe("BotRunner.start startup telemetry", () => {
         }),
     });
 
-    const approve = Action.make({
+    const approve = Action.button({
       id: "approve",
       params: [Schema.String],
       ackPolicy: "Immediate",

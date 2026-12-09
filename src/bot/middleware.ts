@@ -1,13 +1,6 @@
-import { Array as Arr, Effect, Match, Option, Schema } from "effect";
+import { Array as Arr, Effect, Match, Result, Schema } from "effect";
 import type { Invocation } from "#bot/invocation";
-import type {
-  DeferredResponder,
-  FollowupResponder,
-  InitialResponder,
-  UpdateResponder,
-} from "#bot/responders";
-
-type ResponderService = InitialResponder | UpdateResponder | DeferredResponder | FollowupResponder;
+import type { AllResponders } from "#bot/primitives";
 
 export const MiddlewarePhase = Schema.Literals(["pre-ack", "post-ack"]);
 
@@ -111,34 +104,14 @@ export type MiddlewareRequirements<M> =
     ? R
     : never;
 
-export type MiddlewareScopeOf<M> =
-  M extends MiddlewareDefinition<
-    infer _Ctx,
-    infer _Provides,
-    infer _E,
-    infer _R,
-    infer Scope,
-    infer _Phase
-  >
-    ? Scope
-    : never;
+export type MiddlewareScopeOf<M> = M extends { readonly scope: infer Scope } ? Scope : never;
 
-export type MiddlewarePhaseOf<M> =
-  M extends MiddlewareDefinition<
-    infer _Ctx,
-    infer _Provides,
-    infer _E,
-    infer _R,
-    infer _Scope,
-    infer Phase
-  >
-    ? Phase
-    : never;
+export type MiddlewarePhaseOf<M> = M extends { readonly phase: infer Phase } ? Phase : never;
 
 export type DisallowRespondersInMiddleware<Mws> =
   Extract<
     MiddlewareRequirements<Mws extends ReadonlyArray<infer Item> ? Item : never>,
-    ResponderService
+    AllResponders
   > extends never
     ? Mws
     : never;
@@ -159,7 +132,7 @@ export interface MiddlewareMakeOptions<
   Provides,
   E,
   R,
-  Scope extends MiddlewareScope = Extract<R, ResponderService> extends never ? "all" : "execute",
+  Scope extends MiddlewareScope = Extract<R, AllResponders> extends never ? "all" : "execute",
   Phase extends MiddlewarePhase = "post-ack",
 > {
   readonly name: string;
@@ -184,20 +157,13 @@ export const filterAutocompleteMiddleware = <ContextInput, E, R>(
 export const partitionMiddlewareByPhase = <ContextInput, E, R>(
   middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>,
 ): PartitionedMiddleware<ContextInput, E, R> => {
-  const preAck: Array<AnyMiddleware<ContextInput, E, R>> = [];
-  const postAck: Array<AnyMiddleware<ContextInput, E, R>> = [];
-
-  for (const middleware of middlewares) {
+  const [preAck, postAck] = Arr.partition(middlewares, (middleware) =>
     Match.value(middleware.phase).pipe(
-      Match.when("pre-ack", () => {
-        preAck.push(middleware);
-      }),
-      Match.when("post-ack", () => {
-        postAck.push(middleware);
-      }),
+      Match.when("pre-ack", () => Result.succeed(middleware)),
+      Match.when("post-ack", () => Result.fail(middleware)),
       Match.exhaustive,
-    );
-  }
+    ),
+  );
 
   return { preAck, postAck };
 };
@@ -206,33 +172,21 @@ export const runMiddlewareChain = <ContextInput, E, R>(
   middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>,
   context: ContextInput,
   terminal: Effect.Effect<void, E, R>,
-): Effect.Effect<void, E, R> => {
-  let current: Effect.Effect<void, E, R> = terminal;
+): Effect.Effect<void, E, R> =>
+  Arr.reduceRight(middlewares, terminal, (next, middleware) =>
+    Effect.suspend(() =>
+      middleware.run(context, next).pipe(
+        Effect.withSpan("conducord.middleware", {
+          attributes: {
+            middleware: middleware.name,
+            phase: middleware.phase,
+          },
+        }),
+      ),
+    ),
+  );
 
-  for (let index = middlewares.length - 1; index >= 0; index -= 1) {
-    Option.match(Arr.get(middlewares, index), {
-      onNone: () => {},
-      onSome: (middleware) => {
-        const next = current;
-
-        current = Effect.suspend(() =>
-          middleware.run(context, next).pipe(
-            Effect.withSpan("conducord.middleware", {
-              attributes: {
-                middleware: middleware.name,
-                phase: middleware.phase,
-              },
-            }),
-          ),
-        );
-      },
-    });
-  }
-
-  return current;
-};
-
-type RequireNoResponders<R, T> = Extract<R, ResponderService> extends never ? T : never;
+type RequireNoResponders<R, T> = Extract<R, AllResponders> extends never ? T : never;
 
 function makeMiddleware<Provides = never, E = never, R = never, ContextInput = Invocation>(
   options: MiddlewareMakeOptions<ContextInput, Provides, E, R, "execute", "pre-ack"> & {
@@ -258,31 +212,28 @@ function makeMiddleware<Provides = never, E = never, R = never, ContextInput = I
     Provides,
     E,
     R,
-    Extract<R, ResponderService> extends never ? "all" : "execute",
+    Extract<R, AllResponders> extends never ? "all" : "execute",
     "post-ack"
   > &
-    (Extract<R, ResponderService> extends never
+    (Extract<R, AllResponders> extends never
       ? { readonly phase?: "post-ack"; readonly scope?: "all" }
       : { readonly phase?: "post-ack"; readonly scope: "execute" }),
-): MiddlewareDefinition<ContextInput, Provides, E, R, "all", "post-ack">;
+): MiddlewareDefinition<
+  ContextInput,
+  Provides,
+  E,
+  R,
+  Extract<R, AllResponders> extends never ? "all" : "execute",
+  "post-ack"
+>;
 function makeMiddleware<Provides = never, E = never, R = never, ContextInput = Invocation>(
   options: MiddlewareMakeOptions<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase>,
 ): MiddlewareDefinition<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase> {
-  const scope: MiddlewareScope = Option.getOrElse(
-    Option.fromUndefinedOr(options.scope),
-    () => "all",
-  );
-
-  const phase: MiddlewarePhase = Option.getOrElse(
-    Option.fromUndefinedOr(options.phase),
-    () => "post-ack",
-  );
-
   return {
     kind: "Middleware",
     name: options.name,
-    scope,
-    phase,
+    scope: options.scope ?? "all",
+    phase: options.phase ?? "post-ack",
     run: options.run,
   };
 }
