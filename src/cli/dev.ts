@@ -12,6 +12,7 @@ import type { CommandHierarchyError, RouteCollisionError } from "#errors";
 import { type CodegenIoError, RouteCodegen, type RouteCodegenWatchOptions } from "./generate";
 import { HmrCliError, HmrRunner } from "./hmr";
 import { CommandSyncCli } from "./sync";
+import { formatRouteTree } from "./tree";
 
 export const DevTarget = Schema.Literals(["vps", "worker"]);
 
@@ -300,9 +301,7 @@ export const runDev = (
       outDir: options.outDir,
     });
 
-    yield* Console.log(
-      `Generated ${String(initial.botRoutes.length)} bot / ${String(initial.apiRoutes.length)} api route(s)`,
-    );
+    yield* Console.log(formatRouteTree(initial));
 
     const hmrRequested = options.hmr === true && target === "vps";
     const viteAvailable = hmrRequested ? yield* HmrRunner.isViteAvailable : false;

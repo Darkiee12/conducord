@@ -19,6 +19,7 @@ import { DevRunner } from "./dev";
 import { RouteCodegen } from "./generate";
 import { runInit } from "./init";
 import { CommandSyncCli, CommandSyncCliError } from "./sync";
+import { formatRouteTree } from "./tree";
 
 const dirArgument = Argument.String("dir").pipe(
   Argument.withDescription("Target directory for the new Conducord project (default: .)"),
@@ -93,6 +94,8 @@ const generateCommand = Command.make(
       yield* Console.log(
         `Generated ${String(result.apiRoutes.length)} api route(s) -> ${result.apiManifestPath}`,
       );
+
+      yield* Console.log(formatRouteTree(result));
 
       if (shouldWatch) {
         yield* Console.log(`Watching ${resolve(routes)} for route changes...`);
