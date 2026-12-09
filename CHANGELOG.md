@@ -7,10 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.4.1] - 2026-12-10
 
 ### Added
-- **Invocation Locales & Effectful `onError`**: Exposed `locale` and `guildLocale` on interaction invocations and allowed `onError` handlers to return `Effect`s with service dependencies.
-- **Worker `scheduled` Hook**: Added Cloudflare Workers `scheduled` handler support on `WorkerHandler.make`.
-- **GitHub Release Tarball (`.tgz`) Distribution**: Updated `.github/workflows/release.yml` to run `bun pm pack` and attach `conducord-<version>.tgz` (with prebuilt `dist/*.js`, `dist/*.d.ts`, and `dist/lint/recommended.json`) directly to GitHub Releases so consumers can install without npm or local build steps.
-- **Repository Agent Guide**: Added `AGENTS.md` for contributor and coding-agent workflows.
+- **First-Party `conducord/cache` Plugin (#6)**: Effect v4-native caching plugin with typed `CacheStore` abstraction, in-memory and Redis drivers, and plugin lifecycle integration.
+- **First-Party `conducord/rate-limit` Plugin (#7)**: Effect v4-native command rate-limiting plugin with configurable policies, flexible key scoping, pluggable stores, and middleware enforcement.
+- **First-Party `conducord/tasks` Plugin (#8)**: Effect v4-native scheduled tasks plugin with declarative schedules, pluggable drivers, and runtime integration across Gateway and Cloudflare Workers `scheduled` triggers.
+- **Invocation Locales & Effectful `onError` (#5)**: Exposed `locale` and `guildLocale` on interaction invocations and allowed `onError` handlers to return `Effect`s with service dependencies.
+- **Worker `scheduled` Hook (#5)**: Added Cloudflare Workers `scheduled` handler support on `WorkerHandler.make`.
+- **GitHub Release Tarball (`.tgz`) Distribution (#9)**: Updated `.github/workflows/release.yml` to run `bun pm pack` and attach `conducord-<version>.tgz` (with prebuilt `dist/*.js`, `dist/*.d.ts`, and `dist/lint/recommended.json`) directly to GitHub Releases so consumers can install without npm or local build steps.
+- **Repository Agent Guide (#5)**: Added `AGENTS.md` for contributor and coding-agent workflows.
 
 ## [0.4.0] - 2026-12-09
 
