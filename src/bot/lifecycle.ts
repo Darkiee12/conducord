@@ -65,7 +65,6 @@ import {
   type DeferredResponderService,
   type FollowupResponderService,
   type InitialResponderService,
-  type RenderableMessagePayload,
   type UpdateResponderService,
 } from "#bot/responders";
 import { decodeCustomId } from "#custom-id/codec";
@@ -485,44 +484,6 @@ const buildCommandInvocation = (
   });
 };
 
-const toInitialReplyPayload = (payload: RenderableMessagePayload): InitialResponsePayload => {
-  if (Predicate.isString(payload)) {
-    return InteractionResponse.reply(payload);
-  }
-
-  if (isMessageBuilder(payload)) {
-    return InteractionResponse.reply(payload);
-  }
-
-  const { files, ...messageOptions } = payload;
-  const body = InteractionResponse.reply(messageOptions);
-
-  return Option.match(Option.fromUndefinedOr(files), {
-    onNone: () => body,
-    onSome: (uploadFiles) =>
-      uploadFiles.length > 0 ? InteractionResponse.withFiles(body, uploadFiles) : body,
-  });
-};
-
-const toInitialUpdatePayload = (payload: RenderableMessagePayload): InitialResponsePayload => {
-  if (Predicate.isString(payload)) {
-    return InteractionResponse.update(payload);
-  }
-
-  if (isMessageBuilder(payload)) {
-    return InteractionResponse.update(payload);
-  }
-
-  const { files, ...messageOptions } = payload;
-  const body = InteractionResponse.update(messageOptions);
-
-  return Option.match(Option.fromUndefinedOr(files), {
-    onNone: () => body,
-    onSome: (uploadFiles) =>
-      uploadFiles.length > 0 ? InteractionResponse.withFiles(body, uploadFiles) : body,
-  });
-};
-
 const toImmediateDispatchResult = (
   payload: InitialResponsePayload,
 ): InteractionDispatchResult<never, never> =>
@@ -561,13 +522,13 @@ const makeInitialResponders = (
 
   return {
     initial: {
-      reply: (payload) => setOnce(toInitialReplyPayload(payload)),
+      reply: (payload) => setOnce(InteractionResponse.reply(payload)),
       modal: (payload) => setOnce(InteractionResponse.modal(payload)),
     },
     update: {
       update: (payload) =>
         allowUpdate
-          ? setOnce(toInitialUpdatePayload(payload))
+          ? setOnce(InteractionResponse.update(payload))
           : Effect.fail(
               new AckPolicyViolationError({
                 trigger,

@@ -1,21 +1,19 @@
 import { Context, type Effect } from "effect";
-import type { MessageBuilder } from "effecord/builders";
 import type {
   FollowupEditInput,
   FollowupEditOptions,
   FollowupSendInput,
   FollowupSendOptions,
+  InteractionResponseInput,
   InteractionResponseMessageOptions,
   ModalInput,
 } from "effecord/interactions";
 import type { UploadFile } from "effecord/rest";
 import type { AckPolicyViolationError, ResponderError } from "#errors";
 
-export interface RenderableMessageOptions extends InteractionResponseMessageOptions {
-  readonly files?: ReadonlyArray<UploadFile>;
-}
+export type RenderableMessageOptions = InteractionResponseMessageOptions;
 
-export type RenderableMessagePayload = string | RenderableMessageOptions | MessageBuilder;
+export type RenderableMessagePayload = InteractionResponseInput;
 
 export interface InitialResponderService {
   readonly reply: (
