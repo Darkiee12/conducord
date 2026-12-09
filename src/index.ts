@@ -9,7 +9,7 @@ export {
 
 export {
   Action,
-  type ActionKind,
+  ActionKind,
   type ActionParamCodec,
   type ActionParamValue,
   type ActionRouteDefinition,

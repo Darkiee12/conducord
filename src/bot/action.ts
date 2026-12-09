@@ -1,4 +1,4 @@
-import { Array as Arr, Effect, type Layer, Option, Schema } from "effect";
+import { Array as Arr, Data, Effect, type Layer, Match, Option, Schema } from "effect";
 import { ModalFields } from "effecord/interactions";
 import type { ChannelId } from "effecord/model/channel";
 import type {
@@ -45,7 +45,13 @@ export type InferActionParams<Params extends ReadonlyArray<ActionParamCodec<Acti
   readonly [K in keyof Params]: Params[K] extends ActionParamCodec<infer A> ? A : never;
 };
 
-export type ActionKind = "button" | "modal" | { readonly select: SelectKind };
+export type ActionKind = Data.TaggedEnum<{
+  readonly Button: {};
+  readonly Modal: {};
+  readonly Select: { readonly kind: SelectKind };
+}>;
+
+export const ActionKind = Data.taggedEnum<ActionKind>();
 
 export type SelectValuesFor<Kind extends SelectKind> = Kind extends "string"
   ? ReadonlyArray<string>
@@ -138,28 +144,23 @@ export interface ModalActionRouteDefinition<
   readonly fields: ModalFieldHandles<Fields>;
 }
 
-export const selectKindComponentType = (kind: SelectKind): 3 | 5 | 6 | 7 | 8 => {
-  switch (kind) {
-    case "string":
-      return 3;
-    case "user":
-      return 5;
-    case "role":
-      return 6;
-    case "mentionable":
-      return 7;
-    case "channel":
-      return 8;
-  }
+const SELECT_COMPONENT_TYPES: Record<SelectKind, 3 | 5 | 6 | 7 | 8> = {
+  string: 3,
+  user: 5,
+  role: 6,
+  mentionable: 7,
+  channel: 8,
 };
 
-export const actionKindLabel = (actionKind: ActionKind): string => {
-  if (actionKind === "button" || actionKind === "modal") {
-    return actionKind;
-  }
+export const selectKindComponentType = (kind: SelectKind): 3 | 5 | 6 | 7 | 8 =>
+  SELECT_COMPONENT_TYPES[kind];
 
-  return `select:${actionKind.select}`;
-};
+export const actionKindLabel = (actionKind: ActionKind): string =>
+  Match.valueTags(actionKind, {
+    Button: () => "button",
+    Modal: () => "modal",
+    Select: ({ kind }) => `select:${kind}`,
+  });
 
 function encodeActionParams<const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>>(
   paramCodecs: Option.Option<Params>,
@@ -523,7 +524,7 @@ function makeButtonAction<
 
   return {
     kind: "ActionRoute",
-    actionKind: "button",
+    actionKind: ActionKind.Button(),
     id,
     routePath,
     resolveAckPolicy,
@@ -666,7 +667,7 @@ function makeSelectAction<
 
   return {
     kind: "ActionRoute",
-    actionKind: { select: config.kind },
+    actionKind: ActionKind.Select({ kind: config.kind }),
     id,
     routePath,
     resolveAckPolicy,
@@ -814,7 +815,7 @@ function makeModalAction<
 
   return {
     kind: "ActionRoute",
-    actionKind: "modal",
+    actionKind: ActionKind.Modal(),
     id,
     routePath,
     resolveAckPolicy,

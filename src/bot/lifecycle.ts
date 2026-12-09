@@ -7,6 +7,7 @@ import {
   Effect,
   HashMap,
   Layer,
+  Match,
   Metric,
   Option,
   Predicate,
@@ -828,44 +829,43 @@ const verifyComponentActionKind = (
   routeKey: string,
   actionKind: ActionKind,
   componentType: number | "unknown",
-): Effect.Effect<void, StaleInteractionError> => {
-  if (actionKind === "button") {
-    return componentType === 2
-      ? Effect.void
-      : Effect.fail(
-          new StaleInteractionError({
-            routeKey,
-            expected: "button",
-            actual: `componentType:${String(componentType)}`,
-            reason: `Route "${routeKey}" expects a button interaction, received componentType ${String(componentType)}.`,
-          }),
-        );
-  }
-
-  if (actionKind === "modal") {
-    return Effect.fail(
-      new StaleInteractionError({
-        routeKey,
-        expected: "modal",
-        actual: `componentType:${String(componentType)}`,
-        reason: `Route "${routeKey}" expects a modal submission, received a message component interaction.`,
-      }),
-    );
-  }
-
-  const expectedComponentType = selectKindComponentType(actionKind.select);
-
-  return componentType === expectedComponentType
-    ? Effect.void
-    : Effect.fail(
+): Effect.Effect<void, StaleInteractionError> =>
+  Match.valueTags(actionKind, {
+    Button: () =>
+      componentType === 2
+        ? Effect.void
+        : Effect.fail(
+            new StaleInteractionError({
+              routeKey,
+              expected: "button",
+              actual: `componentType:${String(componentType)}`,
+              reason: `Route "${routeKey}" expects a button interaction, received componentType ${String(componentType)}.`,
+            }),
+          ),
+    Modal: () =>
+      Effect.fail(
         new StaleInteractionError({
           routeKey,
-          expected: actionKindLabel(actionKind),
+          expected: "modal",
           actual: `componentType:${String(componentType)}`,
-          reason: `Route "${routeKey}" expects ${actionKindLabel(actionKind)}, received componentType ${String(componentType)}.`,
+          reason: `Route "${routeKey}" expects a modal submission, received a message component interaction.`,
         }),
-      );
-};
+      ),
+    Select: ({ kind }) => {
+      const expectedComponentType = selectKindComponentType(kind);
+
+      return componentType === expectedComponentType
+        ? Effect.void
+        : Effect.fail(
+            new StaleInteractionError({
+              routeKey,
+              expected: actionKindLabel(actionKind),
+              actual: `componentType:${String(componentType)}`,
+              reason: `Route "${routeKey}" expects ${actionKindLabel(actionKind)}, received componentType ${String(componentType)}.`,
+            }),
+          );
+    },
+  });
 
 const resolveInteractionRoute = <E, R>(
   registry: RouteRegistry<E, R>,
@@ -1024,7 +1024,7 @@ const resolveInteractionRoute = <E, R>(
 
         const route = matched.value;
 
-        if (route.actionKind !== "modal") {
+        if (!Predicate.isTagged(route.actionKind, "Modal")) {
           return yield* new StaleInteractionError({
             routeKey: decoded.routeKey,
             expected: actionKindLabel(route.actionKind),
