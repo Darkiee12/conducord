@@ -70,21 +70,7 @@ interface JsonRpcWireError<E> {
   readonly data?: CauseData<E>;
 }
 
-interface JsonRpcSuccessResponse<A> {
-  readonly jsonrpc: "2.0";
-  readonly id: string | number | null;
-  readonly result: A;
-}
-
-interface JsonRpcErrorResponse<E> {
-  readonly jsonrpc: "2.0";
-  readonly id: string | number | null;
-  readonly error: JsonRpcWireError<E>;
-}
-
-type JsonRpcWireResponse<A, E> = JsonRpcSuccessResponse<A> | JsonRpcErrorResponse<E>;
-
-interface RawJsonRpcEnvelope<A, E> {
+interface JsonRpcEnvelope<A, E> {
   readonly jsonrpc?: string;
   readonly id?: string | number | null;
   readonly result?: A;
@@ -134,7 +120,7 @@ const resolveHeaders = async (options: ClientOptions): Promise<Headers> => {
 
   if (options.headers !== undefined) {
     const resolved =
-      options.headers instanceof Function ? await options.headers() : options.headers;
+      typeof options.headers === "function" ? await options.headers() : options.headers;
 
     for (const [key, value] of Object.entries(resolved)) {
       headers.set(key, value);
@@ -152,29 +138,19 @@ const resolveHeaders = async (options: ClientOptions): Promise<Headers> => {
   return headers;
 };
 
-const isErrorResponse = <A, E>(raw: JsonRpcWireResponse<A, E>): raw is JsonRpcErrorResponse<E> =>
-  Object.hasOwn(raw, "error");
-
-const isValidEnvelope = <A, E>(
-  raw: RawJsonRpcEnvelope<A, E> | null | undefined,
-  requestId: string,
-): raw is JsonRpcWireResponse<A, E> =>
-  raw !== null &&
-  raw !== undefined &&
-  raw instanceof Object &&
-  raw.jsonrpc === "2.0" &&
-  (raw.id === requestId || (raw.id === null && Object.hasOwn(raw, "error"))) &&
-  (Object.hasOwn(raw, "result") || Object.hasOwn(raw, "error"));
-
 const decodeWireResponse = <A, E>(
-  raw: RawJsonRpcEnvelope<A, E> | null | undefined,
+  raw: JsonRpcEnvelope<A, E> | null | undefined,
   requestId: string,
 ): RpcResult<A, E> => {
-  if (!isValidEnvelope(raw, requestId)) {
+  if (typeof raw !== "object" || raw === null || raw.jsonrpc !== "2.0") {
     return protocolError(-32700, "Invalid JSON-RPC 2.0 response payload");
   }
 
-  if (isErrorResponse(raw)) {
+  if (raw.error !== undefined) {
+    if (raw.id !== requestId && raw.id !== null) {
+      return protocolError(-32700, "Invalid JSON-RPC 2.0 response payload");
+    }
+
     const typedError = extractCauseFailure(raw.error);
 
     if (typedError !== undefined) {
@@ -186,6 +162,10 @@ const decodeWireResponse = <A, E>(
     }
 
     return protocolError(raw.error.code, raw.error.message);
+  }
+
+  if (raw.id !== requestId || raw.result === undefined) {
+    return protocolError(-32700, "Invalid JSON-RPC 2.0 response payload");
   }
 
   return { ok: true, value: raw.result };
@@ -229,7 +209,7 @@ const callMethod = async <P, A, E>(
     );
   }
 
-  const parseJson: (text: string) => RawJsonRpcEnvelope<A, E> = JSON.parse;
+  const parseJson: (text: string) => JsonRpcEnvelope<A, E> | null | undefined = JSON.parse;
   const [settledPayload] = await Promise.allSettled([response.text().then(parseJson)]);
 
   if (settledPayload.status === "rejected") {
@@ -258,17 +238,15 @@ function createProxy<Contract>(
 
   return new Proxy(target, {
     get(_target, prop) {
-      if (Object(prop) instanceof Symbol) {
+      if (typeof prop === "symbol") {
         return undefined;
       }
 
-      const key = String(prop);
-
-      if (RESERVED_KEYS.has(key)) {
+      if (RESERVED_KEYS.has(prop)) {
         return undefined;
       }
 
-      return createProxy(options, nextId, [...segments, key]);
+      return createProxy(options, nextId, [...segments, prop]);
     },
   });
 }

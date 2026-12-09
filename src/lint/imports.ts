@@ -123,7 +123,7 @@ export const createImportTracker = (): ConducordImportTracker => ({
 });
 
 export const isStringValue = (value: LiteralValue | undefined): value is string =>
-  String(value) === value;
+  typeof value === "string";
 
 export const recordImportDeclaration = (
   tracker: ConducordImportTracker,
