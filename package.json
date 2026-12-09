@@ -82,6 +82,12 @@
       "workerd": "./dist/observability/index.js",
       "node": "./dist/observability/index.js",
       "default": "./dist/observability/index.js"
+    },
+    "./cache": {
+      "types": "./dist/cache/index.d.ts",
+      "workerd": "./dist/cache/index.js",
+      "node": "./dist/cache/index.js",
+      "default": "./dist/cache/index.js"
     }
   },
   "imports": {
