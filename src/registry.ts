@@ -1,4 +1,5 @@
 import { Effect, HashSet, Option, Schema } from "effect";
+import { ApplicationIntegrationType } from "effecord/model/application";
 import { GatewayEventBitSet, type GatewayEventTag } from "effecord/model/gateway";
 import type { CreateApplicationCommandBody } from "effecord/rest";
 import type { Invocation } from "#bot/invocation";
@@ -16,22 +17,33 @@ import {
   type PreAckMiddlewareProvides,
 } from "#bot/middleware";
 import type { SlashOptionError } from "#bot/options";
+import type { ActionRouteDefinition } from "#bot/action";
 import type {
-  ActionRouteDefinition,
-  AnyBotRoute,
   CommandDefaults,
+  CommandRegistration,
   CommandGroupRouteDefinition,
   CommandRouteDefinition,
   CommandRouteScope,
   CommandTrigger,
-  EventRouteDefinition,
   LeafCommandRouteDefinition,
-} from "#bot/primitives";
-import { CommandHierarchyError, RouteCollisionError, type CustomIdDecodeError } from "#errors";
+} from "#bot/command";
+import type { EventRouteDefinition } from "#bot/event";
+import type { AnyBotRoute } from "#bot/primitives";
+import {
+  CommandHierarchyError,
+  RouteCollisionError,
+  type CustomIdDecodeError,
+  type StaleInteractionError,
+} from "#errors";
 
 const isValidSlashCommandName = Schema.is(SlashCommandName);
 
 const MAX_CHILDREN_PER_GROUP = 25;
+
+export interface RegisteredCommandEntry {
+  readonly command: CreateApplicationCommandBody;
+  readonly registration: CommandRegistration;
+}
 
 export interface RouteRegistry<E = never, R = never> {
   readonly commands: ReadonlyMap<string, CommandRouteDefinition<E, R, R, CommandRouteScope, R>>;
@@ -50,7 +62,9 @@ export interface RouteRegistry<E = never, R = never> {
     name: string,
   ) => Option.Option<CommandGroupRouteDefinition<E, R, R, R>>;
   readonly findAction: (routeKey: string) => Option.Option<ActionRouteDefinition<E, R, never, R>>;
-  readonly toApplicationCommands: () => ReadonlyArray<CreateApplicationCommandBody>;
+  readonly toApplicationCommands: (
+    filter?: (entry: RegisteredCommandEntry) => boolean,
+  ) => ReadonlyArray<CreateApplicationCommandBody>;
   readonly requiredGatewayEvents: () => GatewayEventBitSet;
 }
 
@@ -136,11 +150,11 @@ const wrapActionRoute = <E, R, AckR, MwE, MwR>(
     execute: (invocation, rawParams, responders) =>
       globalPostAck.length === 0
         ? route.execute(invocation, rawParams, responders)
-        : runMiddlewareChain<Invocation, E | MwE | CustomIdDecodeError, R | MwR>(
-            globalPostAck,
-            invocation,
-            route.execute(invocation, rawParams, responders),
-          ),
+        : runMiddlewareChain<
+            Invocation,
+            E | MwE | CustomIdDecodeError | StaleInteractionError,
+            R | MwR
+          >(globalPostAck, invocation, route.execute(invocation, rawParams, responders)),
   };
 };
 
@@ -446,11 +460,36 @@ function makeRouteRegistry<
     ): Option.Option<ActionRouteDefinition<E | MwE, CombinedR, never, CombinedR>> =>
       Option.fromUndefinedOr(actions.get(routeKey));
 
-    const toApplicationCommands = (): ReadonlyArray<CreateApplicationCommandBody> => {
+    for (const source of registeredCommandSources) {
+      if (source.registration === "guild") {
+        const compiled = source.toCreateApplicationCommandBodies(commandDefaults);
+
+        for (const body of compiled) {
+          if (
+            body.integrationTypes !== undefined &&
+            body.integrationTypes.includes(ApplicationIntegrationType.enums.UserInstall)
+          ) {
+            return yield* new CommandHierarchyError({
+              path: source.name,
+              reason:
+                'Command registration "guild" cannot be combined with UserInstall integration type.',
+            });
+          }
+        }
+      }
+    }
+
+    const toApplicationCommands = (
+      filter?: (entry: RegisteredCommandEntry) => boolean,
+    ): ReadonlyArray<CreateApplicationCommandBody> => {
       const bodies: Array<CreateApplicationCommandBody> = [];
 
       for (const source of registeredCommandSources) {
-        bodies.push(...source.toCreateApplicationCommandBodies(commandDefaults));
+        for (const command of source.toCreateApplicationCommandBodies(commandDefaults)) {
+          if (filter === undefined || filter({ command, registration: source.registration })) {
+            bodies.push(command);
+          }
+        }
       }
 
       return bodies;

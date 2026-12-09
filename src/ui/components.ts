@@ -1,4 +1,5 @@
 import { Option, Predicate } from "effect";
+import type { ButtonCustomId, ModalCustomId, SelectCustomId } from "#custom-id/codec";
 import type { KnownChannelType } from "effecord/model/channel";
 import type {
   AllowedMentions,
@@ -62,7 +63,7 @@ type LabelOrEmoji =
 
 export type InteractiveButtonProps = LabelOrEmoji & {
   readonly style?: InteractiveButtonStyle;
-  readonly customId: string;
+  readonly customId: ButtonCustomId;
   readonly url?: never;
   readonly skuId?: never;
   readonly disabled?: boolean;
@@ -120,7 +121,7 @@ export const Button = (props: ButtonProps): ButtonNode =>
   });
 
 export interface StringSelectProps {
-  readonly customId: string;
+  readonly customId: SelectCustomId<"string">;
   readonly options: ReadonlyArray<SelectOptionInput>;
   readonly placeholder?: string;
   readonly minValues?: number;
@@ -149,7 +150,7 @@ export const StringSelect = (props: StringSelectProps): StringSelectNode =>
   });
 
 export interface UserSelectProps {
-  readonly customId: string;
+  readonly customId: SelectCustomId<"user">;
   readonly placeholder?: string;
   readonly defaultValues?: ReadonlyArray<SelectDefaultValue>;
   readonly minValues?: number;
@@ -170,7 +171,7 @@ export const UserSelect = (props: UserSelectProps): UserSelectNode =>
   });
 
 export interface RoleSelectProps {
-  readonly customId: string;
+  readonly customId: SelectCustomId<"role">;
   readonly placeholder?: string;
   readonly defaultValues?: ReadonlyArray<SelectDefaultValue>;
   readonly minValues?: number;
@@ -191,7 +192,7 @@ export const RoleSelect = (props: RoleSelectProps): RoleSelectNode =>
   });
 
 export interface ChannelSelectProps {
-  readonly customId: string;
+  readonly customId: SelectCustomId<"channel">;
   readonly channelTypes?: ReadonlyArray<KnownChannelType>;
   readonly placeholder?: string;
   readonly defaultValues?: ReadonlyArray<SelectDefaultValue>;
@@ -214,7 +215,7 @@ export const ChannelSelect = (props: ChannelSelectProps): ChannelSelectNode =>
   });
 
 export interface MentionableSelectProps {
-  readonly customId: string;
+  readonly customId: SelectCustomId<"mentionable">;
   readonly placeholder?: string;
   readonly defaultValues?: ReadonlyArray<SelectDefaultValue>;
   readonly minValues?: number;
@@ -258,7 +259,7 @@ export const TextInput = (props: TextInputProps): TextInputNode =>
   });
 
 export interface ModalProps {
-  readonly customId: string;
+  readonly customId: ModalCustomId;
   readonly title: string;
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }

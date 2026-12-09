@@ -1,9 +1,12 @@
 import { Effect, HashSet, Layer, ManagedRuntime, Option } from "effect";
+import type { HttpRouter } from "effect/http";
 import {
   WebFetchHandler,
   type WebFetchExecutionContext,
   type WorkerFetchExport,
 } from "effecord/interactions";
+import type { AllowedMentions } from "effecord/model/message";
+import type { CommandDefaults } from "#bot/command";
 import type { Invocation } from "#bot/invocation";
 import { InteractionDispatcher, type DispatcherOptions, type ErrorFormatter } from "#bot/lifecycle";
 import type {
@@ -16,9 +19,12 @@ import type {
 } from "#bot/middleware";
 import type {
   AnyPlugin,
+  AnyPluginSpec,
   DisallowRespondersInMiddleware,
   PluginAutoMwProvides,
   PluginDefinition,
+  PluginHttpE,
+  PluginHttpR,
   PluginLayerE,
   PluginLayerR,
   PluginMiddlewareTuple,
@@ -31,8 +37,10 @@ import type {
   PluginRouteAutoR,
   PluginRouteE,
   PluginRouteR,
+  PluginRpcGroup,
 } from "#bot/plugin";
-import type { AnyBotRoute, CommandDefaults } from "#bot/primitives";
+import type { AnyBotRoute } from "#bot/primitives";
+import { DEFAULT_ALLOWED_MENTIONS } from "#bot/responders";
 import {
   PluginCollisionError,
   type CommandHierarchyError,
@@ -55,6 +63,7 @@ export interface ConducordMakeOptions<
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
+  readonly defaultAllowedMentions?: AllowedMentions | undefined;
   readonly onError?: ErrorFormatter<E | MiddlewareError<NoInfer<Mws>[number]>>;
 }
 
@@ -75,23 +84,13 @@ export interface ConducordMakeWithPluginsOptions<
     ReadonlyArray<
       PluginDefinition<
         string,
-        unknown,
-        unknown,
-        never,
-        unknown,
-        AppR | PluginProvides<NoInfer<Plugins>[number]>,
-        unknown,
-        unknown,
-        unknown,
-        unknown,
-        unknown,
-        unknown,
-        unknown
+        AnyPluginSpec & { readonly layerR: AppR | PluginProvides<NoInfer<Plugins>[number]> }
       >
     >;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
+  readonly defaultAllowedMentions?: AllowedMentions | undefined;
   readonly onError?: ErrorFormatter<
     | E
     | PluginRouteE<NoInfer<Plugins>[number]>
@@ -100,33 +99,32 @@ export interface ConducordMakeWithPluginsOptions<
   >;
 }
 
-export interface ConducordApp<E = never, RouteR = never, AppR = never, AppE = never> {
+export interface ConducordApp<
+  E = never,
+  RouteR = never,
+  AppR = never,
+  AppE = never,
+  HttpR = never,
+  HttpE = never,
+> {
   readonly kind: "ConducordApp";
   readonly registry: RouteRegistry<E, RouteR>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly onError: Option.Option<ErrorFormatter<E>>;
+  readonly defaultAllowedMentions: Option.Option<AllowedMentions>;
+  readonly rpcGroups: ReadonlyArray<PluginRpcGroup>;
+  readonly rawRoutes: ReadonlyArray<HttpRouter.Route<HttpE, HttpR>>;
 }
+
+export const normalizeHttpPath = (path: string): string =>
+  path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
 function pluginLayersOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
   plugins: Plugins,
 ): ReadonlyArray<Layer.Layer<never, PluginLayerE<Plugins[number]>, PluginLayerR<Plugins[number]>>>;
 function pluginLayersOf<LayerE, LayerR>(
   plugins: ReadonlyArray<
-    PluginDefinition<
-      string,
-      unknown,
-      unknown,
-      never,
-      LayerE,
-      LayerR,
-      unknown,
-      unknown,
-      unknown,
-      unknown,
-      unknown,
-      unknown,
-      unknown
-    >
+    PluginDefinition<string, AnyPluginSpec & { readonly layerE: LayerE; readonly layerR: LayerR }>
   >,
 ): ReadonlyArray<Layer.Layer<never, LayerE, LayerR>> {
   return plugins.map((plugin) => plugin.layer);
@@ -146,18 +144,12 @@ function pluginRoutesOf<RouteE, RouteR, RouteAckR, RouteAutoR>(
   plugins: ReadonlyArray<
     PluginDefinition<
       string,
-      RouteE,
-      RouteR,
-      never,
-      unknown,
-      unknown,
-      unknown,
-      unknown,
-      unknown,
-      RouteAckR,
-      unknown,
-      unknown,
-      RouteAutoR
+      AnyPluginSpec & {
+        readonly routeE: RouteE;
+        readonly routeR: RouteR;
+        readonly routeAckR: RouteAckR;
+        readonly routeAutoR: RouteAutoR;
+      }
     >
   >,
 ): ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR, RouteAutoR>> {
@@ -169,24 +161,21 @@ function pluginMiddlewareOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
 ): ReadonlyArray<AnyMiddleware<Invocation, PluginMwE<Plugins[number]>, PluginMwR<Plugins[number]>>>;
 function pluginMiddlewareOf<MwE, MwR>(
   plugins: ReadonlyArray<
-    PluginDefinition<
-      string,
-      unknown,
-      unknown,
-      never,
-      unknown,
-      unknown,
-      MwE,
-      MwR,
-      unknown,
-      unknown,
-      unknown,
-      unknown,
-      unknown
-    >
+    PluginDefinition<string, AnyPluginSpec & { readonly mwE: MwE; readonly mwR: MwR }>
   >,
 ): ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> {
   return plugins.flatMap((plugin) => plugin.middleware);
+}
+
+function pluginRawRoutesOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
+  plugins: Plugins,
+): ReadonlyArray<HttpRouter.Route<PluginHttpE<Plugins[number]>, PluginHttpR<Plugins[number]>>>;
+function pluginRawRoutesOf<HttpE, HttpR>(
+  plugins: ReadonlyArray<
+    PluginDefinition<string, AnyPluginSpec & { readonly httpE: HttpE; readonly httpR: HttpR }>
+  >,
+): ReadonlyArray<HttpRouter.Route<HttpE, HttpR>> {
+  return plugins.flatMap((plugin) => plugin.rawRoutes);
 }
 
 function composePluginLayers<const Plugins extends ReadonlyArray<AnyPlugin>, AppR, AppE>(
@@ -440,7 +429,9 @@ function makeConducord<
     | PluginMwR<Plugins[number]>
     | MiddlewareRequirements<Mws[number]>,
     AppR | PluginProvides<Plugins[number]>,
-    AppE | PluginLayerE<Plugins[number]>
+    AppE | PluginLayerE<Plugins[number]>,
+    PluginHttpR<Plugins[number]>,
+    PluginHttpE<Plugins[number]>
   >,
   RouteCollisionError | CommandHierarchyError | PluginCollisionError
 >;
@@ -499,11 +490,18 @@ function makeConducord<
       | PluginMwR<Plugins[number]>
       | MiddlewareRequirements<Mws[number]>,
       AppR | PluginProvides<Plugins[number]>,
-      AppE | PluginLayerE<Plugins[number]>
+      AppE | PluginLayerE<Plugins[number]>,
+      PluginHttpR<Plugins[number]>,
+      PluginHttpE<Plugins[number]>
     >,
   RouteCollisionError | CommandHierarchyError | PluginCollisionError
 > {
   const commandDefaults = Option.fromUndefinedOr(options.commandDefaults);
+
+  const defaultAllowedMentions: Option.Option<AllowedMentions> =
+    "defaultAllowedMentions" in options
+      ? Option.fromUndefinedOr(options.defaultAllowedMentions)
+      : Option.some(DEFAULT_ALLOWED_MENTIONS);
 
   const appMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = Option.getOrElse(
     Option.fromUndefinedOr(options.middleware),
@@ -511,6 +509,9 @@ function makeConducord<
   );
 
   if (!hasPlugins(options)) {
+    const emptyRpcGroups: ReadonlyArray<PluginRpcGroup> = [];
+    const emptyRawRoutes: ReadonlyArray<HttpRouter.Route<never, never>> = [];
+
     return buildRegistryWithMiddleware<E, RouteR, RouteAckR, RouteAutoR, MwE, MwR, Mws>(
       options.routes,
       appMiddleware,
@@ -521,6 +522,9 @@ function makeConducord<
         registry,
         appLayer: options.appLayer,
         onError: Option.fromUndefinedOr(options.onError),
+        defaultAllowedMentions,
+        rpcGroups: emptyRpcGroups,
+        rawRoutes: emptyRawRoutes,
       })),
     );
   }
@@ -529,6 +533,9 @@ function makeConducord<
 
   return Effect.gen(function* () {
     let seenNames = HashSet.empty<string>();
+    let seenRpcTags = HashSet.empty<string>();
+    let seenRawRoutes = HashSet.empty<string>();
+    const rpcGroups: Array<PluginRpcGroup> = [];
 
     for (const plugin of plugins) {
       if (HashSet.has(seenNames, plugin.name)) {
@@ -539,7 +546,39 @@ function makeConducord<
       }
 
       seenNames = HashSet.add(seenNames, plugin.name);
+
+      if (Option.isSome(plugin.rpcGroup)) {
+        const group = plugin.rpcGroup.value;
+
+        for (const tag of group.requests.keys()) {
+          if (HashSet.has(seenRpcTags, tag)) {
+            return yield* new PluginCollisionError({
+              pluginName: plugin.name,
+              message: `Duplicate RPC request tag "${tag}" in plugin "${plugin.name}".`,
+            });
+          }
+
+          seenRpcTags = HashSet.add(seenRpcTags, tag);
+        }
+
+        rpcGroups.push(group);
+      }
+
+      for (const route of plugin.rawRoutes) {
+        const routeKey = `${route.method.toUpperCase()} ${normalizeHttpPath(route.path)}`;
+
+        if (HashSet.has(seenRawRoutes, routeKey)) {
+          return yield* new PluginCollisionError({
+            pluginName: plugin.name,
+            message: `Duplicate HTTP route "${routeKey}" in plugin "${plugin.name}".`,
+          });
+        }
+
+        seenRawRoutes = HashSet.add(seenRawRoutes, routeKey);
+      }
     }
+
+    const rawRoutes = pluginRawRoutesOf(plugins);
 
     const mergedRoutes: ReadonlyArray<
       AnyBotRoute<
@@ -572,6 +611,9 @@ function makeConducord<
       registry,
       appLayer,
       onError: Option.fromUndefinedOr(options.onError),
+      defaultAllowedMentions,
+      rpcGroups,
+      rawRoutes,
     };
   });
 }
@@ -580,22 +622,24 @@ export const Conducord = {
   make: makeConducord,
 } as const;
 
-interface WorkerHandlerBaseOptions<Env> {
+export interface WorkerHandlerBaseOptions<Env> {
   readonly publicKey: string | ((env: Env) => string);
   readonly interactionsPath?: string;
   readonly autocompleteTimeoutMs?: number;
 }
 
 type WorkerHandlerNoRequestLayerArgs<Env, E, AppR, AppE> = readonly [
-  app: ConducordApp<E, AppR, AppR, AppE>,
+  app: ConducordApp<E, AppR, AppR, AppE, unknown, unknown>,
   options: WorkerHandlerBaseOptions<Env> & {
+    readonly memoMap?: Layer.MemoMap;
     readonly requestLayer?: undefined;
   },
 ];
 
 type WorkerHandlerWithRequestLayerArgs<Env, E, AppR, AppE, ReqR, ReqE> = readonly [
-  app: ConducordApp<E, AppR | ReqR, AppR, AppE>,
+  app: ConducordApp<E, AppR | ReqR, AppR, AppE, unknown, unknown>,
   options: WorkerHandlerBaseOptions<Env> & {
+    readonly memoMap?: Layer.MemoMap;
     readonly requestLayer: (
       request: Request,
       env: Env,
@@ -614,17 +658,124 @@ const hasRequestLayer = <Env, E, AppR, AppE, ReqR, ReqE>(
 const buildWorkerDispatcherOptions = <E>(
   onError: Option.Option<ErrorFormatter<E>>,
   autocompleteTimeoutMs: Option.Option<number>,
+  defaultAllowedMentions: Option.Option<AllowedMentions>,
 ): DispatcherOptions<E> => {
+  const base: DispatcherOptions<E> = {
+    defaultAllowedMentions,
+  };
+
   const timeoutPart = Option.match(autocompleteTimeoutMs, {
-    onNone: () => ({}),
-    onSome: (timeout) => ({ autocompleteTimeoutMs: timeout }),
+    onNone: () => base,
+    onSome: (timeout) => ({ ...base, autocompleteTimeoutMs: timeout }),
   });
 
   return Option.match(onError, {
     onNone: () => timeoutPart,
-    onSome: (formatter) => ({ onError: formatter, ...timeoutPart }),
+    onSome: (formatter) => ({ ...timeoutPart, onError: formatter }),
   });
 };
+
+export interface DiscordWorkerFetchHandle<Env> extends WorkerFetchExport<Env> {
+  readonly ready: () => Promise<void>;
+  readonly dispose: () => Promise<void>;
+}
+
+export function makeDiscordWorkerFetch<Env = unknown, E = never, AppR = never, AppE = never>(
+  app: ConducordApp<E, AppR, AppR, AppE, unknown, unknown>,
+  options: WorkerHandlerBaseOptions<Env> & {
+    readonly memoMap?: Layer.MemoMap;
+    readonly requestLayer?: undefined;
+  },
+): DiscordWorkerFetchHandle<Env>;
+export function makeDiscordWorkerFetch<
+  Env = unknown,
+  E = never,
+  AppR = never,
+  AppE = never,
+  ReqR = never,
+  ReqE = never,
+>(
+  app: ConducordApp<E, AppR | ReqR, AppR, AppE, unknown, unknown>,
+  options: WorkerHandlerBaseOptions<Env> & {
+    readonly memoMap?: Layer.MemoMap;
+    readonly requestLayer: (
+      request: Request,
+      env: Env,
+      executionCtx?: WebFetchExecutionContext,
+    ) => Layer.Layer<ReqR, ReqE, AppR>;
+  },
+): DiscordWorkerFetchHandle<Env>;
+export function makeDiscordWorkerFetch<
+  Env = unknown,
+  E = never,
+  AppR = never,
+  AppE = never,
+  ReqR = never,
+  ReqE = never,
+>(
+  ...args:
+    | WorkerHandlerNoRequestLayerArgs<Env, E, AppR, AppE>
+    | WorkerHandlerWithRequestLayerArgs<Env, E, AppR, AppE, ReqR, ReqE>
+): DiscordWorkerFetchHandle<Env> {
+  if (hasRequestLayer(args)) {
+    const [app, options] = args;
+
+    const runtime =
+      options.memoMap !== undefined
+        ? ManagedRuntime.make(app.appLayer, { memoMap: options.memoMap })
+        : ManagedRuntime.make(app.appLayer);
+
+    const dispatcher = InteractionDispatcher.make(
+      app.registry,
+      buildWorkerDispatcherOptions(
+        app.onError,
+        Option.fromUndefinedOr(options.autocompleteTimeoutMs),
+        app.defaultAllowedMentions,
+      ),
+    );
+
+    const workerExport = WebFetchHandler.worker({
+      publicKey: options.publicKey,
+      router: dispatcher,
+      runtime,
+      requestLayer: options.requestLayer,
+    });
+
+    return {
+      fetch: workerExport.fetch,
+      ready: () => runtime.runPromise(Effect.void),
+      dispose: () => runtime.dispose(),
+    };
+  }
+
+  const [app, options] = args;
+
+  const runtime =
+    options.memoMap !== undefined
+      ? ManagedRuntime.make(app.appLayer, { memoMap: options.memoMap })
+      : ManagedRuntime.make(app.appLayer);
+
+  const dispatcher = InteractionDispatcher.make(
+    app.registry,
+    buildWorkerDispatcherOptions(
+      app.onError,
+      Option.fromUndefinedOr(options.autocompleteTimeoutMs),
+      app.defaultAllowedMentions,
+    ),
+  );
+
+  const workerExport = WebFetchHandler.worker({
+    publicKey: options.publicKey,
+    router: dispatcher,
+    runtime,
+  });
+
+  return {
+    fetch: workerExport.fetch,
+    ready: () => runtime.runPromise(Effect.void),
+    dispose: () => runtime.dispose(),
+  };
+}
 
 const applyInteractionsPath = <Env>(
   workerExport: WorkerFetchExport<Env>,
@@ -646,7 +797,7 @@ const applyInteractionsPath = <Env>(
   });
 
 function makeWorkerHandler<Env = unknown, E = never, AppR = never, AppE = never>(
-  app: ConducordApp<E, AppR, AppR, AppE>,
+  app: ConducordApp<E, AppR, AppR, AppE, unknown, unknown>,
   options: WorkerHandlerBaseOptions<Env> & {
     readonly requestLayer?: undefined;
   },
@@ -660,7 +811,7 @@ function makeWorkerHandler<
   ReqR = never,
   ReqE = never,
 >(
-  app: ConducordApp<E, AppR | ReqR, AppR, AppE>,
+  app: ConducordApp<E, AppR | ReqR, AppR, AppE, unknown, unknown>,
   options: WorkerHandlerBaseOptions<Env> & {
     readonly requestLayer: (
       request: Request,
@@ -684,44 +835,15 @@ function makeWorkerHandler<
 ): WorkerFetchExport<Env> {
   if (hasRequestLayer(args)) {
     const [app, options] = args;
-    const runtime = ManagedRuntime.make(app.appLayer);
+    const workerHandle = makeDiscordWorkerFetch(app, options);
 
-    const dispatcher = InteractionDispatcher.make(
-      app.registry,
-      buildWorkerDispatcherOptions(
-        app.onError,
-        Option.fromUndefinedOr(options.autocompleteTimeoutMs),
-      ),
-    );
-
-    const workerExport = WebFetchHandler.worker({
-      publicKey: options.publicKey,
-      router: dispatcher,
-      runtime,
-      requestLayer: options.requestLayer,
-    });
-
-    return applyInteractionsPath(workerExport, Option.fromUndefinedOr(options.interactionsPath));
+    return applyInteractionsPath(workerHandle, Option.fromUndefinedOr(options.interactionsPath));
   }
 
   const [app, options] = args;
-  const runtime = ManagedRuntime.make(app.appLayer);
+  const workerHandle = makeDiscordWorkerFetch(app, options);
 
-  const dispatcher = InteractionDispatcher.make(
-    app.registry,
-    buildWorkerDispatcherOptions(
-      app.onError,
-      Option.fromUndefinedOr(options.autocompleteTimeoutMs),
-    ),
-  );
-
-  const workerExport = WebFetchHandler.worker({
-    publicKey: options.publicKey,
-    router: dispatcher,
-    runtime,
-  });
-
-  return applyInteractionsPath(workerExport, Option.fromUndefinedOr(options.interactionsPath));
+  return applyInteractionsPath(workerHandle, Option.fromUndefinedOr(options.interactionsPath));
 }
 
 export const WorkerHandler = {

@@ -2,6 +2,7 @@ import { Data, Option, type HashMap } from "effect";
 import type {
   ResolvedAttachmentOption,
   ResolvedChannelOption,
+  ResolvedMember,
   ResolvedMentionableOption,
   ResolvedRoleOption,
   ResolvedUserOption,
@@ -16,8 +17,8 @@ import {
   type MessageComponentInteraction,
   type ModalSubmitInteraction,
 } from "effecord/model/interaction";
-import type { MessageId } from "effecord/model/message";
-import type { UserId } from "effecord/model/user";
+import type { Message, MessageId } from "effecord/model/message";
+import type { User, UserId } from "effecord/model/user";
 
 export type SlashOptionValue = Data.TaggedEnum<{
   readonly String: { readonly value: string };
@@ -75,6 +76,8 @@ export type Invocation = Data.TaggedEnum<{
     readonly context: Option.Option<InteractionContextType>;
     readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
     readonly targetId: UserId;
+    readonly targetUser: User;
+    readonly targetMember: Option.Option<ResolvedMember>;
   };
   readonly MessageMenuInvocation: {
     readonly interaction: ApplicationCommandInteraction;
@@ -83,6 +86,7 @@ export type Invocation = Data.TaggedEnum<{
     readonly context: Option.Option<InteractionContextType>;
     readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
     readonly targetId: MessageId;
+    readonly targetMessage: Message;
   };
   readonly ComponentInvocation: {
     readonly interaction: MessageComponentInteraction;

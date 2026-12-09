@@ -9,7 +9,7 @@ export interface TemplateFile {
   readonly content: string;
 }
 
-export const CONDUCORD_VERSION = "^0.3.0";
+export const CONDUCORD_VERSION = "^0.4.0";
 export const EFFECT_VERSION = "^4.2.0";
 export const EFFECORD_VERSION = "github:Darkiee12/effecord#main";
 export const OXLINT_VERSION = "1.96.0";
@@ -51,7 +51,7 @@ export const renderHelloAction = (): string =>
     'import { Action, UpdateResponder } from "conducord";',
     'import { Message, TextDisplay, Ui } from "conducord/ui";',
     "",
-    "export default Action.make({",
+    "export default Action.button({",
     '  id: "hello",',
     '  ackPolicy: "Immediate",',
     "  handler: () =>",
@@ -83,7 +83,7 @@ export const renderPingCommand = (): string =>
     "  handler: () =>",
     "    Effect.gen(function* () {",
     "      const responder = yield* InitialResponder;",
-    "      const customId = yield* helloAction.link([]);",
+    "      const customId = yield* helloAction.customId([]);",
     "",
     "      const payload = yield* Ui.serialize(",
     "        <Message>",

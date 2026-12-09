@@ -156,7 +156,7 @@ const formatDesiredList = (commands: ReadonlyArray<CreateApplicationCommandBody>
   return commands.map((cmd) => `+ ${cmd.name}`).join("\n");
 };
 
-export const CommandSync = {
+export const CommandSyncCli = {
   formatDiff: (diff: CommandSyncDiff): string => {
     const lines: Array<string> = [];
 
@@ -300,7 +300,7 @@ export const CommandSync = {
           updated: syncResult.updated,
           dryRun: false,
           scope,
-          summary: CommandSync.formatDiff(syncResult.diff),
+          summary: CommandSyncCli.formatDiff(syncResult.diff),
         };
       }
 
@@ -319,7 +319,7 @@ export const CommandSync = {
         updated: syncResult.updated,
         dryRun: false,
         scope,
-        summary: CommandSync.formatDiff(syncResult.diff),
+        summary: CommandSyncCli.formatDiff(syncResult.diff),
       };
     }),
 

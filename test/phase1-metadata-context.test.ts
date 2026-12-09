@@ -17,7 +17,7 @@ import {
   InteractionDispatcher,
   Middleware,
   Plugin,
-  PreconditionError,
+  GuardError,
   RouteRegistry,
 } from "../src/index";
 
@@ -198,9 +198,10 @@ describe("Phase 1 command metadata, commandDefaults, app middleware, and Invocat
 
           trace.push(`handler:${tag.label}`);
 
-          return yield* new PreconditionError({
+          return yield* new GuardError({
             code: "missing_mod_role",
             message: "Moderator role required",
+            retryAfterMs: Option.none(),
           });
         }),
     });
@@ -225,7 +226,7 @@ describe("Phase 1 command metadata, commandDefaults, app middleware, and Invocat
 
           const squashed = Cause.squash(cause);
 
-          return squashed instanceof PreconditionError ? squashed.message : "Unexpected error";
+          return squashed instanceof GuardError ? squashed.message : "Unexpected error";
         },
       }),
     );

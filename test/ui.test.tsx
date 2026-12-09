@@ -1,3 +1,4 @@
+import { CustomId } from "../src/index";
 import { describe, expect, it } from "bun:test";
 import { Cause, Effect, Exit, Option, Predicate, Schema } from "effect";
 import { KnownChannelType } from "effecord/model/channel";
@@ -36,13 +37,17 @@ describe("conducord/ui TSX runtime and serializer", () => {
     const view = (
       <>
         <ActionRow>
-          <Button style="primary" customId="c1:approve:1" label="Approve" />
-          <Button style="danger" customId="c1:reject:1" label="Reject" />
+          <Button
+            style="primary"
+            customId={CustomId.unsafeButton("c1:approve:1")}
+            label="Approve"
+          />
+          <Button style="danger" customId={CustomId.unsafeButton("c1:reject:1")} label="Reject" />
           <Button style="link" url="https://example.com" label="Docs" />
         </ActionRow>
         <ActionRow>
           <StringSelect
-            customId="c1:region"
+            customId={CustomId.unsafeSelect("c1:region")}
             placeholder="Pick a region"
             options={[
               { label: "Singapore", value: "sgp" },
@@ -51,7 +56,10 @@ describe("conducord/ui TSX runtime and serializer", () => {
           />
         </ActionRow>
         <ActionRow>
-          <UserSelect customId="c1:assignee" placeholder="Assign moderator" />
+          <UserSelect
+            customId={CustomId.unsafeSelect("c1:assignee")}
+            placeholder="Assign moderator"
+          />
         </ActionRow>
       </>
     );
@@ -67,7 +75,15 @@ describe("conducord/ui TSX runtime and serializer", () => {
   it("serializes Components v2 trees and emits IS_COMPONENTS_V2 flag", async () => {
     const view = (
       <Container accentColor={0x5865f2}>
-        <Section accessory={<Button style="secondary" customId="c1:refresh" label="Refresh" />}>
+        <Section
+          accessory={
+            <Button
+              style="secondary"
+              customId={CustomId.unsafeButton("c1:refresh")}
+              label="Refresh"
+            />
+          }
+        >
           <TextDisplay content="Server status: healthy" />
         </Section>
         <Separator divider spacing="small" />
@@ -75,7 +91,7 @@ describe("conducord/ui TSX runtime and serializer", () => {
           items={[{ url: "https://example.com/chart.png", description: "Latency chart" }]}
         />
         <ActionRow>
-          <Button style="success" customId="c1:ack" label="Acknowledge" />
+          <Button style="success" customId={CustomId.unsafeButton("c1:ack")} label="Acknowledge" />
         </ActionRow>
       </Container>
     );
@@ -99,7 +115,7 @@ describe("conducord/ui TSX runtime and serializer", () => {
 
   it("serializes Modal with TextInput children", async () => {
     const modalView = (
-      <Modal customId="c1:feedback" title="Send Feedback">
+      <Modal customId={CustomId.unsafeModal("c1:feedback")} title="Send Feedback">
         <TextInput customId="summary" label="Summary" style="short" required />
         <TextInput customId="details" label="Details" style="paragraph" maxLength={500} />
       </Modal>
@@ -116,22 +132,22 @@ describe("conducord/ui TSX runtime and serializer", () => {
     const sixRows = (
       <>
         <ActionRow>
-          <Button customId="r1" label="1" />
+          <Button customId={CustomId.unsafeButton("r1")} label="1" />
         </ActionRow>
         <ActionRow>
-          <Button customId="r2" label="2" />
+          <Button customId={CustomId.unsafeButton("r2")} label="2" />
         </ActionRow>
         <ActionRow>
-          <Button customId="r3" label="3" />
+          <Button customId={CustomId.unsafeButton("r3")} label="3" />
         </ActionRow>
         <ActionRow>
-          <Button customId="r4" label="4" />
+          <Button customId={CustomId.unsafeButton("r4")} label="4" />
         </ActionRow>
         <ActionRow>
-          <Button customId="r5" label="5" />
+          <Button customId={CustomId.unsafeButton("r5")} label="5" />
         </ActionRow>
         <ActionRow>
-          <Button customId="r6" label="6" />
+          <Button customId={CustomId.unsafeButton("r6")} label="6" />
         </ActionRow>
       </>
     );
@@ -146,12 +162,12 @@ describe("conducord/ui TSX runtime and serializer", () => {
 
     const sixButtons = (
       <ActionRow>
-        <Button customId="b1" label="1" />
-        <Button customId="b2" label="2" />
-        <Button customId="b3" label="3" />
-        <Button customId="b4" label="4" />
-        <Button customId="b5" label="5" />
-        <Button customId="b6" label="6" />
+        <Button customId={CustomId.unsafeButton("b1")} label="1" />
+        <Button customId={CustomId.unsafeButton("b2")} label="2" />
+        <Button customId={CustomId.unsafeButton("b3")} label="3" />
+        <Button customId={CustomId.unsafeButton("b4")} label="4" />
+        <Button customId={CustomId.unsafeButton("b5")} label="5" />
+        <Button customId={CustomId.unsafeButton("b6")} label="6" />
       </ActionRow>
     );
 
@@ -165,8 +181,8 @@ describe("conducord/ui TSX runtime and serializer", () => {
 
     const mixedRow = (
       <ActionRow>
-        <Button customId="m1" label="Click" />
-        <UserSelect customId="m2" />
+        <Button customId={CustomId.unsafeButton("m1")} label="Click" />
+        <UserSelect customId={CustomId.unsafeSelect("m2")} />
       </ActionRow>
     );
 
@@ -180,8 +196,8 @@ describe("conducord/ui TSX runtime and serializer", () => {
 
     const duplicateIds = (
       <ActionRow>
-        <Button customId="dup:1" label="First" />
-        <Button customId="dup:1" label="Second" />
+        <Button customId={CustomId.unsafeButton("dup:1")} label="First" />
+        <Button customId={CustomId.unsafeButton("dup:1")} label="Second" />
       </ActionRow>
     );
 
@@ -213,8 +229,8 @@ describe("conducord/ui TSX runtime and serializer", () => {
   it("enforces discriminated ButtonProps variants and preserves v0.1 link shorthand", async () => {
     const validButtons = (
       <ActionRow>
-        <Button customId="btn:default" label="Default Primary" />
-        <Button customId="btn:emoji" emoji="🔥" />
+        <Button customId={CustomId.unsafeButton("btn:default")} label="Default Primary" />
+        <Button customId={CustomId.unsafeButton("btn:emoji")} emoji="🔥" />
         <Button url="https://example.com/docs" label="Docs" />
         <Button style="link" url="https://example.com/blog" emoji="📰" />
         <Button style="premium" skuId="123456789012345678" />
@@ -226,7 +242,7 @@ describe("conducord/ui TSX runtime and serializer", () => {
 
     const checkInvalidButtonTypes = () => {
       // @ts-expect-error link button cannot accept customId
-      const badLink = <Button style="link" customId="x" label="bad" />;
+      const badLink = <Button style="link" customId={CustomId.unsafeButton("x")} label="bad" />;
       // @ts-expect-error premium button cannot accept label
       const badPremium = <Button style="premium" skuId="123" label="bad" />;
       // @ts-expect-error interactive button cannot accept url
@@ -247,14 +263,22 @@ describe("conducord/ui TSX runtime and serializer", () => {
     const view = (
       <>
         <ActionRow>
-          <UserSelect customId="sel:user" defaultValues={[defaultUser]} required />
+          <UserSelect
+            customId={CustomId.unsafeSelect("sel:user")}
+            defaultValues={[defaultUser]}
+            required
+          />
         </ActionRow>
         <ActionRow>
-          <RoleSelect customId="sel:role" placeholder="Pick roles" defaultValues={[defaultRole]} />
+          <RoleSelect
+            customId={CustomId.unsafeSelect("sel:role")}
+            placeholder="Pick roles"
+            defaultValues={[defaultRole]}
+          />
         </ActionRow>
         <ActionRow>
           <ChannelSelect
-            customId="sel:channel"
+            customId={CustomId.unsafeSelect("sel:channel")}
             channelTypes={[KnownChannelType.enums.GuildText, KnownChannelType.enums.GuildVoice]}
             defaultValues={[defaultChannel]}
             minValues={1}
@@ -263,7 +287,11 @@ describe("conducord/ui TSX runtime and serializer", () => {
           />
         </ActionRow>
         <ActionRow>
-          <MentionableSelect customId="sel:mention" placeholder="Pick target" disabled />
+          <MentionableSelect
+            customId={CustomId.unsafeSelect("sel:mention")}
+            placeholder="Pick target"
+            disabled
+          />
         </ActionRow>
       </>
     );
@@ -275,10 +303,10 @@ describe("conducord/ui TSX runtime and serializer", () => {
     const duplicateSelects = (
       <>
         <ActionRow>
-          <RoleSelect customId="sel:dup" />
+          <RoleSelect customId={CustomId.unsafeSelect("sel:dup")} />
         </ActionRow>
         <ActionRow>
-          <ChannelSelect customId="sel:dup" />
+          <ChannelSelect customId={CustomId.unsafeSelect("sel:dup")} />
         </ActionRow>
       </>
     );
@@ -319,9 +347,9 @@ describe("conducord/ui TSX runtime and serializer", () => {
     const validView = (
       <>
         <ActionRow>
-          <Button customId="em:1" label="Fire" emoji="🔥" />
+          <Button customId={CustomId.unsafeButton("em:1")} label="Fire" emoji="🔥" />
           <Button
-            customId="em:2"
+            customId={CustomId.unsafeButton("em:2")}
             label="Custom"
             emoji={{ id: "123456789012345678", name: "spark", animated: true }}
           />
@@ -329,7 +357,7 @@ describe("conducord/ui TSX runtime and serializer", () => {
         </ActionRow>
         <ActionRow>
           <StringSelect
-            customId="em:select"
+            customId={CustomId.unsafeSelect("em:select")}
             required
             options={[
               { label: "Fast", value: "fast", emoji: "⚡" },
@@ -349,7 +377,11 @@ describe("conducord/ui TSX runtime and serializer", () => {
 
     const invalidButtonEmoji = (
       <ActionRow>
-        <Button customId="em:bad" label="Bad" emoji={{ id: "not-a-snowflake", name: "bad" }} />
+        <Button
+          customId={CustomId.unsafeButton("em:bad")}
+          label="Bad"
+          emoji={{ id: "not-a-snowflake", name: "bad" }}
+        />
       </ActionRow>
     );
 
@@ -364,7 +396,7 @@ describe("conducord/ui TSX runtime and serializer", () => {
     const invalidSelectEmoji = (
       <ActionRow>
         <StringSelect
-          customId="em:bad-select"
+          customId={CustomId.unsafeSelect("em:bad-select")}
           options={[{ label: "Bad", value: "bad", emoji: { id: "abc" } }]}
         />
       </ActionRow>
@@ -421,7 +453,7 @@ describe("conducord/ui TSX runtime and serializer", () => {
     const classicMsg = (
       <Message content="Choose an option" ephemeral tts>
         <ActionRow>
-          <Button customId="msg:ok" label="OK" />
+          <Button customId={CustomId.unsafeButton("msg:ok")} label="OK" />
         </ActionRow>
       </Message>
     );

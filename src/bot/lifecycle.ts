@@ -18,6 +18,7 @@ import {
 import { isMessageBuilder } from "effecord/builders";
 import {
   InteractionFollowup,
+  MissingCommandTargetError,
   InteractionResponse,
   isMultipartInteractionResponse,
   type FollowupEditInput,
@@ -43,7 +44,9 @@ import {
   type ModalSubmitInteraction,
   type ResolvedData,
 } from "effecord/model/interaction";
+import type { AllowedMentions } from "effecord/model/message";
 import { DiscordRest, type CreateInteractionResponseBody, type UploadFile } from "effecord/rest";
+import { actionKindLabel, selectKindComponentType, type ActionKind } from "#bot/action";
 import {
   Invocation,
   invocationInstallMetadata,
@@ -52,17 +55,16 @@ import {
 } from "#bot/invocation";
 import { runMiddlewareChain, type AnyMiddleware } from "#bot/middleware";
 import type { SlashOptionError } from "#bot/options";
-import type {
-  AckPolicy,
-  AllResponders,
-  AutocompleteInvocationValue,
-  CommandTrigger,
-} from "#bot/primitives";
+import type { AutocompleteInvocationValue, CommandTrigger } from "#bot/command";
+import type { AckPolicy, AllResponders } from "#bot/primitives";
 import {
   DeferredResponder,
   FollowupResponder,
   InitialResponder,
   UpdateResponder,
+  normalizeFollowupEditPayload,
+  normalizeFollowupSendPayload,
+  normalizeResponsePayload,
   type DeferredResponderService,
   type FollowupResponderService,
   type InitialResponderService,
@@ -71,8 +73,10 @@ import {
 import { decodeCustomId } from "#custom-id/codec";
 import {
   AckPolicyViolationError,
+  GuardError,
   ResponderError,
   RouteNotFoundError,
+  StaleInteractionError,
   type CustomIdDecodeError,
 } from "#errors";
 import { currentTraceId, withCorrelation, type CorrelationFields } from "#observability";
@@ -83,7 +87,9 @@ export type LifecycleError =
   | CustomIdDecodeError
   | AckPolicyViolationError
   | ResponderError
-  | SlashOptionError;
+  | SlashOptionError
+  | StaleInteractionError
+  | MissingCommandTargetError;
 
 export interface ErrorFormatterContext<E = never> {
   readonly cause: Cause.Cause<E | LifecycleError>;
@@ -118,6 +124,7 @@ export interface DispatcherOptions<E = never> {
   readonly onError?: ErrorFormatter<E>;
   readonly followupAdapter?: (interaction: Interaction) => FollowupAdapter;
   readonly autocompleteTimeoutMs?: number;
+  readonly defaultAllowedMentions?: Option.Option<AllowedMentions>;
 }
 
 interface InitialResponderPair {
@@ -147,16 +154,42 @@ const defaultErrorFormatter = (traceId: Option.Option<string>): FollowupEditInpu
       `Something went wrong while handling this interaction.\n-# Reference ID: \`${id}\``,
   });
 
+const isGuardErrorValue = (value: unknown): value is GuardError => value instanceof GuardError;
+
+const extractGuardError = <E>(cause: Cause.Cause<E>): Option.Option<GuardError> => {
+  const errOption = Cause.findErrorOption(cause);
+
+  return Option.filter(errOption, isGuardErrorValue);
+};
+
+const formatGuardDefaultMessage = (error: GuardError): string =>
+  Option.match(error.retryAfterMs, {
+    onNone: () => error.message,
+    onSome: (ms) => `${error.message} Try again in ${String(Math.ceil(ms / 1000))}s.`,
+  });
+
+const guardOutcomeFor = (error: GuardError): "rate_limited" | "guard_denied" =>
+  error.code === "RATE_LIMITED" ? "rate_limited" : "guard_denied";
+
 const formatFallbackError = <E>(
   onError: Option.Option<ErrorFormatter<E>>,
   context: ErrorFormatterContext<E>,
 ): FollowupEditInput =>
   Option.match(onError, {
-    onNone: () => defaultErrorFormatter(context.traceId),
+    onNone: () =>
+      Option.match(extractGuardError(context.cause), {
+        onSome: formatGuardDefaultMessage,
+        onNone: () => defaultErrorFormatter(context.traceId),
+      }),
     onSome: (formatter) => formatter(context),
   });
 
-const toEphemeralResponsePayload = (input: FollowupEditInput): InitialResponsePayload => {
+const toEphemeralResponsePayload = (
+  rawInput: FollowupEditInput,
+  defaultAllowedMentions: Option.Option<AllowedMentions>,
+): InitialResponsePayload => {
+  const input = normalizeFollowupEditPayload(rawInput, defaultAllowedMentions);
+
   if (Predicate.isString(input)) {
     return InteractionResponse.ephemeral(input);
   }
@@ -445,28 +478,79 @@ const buildCommandInvocation = (
   interaction: ApplicationCommandInteraction,
   routeKey: string,
   subcommandPath: ExtractedSubcommandPath,
-): Invocation => {
+): Effect.Effect<Invocation, MissingCommandTargetError> => {
   const data = interaction.data;
   const installMeta = invocationInstallMetadata(interaction);
 
   if (data.type === ApplicationCommandType.enums.User) {
-    return Invocation.UserMenuInvocation({
-      interaction,
-      commandName: data.name,
-      routeKey,
-      ...installMeta,
-      targetId: data.targetId,
-    });
+    const key = String(data.targetId);
+    const resolved = Option.fromUndefinedOr(data.resolved);
+
+    const targetUser = Option.flatMap(resolved, (r) =>
+      Option.flatMap(Option.fromUndefinedOr(r.users), (users) =>
+        Option.fromUndefinedOr(users[key]),
+      ),
+    );
+
+    if (Option.isNone(targetUser)) {
+      return Effect.fail(
+        new MissingCommandTargetError({
+          commandName: data.name,
+          commandType: data.type,
+          targetId: data.targetId,
+        }),
+      );
+    }
+
+    const targetMember = Option.flatMap(resolved, (r) =>
+      Option.flatMap(Option.fromUndefinedOr(r.members), (members) =>
+        Option.fromUndefinedOr(members[key]),
+      ),
+    );
+
+    return Effect.succeed(
+      Invocation.UserMenuInvocation({
+        interaction,
+        commandName: data.name,
+        routeKey,
+        ...installMeta,
+        targetId: data.targetId,
+        targetUser: targetUser.value,
+        targetMember,
+      }),
+    );
   }
 
   if (data.type === ApplicationCommandType.enums.Message) {
-    return Invocation.MessageMenuInvocation({
-      interaction,
-      commandName: data.name,
-      routeKey,
-      ...installMeta,
-      targetId: data.targetId,
-    });
+    const key = String(data.targetId);
+    const resolved = Option.fromUndefinedOr(data.resolved);
+
+    const targetMessage = Option.flatMap(resolved, (r) =>
+      Option.flatMap(Option.fromUndefinedOr(r.messages), (messages) =>
+        Option.fromUndefinedOr(messages[key]),
+      ),
+    );
+
+    if (Option.isNone(targetMessage)) {
+      return Effect.fail(
+        new MissingCommandTargetError({
+          commandName: data.name,
+          commandType: data.type,
+          targetId: data.targetId,
+        }),
+      );
+    }
+
+    return Effect.succeed(
+      Invocation.MessageMenuInvocation({
+        interaction,
+        commandName: data.name,
+        routeKey,
+        ...installMeta,
+        targetId: data.targetId,
+        targetMessage: targetMessage.value,
+      }),
+    );
   }
 
   const slashOptions =
@@ -474,15 +558,17 @@ const buildCommandInvocation = (
       ? flattenSlashOptions(subcommandPath.leafOptions, Option.fromUndefinedOr(data.resolved))
       : HashMap.empty<string, SlashOptionValue>();
 
-  return Invocation.SlashInvocation({
-    interaction,
-    commandName: data.name,
-    subcommandGroup: subcommandPath.subcommandGroup,
-    subcommand: subcommandPath.subcommand,
-    routeKey,
-    ...installMeta,
-    options: slashOptions,
-  });
+  return Effect.succeed(
+    Invocation.SlashInvocation({
+      interaction,
+      commandName: data.name,
+      subcommandGroup: subcommandPath.subcommandGroup,
+      subcommand: subcommandPath.subcommand,
+      routeKey,
+      ...installMeta,
+      options: slashOptions,
+    }),
+  );
 };
 
 const toImmediateDispatchResult = (
@@ -503,6 +589,7 @@ const makeInitialResponders = (
   responseRef: Ref.Ref<Option.Option<InitialResponsePayload>>,
   trigger: string,
   allowUpdate: boolean,
+  defaultAllowedMentions: Option.Option<AllowedMentions>,
 ): InitialResponderPair => {
   const setOnce = (payload: InitialResponsePayload): Effect.Effect<void, AckPolicyViolationError> =>
     Ref.modify(responseRef, (current) =>
@@ -523,13 +610,20 @@ const makeInitialResponders = (
 
   return {
     initial: {
-      reply: (payload) => setOnce(InteractionResponse.reply(payload)),
+      reply: (payload) =>
+        setOnce(
+          InteractionResponse.reply(normalizeResponsePayload(payload, defaultAllowedMentions)),
+        ),
       modal: (payload) => setOnce(InteractionResponse.modal(payload)),
     },
     update: {
       update: (payload) =>
         allowUpdate
-          ? setOnce(InteractionResponse.update(payload))
+          ? setOnce(
+              InteractionResponse.update(
+                normalizeResponsePayload(payload, defaultAllowedMentions, true),
+              ),
+            )
           : Effect.fail(
               new AckPolicyViolationError({
                 trigger,
@@ -544,6 +638,7 @@ const makeInitialResponders = (
 const makeDeferredResponders = (
   interaction: Interaction,
   adapter: Option.Option<(interaction: Interaction) => FollowupAdapter>,
+  defaultAllowedMentions: Option.Option<AllowedMentions>,
 ): DeferredResponderPair =>
   Option.match(adapter, {
     onSome: (resolveAdapter) => {
@@ -551,10 +646,18 @@ const makeDeferredResponders = (
 
       return {
         deferred: {
-          editReply: resolved.editReply,
+          editReply: (payload, options) =>
+            resolved.editReply(
+              normalizeFollowupEditPayload(payload, defaultAllowedMentions),
+              options,
+            ),
         },
         followup: {
-          followup: resolved.followup,
+          followup: (payload, options) =>
+            resolved.followup(
+              normalizeFollowupSendPayload(payload, defaultAllowedMentions),
+              options,
+            ),
         },
       };
     },
@@ -721,6 +824,49 @@ interface ResolvedRouteExecution<E, R> {
   ) => Effect.Effect<void, E | LifecycleError, R>;
 }
 
+const verifyComponentActionKind = (
+  routeKey: string,
+  actionKind: ActionKind,
+  componentType: number | "unknown",
+): Effect.Effect<void, StaleInteractionError> => {
+  if (actionKind === "button") {
+    return componentType === 2
+      ? Effect.void
+      : Effect.fail(
+          new StaleInteractionError({
+            routeKey,
+            expected: "button",
+            actual: `componentType:${String(componentType)}`,
+            reason: `Route "${routeKey}" expects a button interaction, received componentType ${String(componentType)}.`,
+          }),
+        );
+  }
+
+  if (actionKind === "modal") {
+    return Effect.fail(
+      new StaleInteractionError({
+        routeKey,
+        expected: "modal",
+        actual: `componentType:${String(componentType)}`,
+        reason: `Route "${routeKey}" expects a modal submission, received a message component interaction.`,
+      }),
+    );
+  }
+
+  const expectedComponentType = selectKindComponentType(actionKind.select);
+
+  return componentType === expectedComponentType
+    ? Effect.void
+    : Effect.fail(
+        new StaleInteractionError({
+          routeKey,
+          expected: actionKindLabel(actionKind),
+          actual: `componentType:${String(componentType)}`,
+          reason: `Route "${routeKey}" expects ${actionKindLabel(actionKind)}, received componentType ${String(componentType)}.`,
+        }),
+      );
+};
+
 const resolveInteractionRoute = <E, R>(
   registry: RouteRegistry<E, R>,
   interaction: Interaction,
@@ -752,21 +898,17 @@ const resolveInteractionRoute = <E, R>(
           if (Option.isSome(matchedLeaf)) {
             const leaf = matchedLeaf.value;
 
-            const invocation = buildCommandInvocation(
-              cmdInteraction,
-              leaf.routeKey,
-              subcommandPath,
+            return buildCommandInvocation(cmdInteraction, leaf.routeKey, subcommandPath).pipe(
+              Effect.map((invocation) => ({
+                routeKey: leaf.routeKey,
+                trigger,
+                allowUpdate: false,
+                invocation,
+                preAckMiddleware: leaf.preAckMiddleware,
+                resolveAckPolicy: leaf.resolveAckPolicy,
+                execute: (responders) => leaf.execute(invocation, responders),
+              })),
             );
-
-            return Effect.succeed({
-              routeKey: leaf.routeKey,
-              trigger,
-              allowUpdate: false,
-              invocation,
-              preAckMiddleware: leaf.preAckMiddleware,
-              resolveAckPolicy: leaf.resolveAckPolicy,
-              execute: (responders) => leaf.execute(invocation, responders),
-            });
           }
 
           const subcommandName = subcommandPath.subcommand.value;
@@ -787,17 +929,18 @@ const resolveInteractionRoute = <E, R>(
 
         const route = matched.value;
         const routeKey = `${trigger}:${name}`;
-        const invocation = buildCommandInvocation(cmdInteraction, routeKey, subcommandPath);
 
-        return Effect.succeed({
-          routeKey,
-          trigger,
-          allowUpdate: false,
-          invocation,
-          preAckMiddleware: route.preAckMiddleware,
-          resolveAckPolicy: route.resolveAckPolicy,
-          execute: (responders) => route.execute(invocation, responders),
-        });
+        return buildCommandInvocation(cmdInteraction, routeKey, subcommandPath).pipe(
+          Effect.map((invocation) => ({
+            routeKey,
+            trigger,
+            allowUpdate: false,
+            invocation,
+            preAckMiddleware: route.preAckMiddleware,
+            resolveAckPolicy: route.resolveAckPolicy,
+            execute: (responders) => route.execute(invocation, responders),
+          })),
+        );
       }
 
       const matched = registry.findCommand(trigger, name);
@@ -809,91 +952,106 @@ const resolveInteractionRoute = <E, R>(
       const route = matched.value;
       const routeKey = `${trigger}:${name}`;
 
-      const invocation = buildCommandInvocation(cmdInteraction, routeKey, {
+      return buildCommandInvocation(cmdInteraction, routeKey, {
         subcommandGroup: Option.none(),
         subcommand: Option.none(),
         leafOptions: Option.none(),
-      });
-
-      return Effect.succeed({
-        routeKey,
-        trigger,
-        allowUpdate: false,
-        invocation,
-        preAckMiddleware: route.preAckMiddleware,
-        resolveAckPolicy: route.resolveAckPolicy,
-        execute: (responders) => route.execute(invocation, responders),
-      });
+      }).pipe(
+        Effect.map((invocation) => ({
+          routeKey,
+          trigger,
+          allowUpdate: false,
+          invocation,
+          preAckMiddleware: route.preAckMiddleware,
+          resolveAckPolicy: route.resolveAckPolicy,
+          execute: (responders) => route.execute(invocation, responders),
+        })),
+      );
     }
 
     case InteractionType.enums.MessageComponent: {
       const compInteraction: MessageComponentInteraction = interaction;
       const rawCustomId = compInteraction.data.customId;
 
-      return decodeCustomId(rawCustomId).pipe(
-        Effect.flatMap((decoded) => {
-          const matched = registry.findAction(decoded.routeKey);
+      return Effect.gen(function* () {
+        const decoded = yield* decodeCustomId(rawCustomId);
+        const matched = registry.findAction(decoded.routeKey);
 
-          if (Option.isNone(matched)) {
-            return Effect.fail(new RouteNotFoundError({ routeKey: decoded.routeKey }));
-          }
+        if (Option.isNone(matched)) {
+          return yield* new RouteNotFoundError({ routeKey: decoded.routeKey });
+        }
 
-          const route = matched.value;
+        const route = matched.value;
 
-          const invocation = Invocation.ComponentInvocation({
-            interaction: compInteraction,
-            routeKey: decoded.routeKey,
-            ...invocationInstallMetadata(compInteraction),
-            customId: rawCustomId,
-            rawParams: decoded.params,
-          });
+        yield* verifyComponentActionKind(
+          decoded.routeKey,
+          route.actionKind,
+          compInteraction.data.componentType,
+        );
 
-          return Effect.succeed({
-            routeKey: decoded.routeKey,
-            trigger: "component",
-            allowUpdate: true,
-            invocation,
-            preAckMiddleware: route.preAckMiddleware,
-            resolveAckPolicy: route.resolveAckPolicy,
-            execute: (responders) => route.execute(invocation, decoded.params, responders),
-          });
-        }),
-      );
+        const invocation = Invocation.ComponentInvocation({
+          interaction: compInteraction,
+          routeKey: decoded.routeKey,
+          ...invocationInstallMetadata(compInteraction),
+          customId: rawCustomId,
+          rawParams: decoded.params,
+        });
+
+        return {
+          routeKey: decoded.routeKey,
+          trigger: "component",
+          allowUpdate: true,
+          invocation,
+          preAckMiddleware: route.preAckMiddleware,
+          resolveAckPolicy: route.resolveAckPolicy,
+          execute: (responders: Layer.Layer<AllResponders>) =>
+            route.execute(invocation, decoded.params, responders),
+        };
+      });
     }
 
     case InteractionType.enums.ModalSubmit: {
       const modalInteraction: ModalSubmitInteraction = interaction;
       const rawCustomId = modalInteraction.data.customId;
 
-      return decodeCustomId(rawCustomId).pipe(
-        Effect.flatMap((decoded) => {
-          const matched = registry.findAction(decoded.routeKey);
+      return Effect.gen(function* () {
+        const decoded = yield* decodeCustomId(rawCustomId);
+        const matched = registry.findAction(decoded.routeKey);
 
-          if (Option.isNone(matched)) {
-            return Effect.fail(new RouteNotFoundError({ routeKey: decoded.routeKey }));
-          }
+        if (Option.isNone(matched)) {
+          return yield* new RouteNotFoundError({ routeKey: decoded.routeKey });
+        }
 
-          const route = matched.value;
+        const route = matched.value;
 
-          const invocation = Invocation.ModalInvocation({
-            interaction: modalInteraction,
+        if (route.actionKind !== "modal") {
+          return yield* new StaleInteractionError({
             routeKey: decoded.routeKey,
-            ...invocationInstallMetadata(modalInteraction),
-            customId: rawCustomId,
-            rawParams: decoded.params,
+            expected: actionKindLabel(route.actionKind),
+            actual: "modal",
+            reason: `Route "${decoded.routeKey}" expects ${actionKindLabel(route.actionKind)}, received a modal submission.`,
           });
+        }
 
-          return Effect.succeed({
-            routeKey: decoded.routeKey,
-            trigger: "modal",
-            allowUpdate: Option.isSome(Option.fromUndefinedOr(modalInteraction.message)),
-            invocation,
-            preAckMiddleware: route.preAckMiddleware,
-            resolveAckPolicy: route.resolveAckPolicy,
-            execute: (responders) => route.execute(invocation, decoded.params, responders),
-          });
-        }),
-      );
+        const invocation = Invocation.ModalInvocation({
+          interaction: modalInteraction,
+          routeKey: decoded.routeKey,
+          ...invocationInstallMetadata(modalInteraction),
+          customId: rawCustomId,
+          rawParams: decoded.params,
+        });
+
+        return {
+          routeKey: decoded.routeKey,
+          trigger: "modal",
+          allowUpdate: Option.isSome(Option.fromUndefinedOr(modalInteraction.message)),
+          invocation,
+          preAckMiddleware: route.preAckMiddleware,
+          resolveAckPolicy: route.resolveAckPolicy,
+          execute: (responders: Layer.Layer<AllResponders>) =>
+            route.execute(invocation, decoded.params, responders),
+        };
+      });
     }
 
     case InteractionType.enums.Ping:
@@ -1131,6 +1289,10 @@ export const InteractionDispatcher = {
     const onError = Option.fromUndefinedOr(options.onError);
     const configuredAdapter = Option.fromUndefinedOr(options.followupAdapter);
 
+    const defaultAllowedMentions = Option.flatten(
+      Option.fromUndefinedOr(options.defaultAllowedMentions),
+    );
+
     const autocompleteTimeoutMs = Option.getOrElse(
       Option.fromUndefinedOr(options.autocompleteTimeoutMs),
       () => DEFAULT_AUTOCOMPLETE_TIMEOUT_MS,
@@ -1145,7 +1307,37 @@ export const InteractionDispatcher = {
 
       return Effect.gen(function* () {
         const startedAt = yield* Clock.currentTimeMillis;
-        const resolved = yield* resolveInteractionRoute(registry, interaction);
+
+        const resolvedOrFallback = yield* resolveInteractionRoute(registry, interaction).pipe(
+          Effect.map((route) => ({ _tag: "Resolved" as const, route })),
+          Effect.catchTag(["StaleInteractionError", "MissingCommandTargetError"], (err) =>
+            Effect.gen(function* () {
+              const traceId = yield* currentTraceId;
+              const cause = Cause.fail(err);
+
+              yield* Effect.logWarning("Interaction route resolution failed", cause);
+
+              const fallbackMessage = formatFallbackError(onError, {
+                cause,
+                traceId,
+                interaction,
+                routeKey: Option.none(),
+                invocation: Option.none(),
+              });
+
+              return {
+                _tag: "Fallback" as const,
+                payload: toEphemeralResponsePayload(fallbackMessage, defaultAllowedMentions),
+              };
+            }),
+          ),
+        );
+
+        if (Predicate.isTagged(resolvedOrFallback, "Fallback")) {
+          return toImmediateDispatchResult(resolvedOrFallback.payload);
+        }
+
+        const resolved = resolvedOrFallback.route;
         const correlation = correlationFieldsFor(interaction, resolved.routeKey);
         const maybeRest = yield* Effect.serviceOption(DiscordRest);
 
@@ -1156,7 +1348,12 @@ export const InteractionDispatcher = {
           ),
         );
 
-        const deferredResponders = makeDeferredResponders(interaction, effectiveAdapter);
+        const deferredResponders = makeDeferredResponders(
+          interaction,
+          effectiveAdapter,
+          defaultAllowedMentions,
+        );
+
         const responseRef = yield* Ref.make<Option.Option<InitialResponsePayload>>(Option.none());
         const preAckOutcomeRef = yield* Ref.make<Option.Option<PreAckOutcome>>(Option.none());
 
@@ -1171,6 +1368,7 @@ export const InteractionDispatcher = {
               responseRef,
               resolved.trigger,
               resolved.allowUpdate,
+              defaultAllowedMentions,
             );
 
             const respondersLayer = Layer.mergeAll(
@@ -1203,7 +1401,18 @@ export const InteractionDispatcher = {
             Effect.gen(function* () {
               const traceId = yield* currentTraceId;
 
-              yield* Effect.logError("Immediate interaction handler failed", cause);
+              const guardError = extractGuardError(cause);
+
+              if (Option.isSome(guardError)) {
+                yield* Effect.logDebug("Interaction guard denied", guardError.value.message).pipe(
+                  Effect.annotateLogs({
+                    outcome: guardOutcomeFor(guardError.value),
+                    guard_code: guardError.value.code,
+                  }),
+                );
+              } else {
+                yield* Effect.logError("Immediate interaction handler failed", cause);
+              }
 
               const fallbackMessage = formatFallbackError(onError, {
                 cause,
@@ -1213,7 +1422,9 @@ export const InteractionDispatcher = {
                 invocation: Option.some(resolved.invocation),
               });
 
-              return Option.some(toEphemeralResponsePayload(fallbackMessage));
+              return Option.some(
+                toEphemeralResponsePayload(fallbackMessage, defaultAllowedMentions),
+              );
             }),
           ),
           withCorrelation(correlation),
@@ -1297,7 +1508,21 @@ export const InteractionDispatcher = {
               Effect.gen(function* () {
                 const traceId = yield* currentTraceId;
 
-                yield* Effect.logError("Deferred interaction handler failed", cause);
+                const guardError = extractGuardError(cause);
+
+                if (Option.isSome(guardError)) {
+                  yield* Effect.logDebug(
+                    "Deferred interaction guard denied",
+                    guardError.value.message,
+                  ).pipe(
+                    Effect.annotateLogs({
+                      outcome: guardOutcomeFor(guardError.value),
+                      guard_code: guardError.value.code,
+                    }),
+                  );
+                } else {
+                  yield* Effect.logError("Deferred interaction handler failed", cause);
+                }
 
                 const fallbackMessage = formatFallbackError(onError, {
                   cause,

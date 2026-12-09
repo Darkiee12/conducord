@@ -266,6 +266,49 @@ export const hasDefinedProp = (node: JSXElementNode, attrName: string): boolean 
   return true;
 };
 
+const UNSAFE_CUSTOM_ID_HELPERS: ReadonlySet<string> = new Set([
+  "unsafeButton",
+  "unsafeSelect",
+  "unsafeModal",
+]);
+
+const extractStaticStringExpr = (rawExpr: AstExpression): string | undefined => {
+  const expr = unwrapExpression(rawExpr);
+
+  if (expr.type === "Literal") {
+    return isStringValue(expr.value) ? expr.value : undefined;
+  }
+
+  if (
+    expr.type === "TemplateLiteral" &&
+    expr.expressions.length === 0 &&
+    expr.quasis.length === 1
+  ) {
+    const quasi = expr.quasis[0];
+
+    if (quasi !== undefined && quasi.value.cooked !== null) {
+      return quasi.value.cooked;
+    }
+  }
+
+  if (
+    expr.type === "CallExpression" &&
+    expr.arguments.length === 1 &&
+    expr.callee.type === "MemberExpression" &&
+    !expr.callee.computed &&
+    expr.callee.property.type === "Identifier" &&
+    UNSAFE_CUSTOM_ID_HELPERS.has(expr.callee.property.name)
+  ) {
+    const firstArg = expr.arguments[0];
+
+    if (firstArg !== undefined) {
+      return extractStaticStringExpr(firstArg);
+    }
+  }
+
+  return undefined;
+};
+
 export const extractStaticStringAttr = (
   node: JSXElementNode,
   attrName: string,
@@ -288,25 +331,7 @@ export const extractStaticStringAttr = (
     return undefined;
   }
 
-  const expr = unwrapExpression(attr.value.expression);
-
-  if (expr.type === "Literal") {
-    return isStringValue(expr.value) ? expr.value : undefined;
-  }
-
-  if (
-    expr.type === "TemplateLiteral" &&
-    expr.expressions.length === 0 &&
-    expr.quasis.length === 1
-  ) {
-    const quasi = expr.quasis[0];
-
-    if (quasi !== undefined && quasi.value.cooked !== null) {
-      return quasi.value.cooked;
-    }
-  }
-
-  return undefined;
+  return extractStaticStringExpr(attr.value.expression);
 };
 
 export interface ResolvedJsxChild {

@@ -1,4 +1,12 @@
-import { Array as Arr, Effect, Option, Schema, SchemaIssue, SchemaTransformation } from "effect";
+import {
+  Array as Arr,
+  Brand,
+  Effect,
+  Option,
+  Schema,
+  SchemaIssue,
+  SchemaTransformation,
+} from "effect";
 import { CustomIdDecodeError, CustomIdOverflowError } from "#errors";
 
 export const CUSTOM_ID_VERSION = "c1" as const;
@@ -308,10 +316,40 @@ export const Base62 = {
   decode: decodeBase62,
 } as const;
 
+export type SelectKind = "string" | "user" | "role" | "channel" | "mentionable";
+
+export type ButtonCustomId = string & Brand.Brand<"ButtonCustomId">;
+
+export type SelectCustomId<Kind extends SelectKind = SelectKind> = string &
+  Brand.Brand<`SelectCustomId:${Kind}`>;
+
+export type ModalCustomId = string & Brand.Brand<"ModalCustomId">;
+
+const brandButtonCustomId = Brand.nominal<ButtonCustomId>();
+
+type AnySelectCustomIdBrand = string &
+  Brand.Brand<"SelectCustomId:string"> &
+  Brand.Brand<"SelectCustomId:user"> &
+  Brand.Brand<"SelectCustomId:role"> &
+  Brand.Brand<"SelectCustomId:channel"> &
+  Brand.Brand<"SelectCustomId:mentionable">;
+
+const brandSelectCustomId = Brand.nominal<AnySelectCustomIdBrand>();
+
+const brandModalCustomId = Brand.nominal<ModalCustomId>();
+
+function unsafeSelect<Kind extends SelectKind>(id: string): SelectCustomId<Kind>;
+function unsafeSelect(id: string): AnySelectCustomIdBrand {
+  return brandSelectCustomId(id);
+}
+
 export const CustomId = {
   encode: encodeCustomId,
   decode: decodeCustomId,
   hashRoutePath,
   escape: escapeCustomIdSegment,
   unescape: unescapeCustomIdSegment,
+  unsafeButton: (id: string): ButtonCustomId => brandButtonCustomId(id),
+  unsafeSelect,
+  unsafeModal: (id: string): ModalCustomId => brandModalCustomId(id),
 } as const;

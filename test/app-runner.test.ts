@@ -325,7 +325,7 @@ describe("RouteRegistry.requiredGatewayEvents", () => {
         }),
     });
 
-    const approve = Action.make({
+    const approve = Action.button({
       id: "approve",
       params: [Schema.String],
       ackPolicy: "Immediate",

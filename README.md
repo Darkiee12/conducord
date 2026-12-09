@@ -10,14 +10,14 @@ Effect v4-native, full-stack Discord framework built on [`effecord`](https://git
 
 | Subpath | Contents | Runtime Notes |
 | --- | --- | --- |
-| `conducord` | `Conducord`, `Plugin`, `WorkerHandler`, `BotRunner`, `Command`, `CommandGroup`, `SubcommandGroup`, `Action`, `Page`, `Event`, `Middleware`, `CommandOption`, `Invocation`, `CustomId`, `SnowflakeBase62`, `RuntimeBindings`, `GatewayCapability`, responders, typed errors (`RouteCollisionError`, `PluginCollisionError`, `CommandHierarchyError`, ...) | Edge Workers, Bun, Node (`BotRunner` tree-shakes out of Worker bundles) |
+| `conducord` | `Conducord`, `Plugin`, `WorkerHandler`, `BotRunner`, `Command`, `CommandGroup`, `SubcommandGroup`, `CommandSync`, `Action` (`button`/`select`/`modal`), `Guards`, `Page`, `Event`, `Middleware`, `CommandOption`, `Invocation`, `CustomId`, `SnowflakeBase62`, `RuntimeBindings`, `GatewayCapability`, responders, typed errors (`GuardError`, `StaleInteractionError`, `CommandSyncEmptyError`, `RouteCollisionError`, `PluginCollisionError`, `CommandHierarchyError`, ...) | Edge Workers, Bun, Node (`BotRunner` tree-shakes out of Worker bundles) |
 | `conducord/ui` | `jsxImportSource` TSX runtime, `<Message>` root, discriminated `<Button>`, entity selects (`UserSelect`, `RoleSelect`, `ChannelSelect`, `MentionableSelect`), Components v2 (`Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File`), `<Modal>`, `Ui.serialize` / `Ui.serializeModal`, `UiValidationError` | Edge Workers, Bun, Node |
 | `conducord/lint` | Zero-dependency `oxlint` JS plugin (`conducordLintPlugin`, `recommendedRules`) with 5 import-aware Discord JSX rules | Dev / CI (`oxlint`) |
 | `conducord/lint/recommended.json` | Static `oxlint` preset for `.oxlintrc.json` `"extends"` | Dev / CI (`oxlint`) |
-| `conducord/http` | `HttpEdge.layer`, `HttpEdge.toWebHandler`, `RpcContractEntry`, re-exports of `effect/http` & `effect/rpc` | Edge Workers, Bun, Node |
+| `conducord/http` | `HttpEdge.fromApp`, `HttpEdge.layer`, `HttpEdge.toWebHandler`, `CloudflareEnv`, `CloudflareExecutionContext`, `RpcContractEntry`, re-exports of `effect/http` & `effect/rpc` | Edge Workers, Bun, Node |
 | `conducord/client` | `Client.make<RpcContract>` typed JSON-RPC 2.0 `fetch` proxy | **Zero runtime dependencies** (browser, SSR, Bun, Node) |
 | `conducord/observability` | `Observability.layer`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Edge Workers, Bun, Node |
-| `conducord` (CLI bin) | `conducord init`, `conducord dev`, `conducord generate`, `conducord sync` | Dev / CI (`bun` / Node) |
+| `conducord` (CLI bin) | `conducord init`, `conducord dev` (`--hmr`, `--sync-guild`), `conducord generate`, `conducord sync` | Dev / CI (`bun` / Node) |
 
 ## Quick Start
 
@@ -34,7 +34,7 @@ bunx conducord init my-worker-bot --template worker --yes
 
 `conducord init` scaffolds `package.json`, `tsconfig.json`, `.oxlintrc.json` (with `conducord/lint`), `.vscode/settings.json`, starter `ping` command + `hello` action, template-specific `AGENTS.md`, `.agents/skills/conducord/SKILL.md`, `.env.example`, and runs initial route codegen immediately.
 
-### 1. Define Commands, Subcommand Trees, Autocomplete, and Actions
+### 1. Define Commands, Guards, Autocomplete, and Typed Actions
 
 Configure `tsconfig.json` for `conducord/ui`:
 
@@ -56,19 +56,12 @@ File-routed modules under `src/routes/bot/commands/` support tree-walking up to 
 `src/routes/bot/commands/mod/_group.ts`:
 
 ```ts
-import { CommandGroup, Middleware } from "conducord";
+import { CommandGroup, Guards } from "conducord";
 
 export default CommandGroup.meta({
   description: "Moderation commands",
   defaultMemberPermissions: "ManageRoles",
-  middleware: [
-    Middleware.make({
-      name: "mod-guard",
-      phase: "pre-ack",
-      scope: "execute",
-      run: (_invocation, next) => next,
-    }),
-  ],
+  middleware: [Guards.guildOnly(), Guards.requirePermissions(["ManageRoles"])],
 });
 ```
 
@@ -104,7 +97,7 @@ export default Command.make({
 import { Effect, Schema } from "effect";
 import { Action, InitialResponder, SnowflakeBase62 } from "conducord";
 
-export default Action.make({
+export default Action.button({
   id: "confirm",
   params: [SnowflakeBase62, Schema.FiniteFromString] as const,
   ackPolicy: "Immediate",
@@ -133,7 +126,7 @@ export default Command.make({
   handler: ({ options }) =>
     Effect.gen(function* () {
       const responder = yield* InitialResponder;
-      const customId = yield* confirmAction.link(["123456789012345678", 1]);
+      const customId = yield* confirmAction.customId(["123456789012345678", 1]);
       const payload = yield* Ui.serialize(
         <Message content={options.note ?? "Pong!"} ephemeral>
           <ActionRow>
@@ -147,24 +140,36 @@ export default Command.make({
 });
 ```
 
-### 2. Compose Plugins, App Middleware, and `commandDefaults`
+### 2. Compose Full-Stack Plugins, App Middleware, and `commandDefaults`
 
-Bundle routes, `Layer.scoped` lifecycle services, and phased (`pre-ack` / `post-ack`) + scoped (`all` / `execute`) middleware:
+Bundle Discord routes, `Layer.scoped` services, phased middleware, typed RPC groups, and raw HTTP routes in one plugin:
 
 ```ts
-import { Layer } from "effect";
+import { Layer, Schema } from "effect";
+import { HttpRouter, HttpServerResponse } from "effect/http";
+import { Rpc, RpcGroup } from "effect/rpc";
 import { Conducord, Middleware, Plugin } from "conducord";
 import { botRoutes } from "./conducord.bot.gen";
 
-const metricsPlugin = Plugin.make({
-  name: "metrics",
-  routes: [],
+const HealthRpc = Rpc.make("healthCheck", {
+  success: Schema.Struct({ ok: Schema.Boolean }),
+});
+
+const healthPlugin = Plugin.make({
+  name: "health",
+  rpcGroup: {
+    group: RpcGroup.make(HealthRpc),
+    handlers: RpcGroup.make(HealthRpc).toLayer({
+      healthCheck: () => Effect.succeed({ ok: true }),
+    }),
+  },
+  rawRoutes: [HttpRouter.route("GET", "/healthz", HttpServerResponse.text("ok"))],
   layer: Layer.empty,
 });
 
 const app = Conducord.make({
   routes: botRoutes,
-  plugins: [metricsPlugin],
+  plugins: [healthPlugin],
   middleware: [
     Middleware.make({
       name: "request-timer",
@@ -192,9 +197,9 @@ Enable the zero-dependency `oxlint` plugin in `.oxlintrc.json`:
 }
 ```
 
-### 4. Run on Cloudflare Workers (HTTP-Only Edge)
+### 4. Run on Cloudflare Workers (HTTP-Only Edge or Unified `HttpEdge.fromApp`)
 
-Routes can require both long-lived `AppLayer` services and per-request `RequestLayer` services (such as a typed `RuntimeBindings.tag<Env>(...)` or per-request `DiscordRest`):
+Use `WorkerHandler.make` for pure Discord interaction Workers, or `HttpEdge.fromApp` to serve Discord interactions, plugin RPC groups, and raw HTTP routes on one shared `Layer.MemoMap`:
 
 ```ts
 import { Effect, Layer } from "effect";
@@ -248,14 +253,15 @@ const program = Effect.gen(function* () {
 Server (`conducord/http`):
 
 ```ts
-import { HttpEdge, Rpc, RpcGroup } from "conducord/http";
-import { Schema } from "effect";
+import { HttpEdge } from "conducord/http";
 
-const HealthRpc = Rpc.make("healthCheck", {
-  success: Schema.Struct({ ok: Schema.Boolean }),
+const edge = HttpEdge.fromApp(app, {
+  publicKey: (env) => env.DISCORD_PUBLIC_KEY,
+  interactionsPath: "/interactions",
+  rpcPath: "/api/rpc",
 });
 
-const apiGroup = RpcGroup.make(HealthRpc);
+export default { fetch: edge.fetch };
 ```
 
 Browser (`conducord/client`):
@@ -280,6 +286,9 @@ bunx conducord init [dir] [--template vps|worker] [--yes] [--force]
 # Run debounced route codegen + dev server (auto-detects wrangler.jsonc/json/toml vs VPS)
 conducord dev [--routes ./src/routes] [--out ./src] [--entry ./src/index.ts] [--target vps|worker]
 
+# Hot-reload Gateway bot routes via Vite without reconnecting Discord shards + auto-sync guild commands
+conducord dev --hmr --sync-guild <GUILD_ID>
+
 # Generate split static manifests (conducord.bot.gen.ts & conducord.api.gen.ts)
 conducord generate --routes ./src/routes --out ./src [--watch]
 
@@ -298,7 +307,7 @@ conducord sync --app ./src/app.ts --global
 
 ## Architecture & Development
 
-See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md), [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md), and [`docs/designs/v0.3.0-architecture.md`](./docs/designs/v0.3.0-architecture.md) for the full design specifications.
+See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md), [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md), [`docs/designs/v0.3.0-architecture.md`](./docs/designs/v0.3.0-architecture.md), and [`docs/designs/v0.4.0-architecture.md`](./docs/designs/v0.4.0-architecture.md) for the full design specifications.
 
 ```bash
 bun run validate

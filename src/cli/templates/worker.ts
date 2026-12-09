@@ -116,7 +116,7 @@ const renderWorkerAgentsMd = (projectName: string): string =>
     "- `src/worker.ts`: Worker fetch entrypoint wiring `Conducord.make`, `WorkerHandler.make`, and `RuntimeBindings.tag<Env>()`.",
     "- `wrangler.jsonc`: Cloudflare Workers deployment and bindings configuration.",
     "- `src/routes/bot/commands/**/*.tsx`: Slash, context-menu, and nested subcommand trees (`Command.make`, `_group.ts` with `CommandGroup.meta` / `SubcommandGroup.meta`).",
-    "- `src/routes/bot/actions/*.tsx`: Interactive button, select, and modal handlers (`Action.make`).",
+    "- `src/routes/bot/actions/*.tsx`: Interactive button, select, and modal handlers (`Action.button`, `Action.select`, `Action.modal`).",
     "- `src/conducord.bot.gen.ts` & `src/conducord.api.gen.ts`: Auto-generated route manifests.",
     "",
     "## Scripts",
@@ -140,7 +140,7 @@ const renderWorkerAgentsMd = (projectName: string): string =>
     "2. **Never edit `*.gen.ts`:** Always run `bun run generate` (or `bun run dev`) to update manifests.",
     "3. **Zero `console.*`:** Use `Effect.logInfo`, `Effect.logWarn`, `Effect.logError`, or `Console.log` from `effect`.",
     "4. **No HTML tags in TSX:** `jsxImportSource` is `conducord/ui`; only render `conducord/ui` components or typed wrappers returning `UiChild`.",
-    "5. **Explicit `Action.make({ id })`:** Always give interactive actions a stable explicit `id` and link them via `yield* action.link(params)`.",
+    "5. **Explicit `Action.button` / `Action.select` / `Action.modal`:** Always give interactive actions a stable explicit `id` and generate branded custom IDs via `yield* action.customId(params)`.",
     '6. **Match `AckPolicy` to responders:** `Immediate` uses `InitialResponder` / `UpdateResponder` / `FollowupResponder`; deferred policies use `DeferredResponder` / `FollowupResponder`. Dynamic `ackPolicy` resolves after `pre-ack` middleware; responder-requiring middleware must declare `scope: "execute"`.',
     "",
   ].join("\n");
@@ -157,8 +157,8 @@ const renderWorkerEnvExample = (): string =>
 export const buildWorkerTemplate = (projectName: string): ReadonlyArray<TemplateFile> => [
   { path: "package.json", content: renderWorkerPackageJson(projectName) },
   { path: "tsconfig.json", content: renderWorkerTsconfig() },
-  { path: "wrangler.jsonc", content: renderWranglerConfig(projectName) },
   { path: "src/worker.ts", content: renderWorkerEntry() },
+  { path: "wrangler.jsonc", content: renderWranglerConfig(projectName) },
   { path: "AGENTS.md", content: renderWorkerAgentsMd(projectName) },
   { path: ".env.example", content: renderWorkerEnvExample() },
   ...buildSharedFiles(),

@@ -157,7 +157,7 @@ describe("Phase 0 multipart responders, followup options, and modal allowUpdate"
   });
 
   it("preserves files on UpdateResponder.update for component actions", async () => {
-    const action = Action.make({
+    const action = Action.button({
       routePath: "actions/gist/commit",
       ackPolicy: "Immediate",
       handler: () =>
@@ -171,7 +171,7 @@ describe("Phase 0 multipart responders, followup options, and modal allowUpdate"
         }),
     });
 
-    const customId = await Effect.runPromise(action.link([]));
+    const customId = await Effect.runPromise(action.customId([]));
     const registry = await Effect.runPromise(RouteRegistry.make([action]));
     const dispatcher = InteractionDispatcher.make(registry);
 
@@ -254,7 +254,7 @@ describe("Phase 0 multipart responders, followup options, and modal allowUpdate"
   });
 
   it("allows UpdateResponder on component-triggered ModalSubmit and blocks it on slash-triggered ModalSubmit", async () => {
-    const modalAction = Action.make({
+    const modalAction = Action.modal({
       routePath: "actions/gist/edit-modal",
       ackPolicy: "Immediate",
       handler: () =>
@@ -265,7 +265,7 @@ describe("Phase 0 multipart responders, followup options, and modal allowUpdate"
         }),
     });
 
-    const customId = await Effect.runPromise(modalAction.link([]));
+    const customId = await Effect.runPromise(modalAction.customId([]));
     const registry = await Effect.runPromise(RouteRegistry.make([modalAction]));
     const dispatcher = InteractionDispatcher.make(registry);
 

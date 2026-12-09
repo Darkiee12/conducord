@@ -55,7 +55,7 @@ export const api = Client.make({ url: "https://example.com/api/rpc" });
     );
   });
 
-  it("keeps edge Worker bundle free of node:* builtins and effecord/gateway", async () => {
+  it("keeps edge Worker bundle free of node:* builtins, effecord/gateway, effect/http, effect/rpc, and vite", async () => {
     await withTempDir((dir) =>
       Effect.gen(function* () {
         const entryPath = join(dir, "worker-entry.ts");
@@ -67,7 +67,7 @@ export const api = Client.make({ url: "https://example.com/api/rpc" });
           writeFile(
             entryPath,
             `import { Effect, Layer } from "effect";
-import { Command, Conducord, InitialResponder, WorkerHandler } from ${JSON.stringify(coreDistPath)};
+import { Command, Conducord, CustomId, InitialResponder, WorkerHandler } from ${JSON.stringify(coreDistPath)};
 import { Button, ActionRow, Ui } from ${JSON.stringify(uiDistPath)};
 import { Observability } from ${JSON.stringify(obsDistPath)};
 
@@ -78,7 +78,7 @@ const ping = Command.make({
     Effect.gen(function* () {
       const responder = yield* InitialResponder;
       const payload = yield* Ui.serialize(
-        ActionRow({ children: Button({ label: "Ping", customId: "c1:test" }) }),
+        ActionRow({ children: Button({ label: "Ping", customId: CustomId.unsafeButton("c1:test") }) }),
       );
       yield* responder.reply(payload);
     }),
@@ -122,6 +122,10 @@ export const createEdgeApp = () =>
         expect(bundledText).not.toContain("node:path");
         expect(bundledText).not.toContain("DiscordGateway");
         expect(bundledText).not.toContain("effecord/gateway");
+        expect(bundledText).not.toContain("HttpRouter");
+        expect(bundledText).not.toContain("HttpServer");
+        expect(bundledText).not.toContain("effect/rpc");
+        expect(bundledText).not.toContain("createServerModuleRunner");
       }),
     );
   });

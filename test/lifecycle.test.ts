@@ -410,7 +410,7 @@ describe("Phase 2 bot lifecycle", () => {
       followup: () => Effect.void,
     };
 
-    const approve = Action.make({
+    const approve = Action.button({
       id: "approve",
       params: [Schema.String],
       ackPolicy: "DeferUpdate",
@@ -439,8 +439,8 @@ describe("Phase 2 bot lifecycle", () => {
     expect(eventsBitSet.has("InteractionCreate")).toBe(true);
     expect(eventsBitSet.has("MessageCreate")).toBe(true);
 
-    const customId = await Effect.runPromise(approve.link(["ticket:42"]));
-    expect(customId).toBe("c1:approve:ticket\\:42");
+    const customId = await Effect.runPromise(approve.customId(["ticket:42"]));
+    expect(String(customId)).toBe("c1:approve:ticket\\:42");
 
     const dispatcher = InteractionDispatcher.make(app.registry, {
       followupAdapter: () => adapter,

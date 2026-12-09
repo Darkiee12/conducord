@@ -1,6 +1,6 @@
 {
   "name": "conducord",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Effect v4-native, full-stack Discord framework for edge Workers and Bun/Node VPS deployments.",
   "repository": {
     "type": "git",
@@ -143,9 +143,16 @@
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
     "tstyche": "^7.2.5",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "vite": "^8.4.2"
   },
   "peerDependencies": {
-    "effect": "^4.2.0"
+    "effect": "^4.2.0",
+    "vite": "^7.0.0 || ^8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
   }
 }

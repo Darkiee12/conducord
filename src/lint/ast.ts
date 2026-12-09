@@ -22,6 +22,19 @@ export interface TemplateElementNode extends BaseAstNode {
   };
 }
 
+export interface MemberExpressionNode extends BaseAstNode {
+  readonly type: "MemberExpression";
+  readonly object: AstExpression;
+  readonly property: AstExpression;
+  readonly computed: boolean;
+}
+
+export interface CallExpressionNode extends BaseAstNode {
+  readonly type: "CallExpression";
+  readonly callee: AstExpression;
+  readonly arguments: ReadonlyArray<AstExpression>;
+}
+
 export interface TemplateLiteralNode extends BaseAstNode {
   readonly type: "TemplateLiteral";
   readonly quasis: ReadonlyArray<TemplateElementNode>;
@@ -179,6 +192,8 @@ export type AstExpression =
   | IdentifierNode
   | LiteralNode
   | TemplateLiteralNode
+  | MemberExpressionNode
+  | CallExpressionNode
   | JSXElementNode
   | JSXFragmentNode
   | LogicalExpressionNode
