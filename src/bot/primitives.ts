@@ -14,6 +14,7 @@ import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
   type ApplicationCommandOption,
+  type ApplicationCommandOptionChoice,
   type InteractionContextType,
   type LocalizationMap,
 } from "effecord/model/interaction";
@@ -27,6 +28,7 @@ import type {
   ValidSlashName,
 } from "#bot/metadata";
 import {
+  filterAutocompleteMiddleware,
   partitionMiddlewareByPhase,
   runMiddlewareChain,
   type AnyMiddleware,
@@ -41,8 +43,13 @@ import {
 } from "#bot/middleware";
 import {
   compileCommandOptions,
+  extractAutocompleteOptions,
   extractSlashOptions,
+  type AutocompleteChoiceFor,
+  type AutocompleteFocusedValue,
+  type AutocompleteOptionKeys,
   type CommandOptionsSchema,
+  type InferAutocompleteOptions,
   type InferCommandOptions,
   type SlashOptionError,
 } from "#bot/options";
@@ -96,6 +103,62 @@ export interface CommandHandlerContext<Opts extends CommandOptionsSchema = Comma
   readonly invocation: Invocation;
   readonly options: InferCommandOptions<Opts>;
 }
+
+export type AutocompleteInvocationValue = Extract<
+  Invocation,
+  { readonly _tag: "AutocompleteInvocation" }
+>;
+
+export interface AutocompleteHandlerContext<
+  Opts extends CommandOptionsSchema,
+  K extends keyof Opts,
+> {
+  readonly focused: AutocompleteFocusedValue<Opts[K]>;
+  readonly options: InferAutocompleteOptions<Opts>;
+  readonly invocation: AutocompleteInvocationValue;
+}
+
+export type AutocompleteHandlersMap<
+  Opts extends CommandOptionsSchema,
+  AutoE = never,
+  AutoR = never,
+> = {
+  readonly [K in AutocompleteOptionKeys<Opts>]: (
+    context: AutocompleteHandlerContext<Opts, K>,
+  ) => Effect.Effect<ReadonlyArray<AutocompleteChoiceFor<Opts[K]>>, AutoE, AutoR>;
+};
+
+type AutocompletePresenceCheck<Opts extends CommandOptionsSchema> = [
+  AutocompleteOptionKeys<Opts>,
+] extends [never]
+  ? { readonly autocomplete?: never }
+  : {
+      readonly autocomplete: {
+        readonly [K in AutocompleteOptionKeys<Opts>]: (
+          context: AutocompleteHandlerContext<Opts, K>,
+        ) => Effect.Effect<ReadonlyArray<AutocompleteChoiceFor<Opts[K]>>, unknown, unknown>;
+      };
+    };
+
+type AutocompleteMapError<AutoMap> = [AutoMap] extends [undefined]
+  ? never
+  : {
+      readonly [K in keyof AutoMap]: AutoMap[K] extends (
+        ...args: ReadonlyArray<never>
+      ) => Effect.Effect<unknown, infer E, unknown>
+        ? E
+        : never;
+    }[keyof AutoMap];
+
+type AutocompleteMapRequirements<AutoMap> = [AutoMap] extends [undefined]
+  ? never
+  : {
+      readonly [K in keyof AutoMap]: AutoMap[K] extends (
+        ...args: ReadonlyArray<never>
+      ) => Effect.Effect<unknown, unknown, infer R>
+        ? R
+        : never;
+    }[keyof AutoMap];
 
 export interface CommandDefaults {
   readonly integrationTypes?: ReadonlyArray<ApplicationIntegrationType>;
@@ -153,6 +216,7 @@ export interface CommandRouteDefinition<
   R = never,
   AckR = never,
   Scope extends CommandRouteScope = CommandRouteScope,
+  AutoR = never,
 > {
   readonly kind: "CommandRoute";
   readonly scope: Scope;
@@ -163,6 +227,12 @@ export interface CommandRouteDefinition<
   readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;
+  readonly executeAutocomplete: Option.Option<
+    (
+      invocation: AutocompleteInvocationValue,
+    ) => Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>, E, AutoR>
+  >;
   readonly toCreateApplicationCommandBodies: (
     defaults?: Option.Option<CommandDefaults>,
   ) => ReadonlyArray<CreateApplicationCommandBody>;
@@ -173,29 +243,31 @@ export interface CommandRouteDefinition<
   ) => Effect.Effect<void, E | SlashOptionError, R>;
 }
 
-export type LeafCommandRouteDefinition<E = never, R = never, AckR = never> = CommandRouteDefinition<
-  E,
-  R,
-  AckR,
-  "leaf"
->;
+export type LeafCommandRouteDefinition<
+  E = never,
+  R = never,
+  AckR = never,
+  AutoR = never,
+> = CommandRouteDefinition<E, R, AckR, "leaf", AutoR>;
 
 export type TopLevelCommandRouteDefinition<
   E = never,
   R = never,
   AckR = never,
-> = CommandRouteDefinition<E, R, AckR, "top-level">;
+  AutoR = never,
+> = CommandRouteDefinition<E, R, AckR, "top-level", AutoR>;
 
 export interface UnboundCommandRouteDefinition<
   E = never,
   R = never,
   AckR = never,
   Scope extends CommandRouteScope = "leaf",
+  AutoR = never,
 > {
   readonly kind: "UnboundCommandRoute";
   readonly scope: Scope;
   readonly description: string;
-  readonly bind: (name: string) => CommandRouteDefinition<E, R, AckR, Scope>;
+  readonly bind: (name: string) => CommandRouteDefinition<E, R, AckR, Scope, AutoR>;
 }
 
 export interface CommandGroupMeta<
@@ -215,6 +287,7 @@ export interface CommandGroupMeta<
   readonly metadata: NormalizedCommandMetadata;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+  readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
 }
 
 export interface SubcommandGroupMeta<
@@ -234,24 +307,32 @@ export interface SubcommandGroupMeta<
   readonly metadata: NormalizedCommandMetadata;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+  readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
 }
 
-export interface SubcommandGroupDefinition<E = never, R = never, AckR = never> {
+export interface SubcommandGroupDefinition<E = never, R = never, AckR = never, AutoR = never> {
   readonly kind: "SubcommandGroup";
   readonly name: string;
   readonly description: string;
   readonly metadata: NormalizedCommandMetadata;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
-  readonly subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR>>;
+  readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;
+  readonly subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR, AutoR>>;
   readonly toSubcommandGroupOption: () => ApplicationCommandOption;
 }
 
-export interface ResolvedSubcommandLeaf<E = never, R = never, AckR = never> {
+export interface ResolvedSubcommandLeaf<E = never, R = never, AckR = never, AutoR = never> {
   readonly routeKey: string;
-  readonly leaf: LeafCommandRouteDefinition<E, R, AckR>;
+  readonly leaf: LeafCommandRouteDefinition<E, R, AckR, AutoR>;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;
+  readonly executeAutocomplete: Option.Option<
+    (
+      invocation: AutocompleteInvocationValue,
+    ) => Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>, E, AutoR>
+  >;
   readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
   readonly execute: (
     invocation: Invocation,
@@ -259,15 +340,16 @@ export interface ResolvedSubcommandLeaf<E = never, R = never, AckR = never> {
   ) => Effect.Effect<void, E | SlashOptionError, R>;
 }
 
-export interface CommandGroupRouteDefinition<E = never, R = never, AckR = never> {
+export interface CommandGroupRouteDefinition<E = never, R = never, AckR = never, AutoR = never> {
   readonly kind: "CommandGroupRoute";
   readonly name: string;
   readonly description: string;
   readonly metadata: NormalizedCommandMetadata;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;
   readonly children: ReadonlyArray<
-    LeafCommandRouteDefinition<E, R, AckR> | SubcommandGroupDefinition<E, R, AckR>
+    LeafCommandRouteDefinition<E, R, AckR, AutoR> | SubcommandGroupDefinition<E, R, AckR, AutoR>
   >;
   readonly toCreateApplicationCommandBodies: (
     defaults?: Option.Option<CommandDefaults>,
@@ -275,7 +357,7 @@ export interface CommandGroupRouteDefinition<E = never, R = never, AckR = never>
   readonly resolveSubcommand: (
     subcommandGroup: Option.Option<string>,
     subcommand: Option.Option<string>,
-  ) => Option.Option<ResolvedSubcommandLeaf<E, R, AckR>>;
+  ) => Option.Option<ResolvedSubcommandLeaf<E, R, AckR, AutoR>>;
 }
 
 export interface PageMakeOptions<Props> {
@@ -339,9 +421,9 @@ export interface EventRouteDefinition<
   readonly execute: (event: GatewayEvent) => Effect.Effect<void, E, R | GatewayCapability>;
 }
 
-export type AnyBotRoute<E = never, R = never, AckR = never> =
-  | CommandRouteDefinition<E, R, AckR>
-  | CommandGroupRouteDefinition<E, R, AckR>
+export type AnyBotRoute<E = never, R = never, AckR = never, AutoR = never> =
+  | CommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR>
+  | CommandGroupRouteDefinition<E, R, AckR, AutoR>
   | ActionRouteDefinition<E, R, never, AckR>
   | EventRouteDefinition<GatewayEventTag, E, R>;
 
@@ -593,6 +675,7 @@ interface CommandMakeCommonOptions<
   Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
+  AutoMap,
   IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
   Contexts extends ReadonlyArray<InteractionContextType> | undefined,
   Perms extends PermissionFlags | null | undefined,
@@ -600,6 +683,7 @@ interface CommandMakeCommonOptions<
 > extends CommandLocalizationMetadata {
   readonly description: Desc & ValidCommandDescription<Desc>;
   readonly options?: Opts & ValidOptionsMap<Opts>;
+  readonly autocomplete?: AutoMap;
   readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
   readonly middleware?: Mws;
   readonly integrationTypes?: IntegrationTypes;
@@ -622,6 +706,7 @@ interface CommandMakeNamedOptions<
   Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
+  AutoMap,
   IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
   Contexts extends ReadonlyArray<InteractionContextType> | undefined,
   Perms extends PermissionFlags | null | undefined,
@@ -637,6 +722,7 @@ interface CommandMakeNamedOptions<
   Mws,
   E,
   R,
+  AutoMap,
   IntegrationTypes,
   Contexts,
   Perms,
@@ -657,6 +743,7 @@ interface CommandMakeUnnamedOptions<
   Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
+  AutoMap,
   IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
   Contexts extends ReadonlyArray<InteractionContextType> | undefined,
   Perms extends PermissionFlags | null | undefined,
@@ -672,6 +759,7 @@ interface CommandMakeUnnamedOptions<
   Mws,
   E,
   R,
+  AutoMap,
   IntegrationTypes,
   Contexts,
   Perms,
@@ -681,7 +769,24 @@ interface CommandMakeUnnamedOptions<
   readonly triggers?: readonly ["slash"];
 }
 
-const buildCommandRoute = <E, R, AckR, MwE, MwR, Opts extends CommandOptionsSchema>(
+type RawAutocompleteHandler<AutoE, AutoR> = (context: {
+  readonly focused: string | number;
+  readonly options: InferAutocompleteOptions<CommandOptionsSchema>;
+  readonly invocation: AutocompleteInvocationValue;
+}) => Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>, AutoE, AutoR>;
+
+const lookupAutocompleteHandler = <AutoE, AutoR>(
+  handlers: Record<string, RawAutocompleteHandler<AutoE, AutoR>>,
+  optionName: string,
+): Option.Option<RawAutocompleteHandler<AutoE, AutoR>> => {
+  if (!Object.hasOwn(handlers, optionName)) {
+    return Option.none();
+  }
+
+  return Option.fromUndefinedOr(handlers[optionName]);
+};
+
+const buildCommandRoute = <E, R, AckR, AutoE, AutoR, MwE, MwR, Opts extends CommandOptionsSchema>(
   name: string,
   description: string,
   triggers: TriggerTuple,
@@ -690,8 +795,16 @@ const buildCommandRoute = <E, R, AckR, MwE, MwR, Opts extends CommandOptionsSche
   resolveAckPolicy: AckPolicyResolver<AckPolicy, E, AckR>,
   middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   handler: (context: CommandHandlerContext<Opts>) => Effect.Effect<void, E, R>,
-): CommandRouteDefinition<E | MwE, Exclude<R | MwR, AllResponders>, AckR> => {
+  autocompleteHandlers: Option.Option<Record<string, RawAutocompleteHandler<AutoE, AutoR>>>,
+): CommandRouteDefinition<
+  E | AutoE | MwE,
+  Exclude<R | MwR, AllResponders>,
+  AckR,
+  CommandRouteScope,
+  AutoR | MwR
+> => {
   const partitioned = partitionMiddlewareByPhase<Invocation, MwE, MwR>(middleware);
+  const autocompleteMiddleware = filterAutocompleteMiddleware<Invocation, MwE, MwR>(middleware);
   const topLevelMeta = hasTopLevelOnlyMetadata(metadata);
   const isSlashOnly = triggers.length === 1 && triggers[0] === "slash";
   const scope: CommandRouteScope = isSlashOnly && !topLevelMeta ? "leaf" : "top-level";
@@ -707,7 +820,7 @@ const buildCommandRoute = <E, R, AckR, MwE, MwR, Opts extends CommandOptionsSche
   const execute = (
     invocation: Invocation,
     responders: Layer.Layer<AllResponders>,
-  ): Effect.Effect<void, E | MwE | SlashOptionError, Exclude<R | MwR, AllResponders>> => {
+  ): Effect.Effect<void, E | AutoE | MwE | SlashOptionError, Exclude<R | MwR, AllResponders>> => {
     const terminal: Effect.Effect<void, E | SlashOptionError, R> = Match.value(invocation).pipe(
       Match.tag("SlashInvocation", (slash) =>
         extractSlashOptions(slash.options, optionsSchema).pipe(
@@ -726,7 +839,7 @@ const buildCommandRoute = <E, R, AckR, MwE, MwR, Opts extends CommandOptionsSche
     }
 
     return Effect.provide(
-      runMiddlewareChain<Invocation, E | MwE | SlashOptionError, R | MwR>(
+      runMiddlewareChain<Invocation, E | AutoE | MwE | SlashOptionError, R | MwR>(
         partitioned.postAck,
         invocation,
         terminal,
@@ -734,6 +847,26 @@ const buildCommandRoute = <E, R, AckR, MwE, MwR, Opts extends CommandOptionsSche
       responders,
     );
   };
+
+  const executeAutocomplete: Option.Option<
+    (
+      invocation: AutocompleteInvocationValue,
+    ) => Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>, E | AutoE | MwE, AutoR | MwR>
+  > = Option.map(autocompleteHandlers, (handlers) => (invocation) => {
+    const matchedHandler = lookupAutocompleteHandler(handlers, invocation.focusedOptionName);
+
+    if (Option.isNone(matchedHandler)) {
+      return Effect.succeed([]);
+    }
+
+    const extractedOptions = extractAutocompleteOptions(invocation.options, optionsSchema);
+
+    return matchedHandler.value({
+      focused: invocation.focusedOptionValue,
+      options: extractedOptions,
+      invocation,
+    });
+  });
 
   return {
     kind: "CommandRoute",
@@ -745,11 +878,22 @@ const buildCommandRoute = <E, R, AckR, MwE, MwR, Opts extends CommandOptionsSche
     resolveAckPolicy,
     preAckMiddleware: partitioned.preAck,
     postAckMiddleware: partitioned.postAck,
+    autocompleteMiddleware,
+    executeAutocomplete,
     toCreateApplicationCommandBodies,
     toSubcommandOption,
     execute,
   };
 };
+
+function normalizeAutocompleteHandlers<Opts extends CommandOptionsSchema, AutoE, AutoR>(
+  raw: AutocompleteHandlersMap<Opts, unknown, unknown> | undefined,
+): Option.Option<Record<string, RawAutocompleteHandler<AutoE, AutoR>>>;
+function normalizeAutocompleteHandlers<AutoE, AutoR>(
+  raw: Record<string, RawAutocompleteHandler<AutoE, AutoR>> | undefined,
+): Option.Option<Record<string, RawAutocompleteHandler<AutoE, AutoR>>> {
+  return Option.fromUndefinedOr(raw);
+}
 
 function makeCommand<
   const Name extends string,
@@ -764,6 +908,11 @@ function makeCommand<
   const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
   E = never,
   R = never,
+  AutoMap extends AutocompleteHandlersMap<Opts, unknown, unknown> = AutocompleteHandlersMap<
+    Opts,
+    never,
+    never
+  >,
   IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined = undefined,
   Contexts extends ReadonlyArray<InteractionContextType> | undefined = undefined,
   Perms extends PermissionFlags | null | undefined = undefined,
@@ -782,27 +931,31 @@ function makeCommand<
     Mws,
     E,
     R,
+    AutoMap,
     IntegrationTypes,
     Contexts,
     Perms,
     Nsfw
-  >,
+  > &
+    AutocompletePresenceCheck<NoInfer<Opts>>,
 ): CommandScopeFor<Triggers, IntegrationTypes, Contexts, Perms, Nsfw> extends "leaf"
   ? LeafCommandRouteDefinition<
-      E | AckE | MiddlewareError<Mws[number]>,
+      E | AckE | AutocompleteMapError<AutoMap> | MiddlewareError<Mws[number]>,
       Exclude<
         Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
         ResponderRequirementsFor<Policy>
       >,
-      Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>
+      Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
+      Exclude<AutocompleteMapRequirements<AutoMap>, AutocompleteMiddlewareProvides<Mws[number]>>
     >
   : TopLevelCommandRouteDefinition<
-      E | AckE | MiddlewareError<Mws[number]>,
+      E | AckE | AutocompleteMapError<AutoMap> | MiddlewareError<Mws[number]>,
       Exclude<
         Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
         ResponderRequirementsFor<Policy>
       >,
-      Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>
+      Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
+      Exclude<AutocompleteMapRequirements<AutoMap>, AutocompleteMiddlewareProvides<Mws[number]>>
     >;
 function makeCommand<
   const Desc extends string,
@@ -815,6 +968,11 @@ function makeCommand<
   const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
   E = never,
   R = never,
+  AutoMap extends AutocompleteHandlersMap<Opts, unknown, unknown> = AutocompleteHandlersMap<
+    Opts,
+    never,
+    never
+  >,
   IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined = undefined,
   Contexts extends ReadonlyArray<InteractionContextType> | undefined = undefined,
   Perms extends PermissionFlags | null | undefined = undefined,
@@ -831,19 +989,22 @@ function makeCommand<
     Mws,
     E,
     R,
+    AutoMap,
     IntegrationTypes,
     Contexts,
     Perms,
     Nsfw
-  >,
+  > &
+    AutocompletePresenceCheck<NoInfer<Opts>>,
 ): UnboundCommandRouteDefinition<
-  E | AckE | MiddlewareError<Mws[number]>,
+  E | AckE | AutocompleteMapError<AutoMap> | MiddlewareError<Mws[number]>,
   Exclude<
     Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
     ResponderRequirementsFor<Policy>
   >,
   Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
-  CommandScopeFor<readonly ["slash"], IntegrationTypes, Contexts, Perms, Nsfw>
+  CommandScopeFor<readonly ["slash"], IntegrationTypes, Contexts, Perms, Nsfw>,
+  Exclude<AutocompleteMapRequirements<AutoMap>, AutocompleteMiddlewareProvides<Mws[number]>>
 >;
 function makeCommand<
   const Name extends string,
@@ -858,6 +1019,7 @@ function makeCommand<
   const Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
+  AutoMap extends AutocompleteHandlersMap<Opts, unknown, unknown>,
   IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
   Contexts extends ReadonlyArray<InteractionContextType> | undefined,
   Perms extends PermissionFlags | null | undefined,
@@ -877,6 +1039,7 @@ function makeCommand<
         Mws,
         E,
         R,
+        AutoMap,
         IntegrationTypes,
         Contexts,
         Perms,
@@ -893,18 +1056,26 @@ function makeCommand<
         Mws,
         E,
         R,
+        AutoMap,
         IntegrationTypes,
         Contexts,
         Perms,
         Nsfw
       >,
 ):
-  | CommandRouteDefinition<E | AckE | MwE, Exclude<R | MwR, AllResponders>, AckR>
-  | UnboundCommandRouteDefinition<
-      E | AckE | MwE,
+  | CommandRouteDefinition<
+      E | AckE | AutocompleteMapError<AutoMap> | MwE,
       Exclude<R | MwR, AllResponders>,
       AckR,
-      CommandRouteScope
+      CommandRouteScope,
+      AutocompleteMapRequirements<AutoMap> | MwR
+    >
+  | UnboundCommandRouteDefinition<
+      E | AckE | AutocompleteMapError<AutoMap> | MwE,
+      Exclude<R | MwR, AllResponders>,
+      AckR,
+      CommandRouteScope,
+      AutocompleteMapRequirements<AutoMap> | MwR
     > {
   const triggers: TriggerTuple = Option.getOrElse(
     Option.fromUndefinedOr(config.triggers),
@@ -923,11 +1094,26 @@ function makeCommand<
     () => [],
   );
 
+  const autocompleteHandlers = normalizeAutocompleteHandlers<
+    Opts,
+    AutocompleteMapError<AutoMap>,
+    AutocompleteMapRequirements<AutoMap>
+  >(config.autocomplete);
+
   const metadata = normalizeCommandMetadata(config);
   const explicitName = Option.fromUndefinedOr(config.name);
 
   if (Option.isSome(explicitName)) {
-    return buildCommandRoute<E | AckE, R, AckR, MwE, MwR, Opts>(
+    return buildCommandRoute<
+      E | AckE,
+      R,
+      AckR,
+      AutocompleteMapError<AutoMap>,
+      AutocompleteMapRequirements<AutoMap>,
+      MwE,
+      MwR,
+      Opts
+    >(
       explicitName.value,
       config.description,
       triggers,
@@ -936,6 +1122,7 @@ function makeCommand<
       resolveAckPolicy,
       middleware,
       config.handler,
+      autocompleteHandlers,
     );
   }
 
@@ -946,7 +1133,16 @@ function makeCommand<
     scope,
     description: config.description,
     bind: (name: string) =>
-      buildCommandRoute<E | AckE, R, AckR, MwE, MwR, Opts>(
+      buildCommandRoute<
+        E | AckE,
+        R,
+        AckR,
+        AutocompleteMapError<AutoMap>,
+        AutocompleteMapRequirements<AutoMap>,
+        MwE,
+        MwR,
+        Opts
+      >(
         name,
         config.description,
         DEFAULT_TRIGGERS,
@@ -955,34 +1151,42 @@ function makeCommand<
         resolveAckPolicy,
         middleware,
         config.handler,
+        autocompleteHandlers,
       ),
   };
 }
 
-function bindCommandName<const Name extends string, E, R, AckR, Scope extends CommandRouteScope>(
-  route: UnboundCommandRouteDefinition<E, R, AckR, Scope>,
+function bindCommandName<
+  const Name extends string,
+  E,
+  R,
+  AckR,
+  Scope extends CommandRouteScope,
+  AutoR = never,
+>(
+  route: UnboundCommandRouteDefinition<E, R, AckR, Scope, AutoR>,
   name: Name & ValidSlashName<Name>,
 ): Scope extends "leaf"
-  ? LeafCommandRouteDefinition<E, R, AckR>
-  : TopLevelCommandRouteDefinition<E, R, AckR>;
-function bindCommandName<E, R, AckR>(
-  route: LeafCommandRouteDefinition<E, R, AckR>,
+  ? LeafCommandRouteDefinition<E, R, AckR, AutoR>
+  : TopLevelCommandRouteDefinition<E, R, AckR, AutoR>;
+function bindCommandName<E, R, AckR, AutoR = never>(
+  route: LeafCommandRouteDefinition<E, R, AckR, AutoR>,
   name: string,
-): LeafCommandRouteDefinition<E, R, AckR>;
-function bindCommandName<E, R, AckR>(
-  route: TopLevelCommandRouteDefinition<E, R, AckR>,
+): LeafCommandRouteDefinition<E, R, AckR, AutoR>;
+function bindCommandName<E, R, AckR, AutoR = never>(
+  route: TopLevelCommandRouteDefinition<E, R, AckR, AutoR>,
   name: string,
-): TopLevelCommandRouteDefinition<E, R, AckR>;
-function bindCommandName<E, R, AckR>(
-  route: CommandRouteDefinition<E, R, AckR>,
+): TopLevelCommandRouteDefinition<E, R, AckR, AutoR>;
+function bindCommandName<E, R, AckR, AutoR = never>(
+  route: CommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR>,
   name: string,
-): CommandRouteDefinition<E, R, AckR>;
-function bindCommandName<E, R, AckR>(
+): CommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR>;
+function bindCommandName<E, R, AckR, AutoR = never>(
   route:
-    | UnboundCommandRouteDefinition<E, R, AckR, CommandRouteScope>
-    | CommandRouteDefinition<E, R, AckR>,
+    | UnboundCommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR>
+    | CommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR>,
   name: string,
-): CommandRouteDefinition<E, R, AckR> {
+): CommandRouteDefinition<E, R, AckR, CommandRouteScope, AutoR> {
   if (route.kind === "UnboundCommandRoute") {
     return route.bind(name);
   }
@@ -1046,6 +1250,7 @@ function makeCommandGroupMeta<
     metadata: normalizeCommandMetadata(options),
     preAckMiddleware: partitioned.preAck,
     postAckMiddleware: partitioned.postAck,
+    autocompleteMiddleware: filterAutocompleteMiddleware(middleware),
   };
 }
 
@@ -1085,14 +1290,15 @@ function makeSubcommandGroupMeta<
     metadata: normalizeCommandMetadata(options),
     preAckMiddleware: partitioned.preAck,
     postAckMiddleware: partitioned.postAck,
+    autocompleteMiddleware: filterAutocompleteMiddleware(middleware),
   };
 }
 
-type AnyLeafCommandRoute = LeafCommandRouteDefinition<unknown, unknown, unknown>;
+type AnyLeafCommandRoute = LeafCommandRouteDefinition<unknown, unknown, unknown, unknown>;
 
 type AnyGroupChild =
-  | LeafCommandRouteDefinition<unknown, unknown, unknown>
-  | SubcommandGroupDefinition<unknown, unknown, unknown>;
+  | LeafCommandRouteDefinition<unknown, unknown, unknown, unknown>
+  | SubcommandGroupDefinition<unknown, unknown, unknown, unknown>;
 
 type NonEmptyLeafSubcommands = readonly [
   AnyLeafCommandRoute,
@@ -1102,24 +1308,31 @@ type NonEmptyLeafSubcommands = readonly [
 type NonEmptyGroupChildren = readonly [AnyGroupChild, ...ReadonlyArray<AnyGroupChild>];
 
 type ChildError<C> =
-  C extends CommandRouteDefinition<infer E, infer _R, infer _AckR, infer _Scope>
+  C extends CommandRouteDefinition<infer E, infer _R, infer _AckR, infer _Scope, infer _AutoR>
     ? E
-    : C extends SubcommandGroupDefinition<infer E, infer _R, infer _AckR>
+    : C extends SubcommandGroupDefinition<infer E, infer _R, infer _AckR, infer _AutoR>
       ? E
       : never;
 
 type ChildRequirements<C> =
-  C extends CommandRouteDefinition<infer _E, infer R, infer _AckR, infer _Scope>
+  C extends CommandRouteDefinition<infer _E, infer R, infer _AckR, infer _Scope, infer _AutoR>
     ? R
-    : C extends SubcommandGroupDefinition<infer _E, infer R, infer _AckR>
+    : C extends SubcommandGroupDefinition<infer _E, infer R, infer _AckR, infer _AutoR>
       ? R
       : never;
 
 type ChildAckRequirements<C> =
-  C extends CommandRouteDefinition<infer _E, infer _R, infer AckR, infer _Scope>
+  C extends CommandRouteDefinition<infer _E, infer _R, infer AckR, infer _Scope, infer _AutoR>
     ? AckR
-    : C extends SubcommandGroupDefinition<infer _E, infer _R, infer AckR>
+    : C extends SubcommandGroupDefinition<infer _E, infer _R, infer AckR, infer _AutoR>
       ? AckR
+      : never;
+
+type ChildAutoRequirements<C> =
+  C extends CommandRouteDefinition<infer _E, infer _R, infer _AckR, infer _Scope, infer AutoR>
+    ? AutoR
+    : C extends SubcommandGroupDefinition<infer _E, infer _R, infer _AckR, infer AutoR>
+      ? AutoR
       : never;
 
 export interface SubcommandGroupWithMetaOptions<
@@ -1154,12 +1367,13 @@ function narrowLeafSubcommands<const Subcommands extends NonEmptyLeafSubcommands
   LeafCommandRouteDefinition<
     ChildError<Subcommands[number]>,
     ChildRequirements<Subcommands[number]>,
-    ChildAckRequirements<Subcommands[number]>
+    ChildAckRequirements<Subcommands[number]>,
+    ChildAutoRequirements<Subcommands[number]>
   >
 >;
-function narrowLeafSubcommands<E, R, AckR>(
-  subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR>>,
-): ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR>> {
+function narrowLeafSubcommands<E, R, AckR, AutoR>(
+  subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR, AutoR>>,
+): ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR, AutoR>> {
   return subcommands;
 }
 
@@ -1169,19 +1383,23 @@ function narrowGroupChildren<const Children extends NonEmptyGroupChildren>(
   | LeafCommandRouteDefinition<
       ChildError<Children[number]>,
       ChildRequirements<Children[number]>,
-      ChildAckRequirements<Children[number]>
+      ChildAckRequirements<Children[number]>,
+      ChildAutoRequirements<Children[number]>
     >
   | SubcommandGroupDefinition<
       ChildError<Children[number]>,
       ChildRequirements<Children[number]>,
-      ChildAckRequirements<Children[number]>
+      ChildAckRequirements<Children[number]>,
+      ChildAutoRequirements<Children[number]>
     >
 >;
-function narrowGroupChildren<E, R, AckR>(
+function narrowGroupChildren<E, R, AckR, AutoR>(
   children: ReadonlyArray<
-    LeafCommandRouteDefinition<E, R, AckR> | SubcommandGroupDefinition<E, R, AckR>
+    LeafCommandRouteDefinition<E, R, AckR, AutoR> | SubcommandGroupDefinition<E, R, AckR, AutoR>
   >,
-): ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR> | SubcommandGroupDefinition<E, R, AckR>> {
+): ReadonlyArray<
+  LeafCommandRouteDefinition<E, R, AckR, AutoR> | SubcommandGroupDefinition<E, R, AckR, AutoR>
+> {
   return children;
 }
 
@@ -1206,7 +1424,8 @@ function makeSubcommandGroup<
 ): SubcommandGroupDefinition<
   ChildError<Subcommands[number]> | MwE,
   Exclude<ChildRequirements<Subcommands[number]>, PreMwProvides | PostMwProvides> | MwR,
-  Exclude<ChildAckRequirements<Subcommands[number]>, PreMwProvides>
+  Exclude<ChildAckRequirements<Subcommands[number]>, PreMwProvides>,
+  Exclude<ChildAutoRequirements<Subcommands[number]>, AutoMwProvides>
 >;
 function makeSubcommandGroup<
   const Name extends string,
@@ -1217,7 +1436,8 @@ function makeSubcommandGroup<
 ): SubcommandGroupDefinition<
   ChildError<Subcommands[number]>,
   ChildRequirements<Subcommands[number]>,
-  ChildAckRequirements<Subcommands[number]>
+  ChildAckRequirements<Subcommands[number]>,
+  ChildAutoRequirements<Subcommands[number]>
 >;
 function makeSubcommandGroup<
   const Name extends string,
@@ -1243,13 +1463,16 @@ function makeSubcommandGroup<
 ): SubcommandGroupDefinition<
   ChildError<Subcommands[number]> | MwE,
   ChildRequirements<Subcommands[number]> | MwR,
-  ChildAckRequirements<Subcommands[number]>
+  ChildAckRequirements<Subcommands[number]>,
+  ChildAutoRequirements<Subcommands[number]>
 > {
   type GroupE = ChildError<Subcommands[number]> | MwE;
 
   type GroupR = ChildRequirements<Subcommands[number]> | MwR;
 
   type GroupAckR = ChildAckRequirements<Subcommands[number]>;
+
+  type GroupAutoR = ChildAutoRequirements<Subcommands[number]>;
 
   const maybeMeta = Option.fromUndefinedOr(options.meta);
 
@@ -1280,8 +1503,16 @@ function makeSubcommandGroup<
     },
   );
 
-  const subcommands: ReadonlyArray<LeafCommandRouteDefinition<GroupE, GroupR, GroupAckR>> =
-    narrowLeafSubcommands(options.subcommands);
+  const autocompleteMiddleware: ReadonlyArray<
+    AnyMiddleware<Invocation, GroupE, GroupR | GroupAutoR>
+  > = Option.match(maybeMeta, {
+    onSome: (meta) => meta.autocompleteMiddleware,
+    onNone: () => [],
+  });
+
+  const subcommands: ReadonlyArray<
+    LeafCommandRouteDefinition<GroupE, GroupR, GroupAckR, GroupAutoR>
+  > = narrowLeafSubcommands(options.subcommands);
 
   const toSubcommandGroupOption = (): ApplicationCommandOption => {
     const option: MutableSubcommandGroupOption = {
@@ -1315,6 +1546,7 @@ function makeSubcommandGroup<
     metadata,
     preAckMiddleware,
     postAckMiddleware,
+    autocompleteMiddleware,
     subcommands,
     toSubcommandGroupOption,
   };
@@ -1367,7 +1599,8 @@ function makeCommandGroup<
 ): CommandGroupRouteDefinition<
   ChildError<Children[number]> | MwE,
   Exclude<ChildRequirements<Children[number]>, PreMwProvides | PostMwProvides> | MwR,
-  Exclude<ChildAckRequirements<Children[number]>, PreMwProvides>
+  Exclude<ChildAckRequirements<Children[number]>, PreMwProvides>,
+  Exclude<ChildAutoRequirements<Children[number]>, AutoMwProvides>
 >;
 function makeCommandGroup<
   const Name extends string,
@@ -1378,7 +1611,8 @@ function makeCommandGroup<
 ): CommandGroupRouteDefinition<
   ChildError<Children[number]>,
   ChildRequirements<Children[number]>,
-  ChildAckRequirements<Children[number]>
+  ChildAckRequirements<Children[number]>,
+  ChildAutoRequirements<Children[number]>
 >;
 function makeCommandGroup<
   const Name extends string,
@@ -1404,13 +1638,16 @@ function makeCommandGroup<
 ): CommandGroupRouteDefinition<
   ChildError<Children[number]> | MwE,
   ChildRequirements<Children[number]> | MwR,
-  ChildAckRequirements<Children[number]>
+  ChildAckRequirements<Children[number]>,
+  ChildAutoRequirements<Children[number]>
 > {
   type GroupE = ChildError<Children[number]> | MwE;
 
   type GroupR = ChildRequirements<Children[number]> | MwR;
 
   type GroupAckR = ChildAckRequirements<Children[number]>;
+
+  type GroupAutoR = ChildAutoRequirements<Children[number]>;
 
   const maybeMeta = Option.fromUndefinedOr(options.meta);
 
@@ -1448,9 +1685,16 @@ function makeCommandGroup<
     },
   );
 
+  const autocompleteMiddleware: ReadonlyArray<
+    AnyMiddleware<Invocation, GroupE, GroupR | GroupAutoR>
+  > = Option.match(maybeMeta, {
+    onSome: (meta) => meta.autocompleteMiddleware,
+    onNone: () => [],
+  });
+
   const children: ReadonlyArray<
-    | LeafCommandRouteDefinition<GroupE, GroupR, GroupAckR>
-    | SubcommandGroupDefinition<GroupE, GroupR, GroupAckR>
+    | LeafCommandRouteDefinition<GroupE, GroupR, GroupAckR, GroupAutoR>
+    | SubcommandGroupDefinition<GroupE, GroupR, GroupAckR, GroupAutoR>
   > = narrowGroupChildren(options.subcommands);
 
   const toCreateApplicationCommandBodies = (
@@ -1482,7 +1726,7 @@ function makeCommandGroup<
   const resolveSubcommand = (
     subcommandGroup: Option.Option<string>,
     subcommand: Option.Option<string>,
-  ): Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR>> => {
+  ): Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR, GroupAutoR>> => {
     if (Option.isNone(subcommand)) {
       return Option.none();
     }
@@ -1494,7 +1738,7 @@ function makeCommandGroup<
 
       const matchingSubGroup = Arr.findFirst(
         children,
-        (child): child is SubcommandGroupDefinition<GroupE, GroupR, GroupAckR> =>
+        (child): child is SubcommandGroupDefinition<GroupE, GroupR, GroupAckR, GroupAutoR> =>
           child.kind === "SubcommandGroup" && child.name === groupName,
       );
 
@@ -1520,6 +1764,12 @@ function makeCommandGroup<
             leaf,
             preAckMiddleware: combinedPre,
             postAckMiddleware: [...combinedPost, ...leaf.postAckMiddleware],
+            autocompleteMiddleware: [
+              ...autocompleteMiddleware,
+              ...subGroup.autocompleteMiddleware,
+              ...leaf.autocompleteMiddleware,
+            ],
+            executeAutocomplete: leaf.executeAutocomplete,
             resolveAckPolicy: leaf.resolveAckPolicy,
             execute: (invocation, responders) =>
               combinedPost.length === 0
@@ -1546,6 +1796,8 @@ function makeCommandGroup<
           leaf: child,
           preAckMiddleware: combinedPre,
           postAckMiddleware: [...postAckMiddleware, ...child.postAckMiddleware],
+          autocompleteMiddleware: [...autocompleteMiddleware, ...child.autocompleteMiddleware],
+          executeAutocomplete: child.executeAutocomplete,
           resolveAckPolicy: child.resolveAckPolicy,
           execute: (invocation, responders) =>
             postAckMiddleware.length === 0
@@ -1569,6 +1821,7 @@ function makeCommandGroup<
     metadata,
     preAckMiddleware,
     postAckMiddleware,
+    autocompleteMiddleware,
     children,
     toCreateApplicationCommandBodies,
     resolveSubcommand,

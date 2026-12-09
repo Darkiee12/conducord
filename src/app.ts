@@ -5,9 +5,10 @@ import {
   type WorkerFetchExport,
 } from "effecord/interactions";
 import type { Invocation } from "#bot/invocation";
-import { InteractionDispatcher, type ErrorFormatter } from "#bot/lifecycle";
+import { InteractionDispatcher, type DispatcherOptions, type ErrorFormatter } from "#bot/lifecycle";
 import type {
   AnyMiddleware,
+  AutocompleteMiddlewareProvides,
   MiddlewareError,
   MiddlewareProvides,
   MiddlewareRequirements,
@@ -16,6 +17,7 @@ import type {
 import type {
   AnyPlugin,
   DisallowRespondersInMiddleware,
+  PluginAutoMwProvides,
   PluginDefinition,
   PluginLayerE,
   PluginLayerR,
@@ -26,6 +28,7 @@ import type {
   PluginPreMwProvides,
   PluginProvides,
   PluginRouteAckR,
+  PluginRouteAutoR,
   PluginRouteE,
   PluginRouteR,
 } from "#bot/plugin";
@@ -46,8 +49,9 @@ export interface ConducordMakeOptions<
   MwR = never,
   Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
+  RouteAutoR = never,
 > {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR>>;
+  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
@@ -64,8 +68,9 @@ export interface ConducordMakeWithPluginsOptions<
   MwR = never,
   Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
+  RouteAutoR = never,
 > {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR>>;
+  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
   readonly plugins: Plugins &
     ReadonlyArray<
       PluginDefinition<
@@ -75,6 +80,7 @@ export interface ConducordMakeWithPluginsOptions<
         never,
         unknown,
         AppR | PluginProvides<NoInfer<Plugins>[number]>,
+        unknown,
         unknown,
         unknown,
         unknown,
@@ -118,6 +124,7 @@ function pluginLayersOf<LayerE, LayerR>(
       unknown,
       unknown,
       unknown,
+      unknown,
       unknown
     >
   >,
@@ -131,10 +138,11 @@ function pluginRoutesOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
   AnyBotRoute<
     PluginRouteE<Plugins[number]>,
     PluginRouteR<Plugins[number]>,
-    PluginRouteAckR<Plugins[number]>
+    PluginRouteAckR<Plugins[number]>,
+    PluginRouteAutoR<Plugins[number]>
   >
 >;
-function pluginRoutesOf<RouteE, RouteR, RouteAckR>(
+function pluginRoutesOf<RouteE, RouteR, RouteAckR, RouteAutoR>(
   plugins: ReadonlyArray<
     PluginDefinition<
       string,
@@ -148,10 +156,11 @@ function pluginRoutesOf<RouteE, RouteR, RouteAckR>(
       unknown,
       RouteAckR,
       unknown,
-      unknown
+      unknown,
+      RouteAutoR
     >
   >,
-): ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR>> {
+): ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR, RouteAutoR>> {
   return plugins.flatMap((plugin) => plugin.routes);
 }
 
@@ -169,6 +178,7 @@ function pluginMiddlewareOf<MwE, MwR>(
       unknown,
       MwE,
       MwR,
+      unknown,
       unknown,
       unknown,
       unknown,
@@ -204,11 +214,12 @@ function buildRegistryWithMiddleware<
   E,
   RouteR,
   RouteAckR,
+  RouteAutoR,
   MwE,
   MwR,
   const Mws extends PluginMiddlewareTuple<MwE, MwR>,
 >(
-  routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR>>,
+  routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>,
   middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   commandDefaults: Option.Option<CommandDefaults>,
 ): Effect.Effect<
@@ -216,16 +227,17 @@ function buildRegistryWithMiddleware<
     E | MiddlewareError<Mws[number]>,
     | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
     | Exclude<RouteAckR, PreAckMiddlewareProvides<Mws[number]>>
+    | Exclude<RouteAutoR, AutocompleteMiddlewareProvides<Mws[number]>>
     | MiddlewareRequirements<Mws[number]>
   >,
   RouteCollisionError | CommandHierarchyError
 >;
-function buildRegistryWithMiddleware<E, RouteR, RouteAckR, MwE, MwR>(
-  routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR>>,
+function buildRegistryWithMiddleware<E, RouteR, RouteAckR, RouteAutoR, MwE, MwR>(
+  routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>,
   middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   commandDefaults: Option.Option<CommandDefaults>,
 ): Effect.Effect<
-  RouteRegistry<E | MwE, RouteR | RouteAckR | MwR>,
+  RouteRegistry<E | MwE, RouteR | RouteAckR | RouteAutoR | MwR>,
   RouteCollisionError | CommandHierarchyError
 > {
   return Option.match(commandDefaults, {
@@ -238,6 +250,7 @@ function buildRegistryWithPluginMiddleware<
   E,
   RouteR,
   RouteAckR,
+  RouteAutoR,
   const Plugins extends ReadonlyArray<AnyPlugin>,
   MwE,
   MwR,
@@ -247,7 +260,8 @@ function buildRegistryWithPluginMiddleware<
     AnyBotRoute<
       E | PluginRouteE<Plugins[number]>,
       RouteR | PluginRouteR<Plugins[number]>,
-      RouteAckR | PluginRouteAckR<Plugins[number]>
+      RouteAckR | PluginRouteAckR<Plugins[number]>,
+      RouteAutoR | PluginRouteAutoR<Plugins[number]>
     >
   >,
   middleware: ReadonlyArray<
@@ -265,6 +279,10 @@ function buildRegistryWithPluginMiddleware<
         RouteAckR | PluginRouteAckR<Plugins[number]>,
         PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
       >
+    | Exclude<
+        RouteAutoR | PluginRouteAutoR<Plugins[number]>,
+        PluginAutoMwProvides<Plugins[number]> | AutocompleteMiddlewareProvides<Mws[number]>
+      >
     | PluginMwR<Plugins[number]>
     | MiddlewareRequirements<Mws[number]>
   >,
@@ -274,6 +292,7 @@ function buildRegistryWithPluginMiddleware<
   E,
   RouteR,
   RouteAckR,
+  RouteAutoR,
   const Plugins extends ReadonlyArray<AnyPlugin>,
   MwE,
   MwR,
@@ -282,7 +301,8 @@ function buildRegistryWithPluginMiddleware<
     AnyBotRoute<
       E | PluginRouteE<Plugins[number]>,
       RouteR | PluginRouteR<Plugins[number]>,
-      RouteAckR | PluginRouteAckR<Plugins[number]>
+      RouteAckR | PluginRouteAckR<Plugins[number]>,
+      RouteAutoR | PluginRouteAutoR<Plugins[number]>
     >
   >,
   middleware: ReadonlyArray<
@@ -294,8 +314,10 @@ function buildRegistryWithPluginMiddleware<
     E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MwE,
     | RouteR
     | RouteAckR
+    | RouteAutoR
     | PluginRouteR<Plugins[number]>
     | PluginRouteAckR<Plugins[number]>
+    | PluginRouteAutoR<Plugins[number]>
     | PluginMwR<Plugins[number]>
     | MwR
   >,
@@ -317,12 +339,24 @@ function hasPlugins<
   MwR,
   const Mws extends PluginMiddlewareTuple<MwE, MwR>,
   RouteAckR,
+  RouteAutoR,
 >(
   options:
-    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR> & {
+    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR, RouteAutoR> & {
         readonly plugins?: never;
       })
-    | ConducordMakeWithPluginsOptions<Plugins, E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR>,
+    | ConducordMakeWithPluginsOptions<
+        Plugins,
+        E,
+        RouteR,
+        AppR,
+        AppE,
+        MwE,
+        MwR,
+        Mws,
+        RouteAckR,
+        RouteAutoR
+      >,
 ): options is ConducordMakeWithPluginsOptions<
   Plugins,
   E,
@@ -332,7 +366,8 @@ function hasPlugins<
   MwE,
   MwR,
   Mws,
-  RouteAckR
+  RouteAckR,
+  RouteAutoR
 > {
   return Option.isSome(Option.fromUndefinedOr(options.plugins));
 }
@@ -346,8 +381,9 @@ function makeConducord<
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
+  RouteAutoR = never,
 >(
-  options: ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR> & {
+  options: ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR, RouteAutoR> & {
     readonly plugins?: never;
   },
 ): Effect.Effect<
@@ -355,6 +391,7 @@ function makeConducord<
     E | MiddlewareError<Mws[number]>,
     | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
     | Exclude<RouteAckR, PreAckMiddlewareProvides<Mws[number]>>
+    | Exclude<RouteAutoR, AutocompleteMiddlewareProvides<Mws[number]>>
     | MiddlewareRequirements<Mws[number]>,
     AppR,
     AppE
@@ -371,6 +408,7 @@ function makeConducord<
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
+  RouteAutoR = never,
 >(
   options: ConducordMakeWithPluginsOptions<
     Plugins,
@@ -381,7 +419,8 @@ function makeConducord<
     MwE,
     MwR,
     Mws,
-    RouteAckR
+    RouteAckR,
+    RouteAutoR
   >,
 ): Effect.Effect<
   ConducordApp<
@@ -393,6 +432,10 @@ function makeConducord<
     | Exclude<
         RouteAckR | PluginRouteAckR<Plugins[number]>,
         PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
+      >
+    | Exclude<
+        RouteAutoR | PluginRouteAutoR<Plugins[number]>,
+        PluginAutoMwProvides<Plugins[number]> | AutocompleteMiddlewareProvides<Mws[number]>
       >
     | PluginMwR<Plugins[number]>
     | MiddlewareRequirements<Mws[number]>,
@@ -411,17 +454,30 @@ function makeConducord<
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
+  RouteAutoR = never,
 >(
   options:
-    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR> & {
+    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR, RouteAutoR> & {
         readonly plugins?: never;
       })
-    | ConducordMakeWithPluginsOptions<Plugins, E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR>,
+    | ConducordMakeWithPluginsOptions<
+        Plugins,
+        E,
+        RouteR,
+        AppR,
+        AppE,
+        MwE,
+        MwR,
+        Mws,
+        RouteAckR,
+        RouteAutoR
+      >,
 ): Effect.Effect<
   | ConducordApp<
       E | MiddlewareError<Mws[number]>,
       | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
       | Exclude<RouteAckR, PreAckMiddlewareProvides<Mws[number]>>
+      | Exclude<RouteAutoR, AutocompleteMiddlewareProvides<Mws[number]>>
       | MiddlewareRequirements<Mws[number]>,
       AppR,
       AppE
@@ -435,6 +491,10 @@ function makeConducord<
       | Exclude<
           RouteAckR | PluginRouteAckR<Plugins[number]>,
           PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
+        >
+      | Exclude<
+          RouteAutoR | PluginRouteAutoR<Plugins[number]>,
+          PluginAutoMwProvides<Plugins[number]> | AutocompleteMiddlewareProvides<Mws[number]>
         >
       | PluginMwR<Plugins[number]>
       | MiddlewareRequirements<Mws[number]>,
@@ -451,7 +511,7 @@ function makeConducord<
   );
 
   if (!hasPlugins(options)) {
-    return buildRegistryWithMiddleware<E, RouteR, RouteAckR, MwE, MwR, Mws>(
+    return buildRegistryWithMiddleware<E, RouteR, RouteAckR, RouteAutoR, MwE, MwR, Mws>(
       options.routes,
       appMiddleware,
       commandDefaults,
@@ -485,7 +545,8 @@ function makeConducord<
       AnyBotRoute<
         E | PluginRouteE<Plugins[number]>,
         RouteR | PluginRouteR<Plugins[number]>,
-        RouteAckR | PluginRouteAckR<Plugins[number]>
+        RouteAckR | PluginRouteAckR<Plugins[number]>,
+        RouteAutoR | PluginRouteAutoR<Plugins[number]>
       >
     > = [...options.routes, ...pluginRoutesOf(plugins)];
 
@@ -497,6 +558,7 @@ function makeConducord<
       E,
       RouteR,
       RouteAckR,
+      RouteAutoR,
       Plugins,
       MwE,
       MwR,
@@ -521,6 +583,7 @@ export const Conducord = {
 interface WorkerHandlerBaseOptions<Env> {
   readonly publicKey: string | ((env: Env) => string);
   readonly interactionsPath?: string;
+  readonly autocompleteTimeoutMs?: number;
 }
 
 type WorkerHandlerNoRequestLayerArgs<Env, E, AppR, AppE> = readonly [
@@ -547,6 +610,21 @@ const hasRequestLayer = <Env, E, AppR, AppE, ReqR, ReqE>(
     | WorkerHandlerWithRequestLayerArgs<Env, E, AppR, AppE, ReqR, ReqE>,
 ): args is WorkerHandlerWithRequestLayerArgs<Env, E, AppR, AppE, ReqR, ReqE> =>
   Option.isSome(Option.fromUndefinedOr(args[1].requestLayer));
+
+const buildWorkerDispatcherOptions = <E>(
+  onError: Option.Option<ErrorFormatter<E>>,
+  autocompleteTimeoutMs: Option.Option<number>,
+): DispatcherOptions<E> => {
+  const timeoutPart = Option.match(autocompleteTimeoutMs, {
+    onNone: () => ({}),
+    onSome: (timeout) => ({ autocompleteTimeoutMs: timeout }),
+  });
+
+  return Option.match(onError, {
+    onNone: () => timeoutPart,
+    onSome: (formatter) => ({ onError: formatter, ...timeoutPart }),
+  });
+};
 
 const applyInteractionsPath = <Env>(
   workerExport: WorkerFetchExport<Env>,
@@ -608,10 +686,13 @@ function makeWorkerHandler<
     const [app, options] = args;
     const runtime = ManagedRuntime.make(app.appLayer);
 
-    const dispatcher = Option.match(app.onError, {
-      onNone: () => InteractionDispatcher.make(app.registry),
-      onSome: (onError) => InteractionDispatcher.make(app.registry, { onError }),
-    });
+    const dispatcher = InteractionDispatcher.make(
+      app.registry,
+      buildWorkerDispatcherOptions(
+        app.onError,
+        Option.fromUndefinedOr(options.autocompleteTimeoutMs),
+      ),
+    );
 
     const workerExport = WebFetchHandler.worker({
       publicKey: options.publicKey,
@@ -626,10 +707,13 @@ function makeWorkerHandler<
   const [app, options] = args;
   const runtime = ManagedRuntime.make(app.appLayer);
 
-  const dispatcher = Option.match(app.onError, {
-    onNone: () => InteractionDispatcher.make(app.registry),
-    onSome: (onError) => InteractionDispatcher.make(app.registry, { onError }),
-  });
+  const dispatcher = InteractionDispatcher.make(
+    app.registry,
+    buildWorkerDispatcherOptions(
+      app.onError,
+      Option.fromUndefinedOr(options.autocompleteTimeoutMs),
+    ),
+  );
 
   const workerExport = WebFetchHandler.worker({
     publicKey: options.publicKey,

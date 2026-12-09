@@ -29,9 +29,10 @@ export interface PluginMakeOptions<
   MwE = never,
   MwR = never,
   Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
+  RouteAutoR = never,
 > {
   readonly name: Name;
-  readonly routes?: ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR>>;
+  readonly routes?: ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR, RouteAutoR>>;
   readonly layer?: Layer.Layer<Provides, LayerE, LayerR>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
 }
@@ -49,6 +50,7 @@ export interface PluginDefinition<
   RouteAckR = never,
   PreMwProvides = never,
   AutoMwProvides = never,
+  RouteAutoR = never,
 > {
   readonly [PluginTypeId]: {
     readonly mwProvides?: () => MwProvides;
@@ -57,7 +59,7 @@ export interface PluginDefinition<
   };
   readonly kind: "Plugin";
   readonly name: Name;
-  readonly routes: ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR>>;
+  readonly routes: ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR, RouteAutoR>>;
   readonly layer: Layer.Layer<Provides, LayerE, LayerR>;
   readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
 }
@@ -67,6 +69,7 @@ export type AnyPlugin = PluginDefinition<
   unknown,
   unknown,
   never,
+  unknown,
   unknown,
   unknown,
   unknown,
@@ -90,7 +93,8 @@ export type PluginProvides<P> =
     infer _MwProvides,
     infer _RouteAckR,
     infer _PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? Provides
     : never;
@@ -108,7 +112,8 @@ export type PluginLayerE<P> =
     infer _MwProvides,
     infer _RouteAckR,
     infer _PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? LayerE
     : never;
@@ -126,7 +131,8 @@ export type PluginLayerR<P> =
     infer _MwProvides,
     infer _RouteAckR,
     infer _PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? LayerR
     : never;
@@ -144,7 +150,8 @@ export type PluginRouteE<P> =
     infer _MwProvides,
     infer _RouteAckR,
     infer _PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? RouteE
     : never;
@@ -162,7 +169,8 @@ export type PluginRouteR<P> =
     infer _MwProvides,
     infer _RouteAckR,
     infer _PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? RouteR
     : never;
@@ -180,9 +188,29 @@ export type PluginRouteAckR<P> =
     infer _MwProvides,
     infer RouteAckR,
     infer _PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? RouteAckR
+    : never;
+
+export type PluginRouteAutoR<P> =
+  P extends PluginDefinition<
+    infer _Name,
+    infer _RouteE,
+    infer _RouteR,
+    infer _Provides,
+    infer _LayerE,
+    infer _LayerR,
+    infer _MwE,
+    infer _MwR,
+    infer _MwProvides,
+    infer _RouteAckR,
+    infer _PreMwProvides,
+    infer _AutoMwProvides,
+    infer RouteAutoR
+  >
+    ? RouteAutoR
     : never;
 
 export type PluginMwE<P> =
@@ -198,7 +226,8 @@ export type PluginMwE<P> =
     infer _MwProvides,
     infer _RouteAckR,
     infer _PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? MwE
     : never;
@@ -216,7 +245,8 @@ export type PluginMwR<P> =
     infer _MwProvides,
     infer _RouteAckR,
     infer _PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? MwR
     : never;
@@ -234,7 +264,8 @@ export type PluginMwProvides<P> =
     infer MwProvides,
     infer _RouteAckR,
     infer _PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? MwProvides
     : never;
@@ -252,7 +283,8 @@ export type PluginPreMwProvides<P> =
     infer _MwProvides,
     infer _RouteAckR,
     infer PreMwProvides,
-    infer _AutoMwProvides
+    infer _AutoMwProvides,
+    infer _RouteAutoR
   >
     ? PreMwProvides
     : never;
@@ -270,12 +302,13 @@ export type PluginAutoMwProvides<P> =
     infer _MwProvides,
     infer _RouteAckR,
     infer _PreMwProvides,
-    infer AutoMwProvides
+    infer AutoMwProvides,
+    infer _RouteAutoR
   >
     ? AutoMwProvides
     : never;
 
-const EMPTY_ROUTES: ReadonlyArray<AnyBotRoute<never, never, never>> = [];
+const EMPTY_ROUTES: ReadonlyArray<AnyBotRoute<never, never, never, never>> = [];
 
 const EMPTY_MIDDLEWARE: ReadonlyArray<AnyMiddleware<Invocation, never, never>> = [];
 
@@ -290,6 +323,7 @@ function makePlugin<
   MwE = never,
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
+  RouteAutoR = never,
 >(
   options: PluginMakeOptions<
     Name,
@@ -301,7 +335,8 @@ function makePlugin<
     LayerR,
     MwE,
     MwR,
-    Mws
+    Mws,
+    RouteAutoR
   >,
 ): PluginDefinition<
   Name,
@@ -315,7 +350,8 @@ function makePlugin<
   MiddlewareProvides<Mws[number]>,
   RouteAckR,
   PreAckMiddlewareProvides<Mws[number]>,
-  AutocompleteMiddlewareProvides<Mws[number]>
+  AutocompleteMiddlewareProvides<Mws[number]>,
+  RouteAutoR
 >;
 function makePlugin<
   const Name extends string,
@@ -327,8 +363,21 @@ function makePlugin<
   MwE = never,
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
+  RouteAutoR = never,
 >(
-  options: PluginMakeOptions<Name, RouteE, RouteR, RouteAckR, never, LayerE, LayerR, MwE, MwR, Mws>,
+  options: PluginMakeOptions<
+    Name,
+    RouteE,
+    RouteR,
+    RouteAckR,
+    never,
+    LayerE,
+    LayerR,
+    MwE,
+    MwR,
+    Mws,
+    RouteAutoR
+  >,
 ): PluginDefinition<
   Name,
   RouteE,
@@ -341,12 +390,11 @@ function makePlugin<
   MiddlewareProvides<Mws[number]>,
   RouteAckR,
   PreAckMiddlewareProvides<Mws[number]>,
-  AutocompleteMiddlewareProvides<Mws[number]>
+  AutocompleteMiddlewareProvides<Mws[number]>,
+  RouteAutoR
 > {
-  const routes: ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR>> = Option.getOrElse(
-    Option.fromUndefinedOr(options.routes),
-    () => EMPTY_ROUTES,
-  );
+  const routes: ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR, RouteAutoR>> =
+    Option.getOrElse(Option.fromUndefinedOr(options.routes), () => EMPTY_ROUTES);
 
   const layer: Layer.Layer<never, LayerE, LayerR> = Option.getOrElse(
     Option.fromUndefinedOr(options.layer),

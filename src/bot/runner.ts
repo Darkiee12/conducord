@@ -12,6 +12,27 @@ export interface BotRunner<R = never, E = never> {
   readonly start: Effect.Effect<void, E, DiscordGateway | DiscordRest | R>;
 }
 
+const buildRunnerDispatcherOptions = <E>(
+  onError: Option.Option<NonNullable<DispatcherOptions<E>["onError"]>>,
+  followupAdapter: Option.Option<NonNullable<DispatcherOptions<E>["followupAdapter"]>>,
+  autocompleteTimeoutMs: Option.Option<number>,
+): DispatcherOptions<E> => {
+  const timeoutPart = Option.match(autocompleteTimeoutMs, {
+    onNone: () => ({}),
+    onSome: (timeout) => ({ autocompleteTimeoutMs: timeout }),
+  });
+
+  const adapterPart = Option.match(followupAdapter, {
+    onNone: () => timeoutPart,
+    onSome: (adapter) => ({ followupAdapter: adapter, ...timeoutPart }),
+  });
+
+  return Option.match(onError, {
+    onNone: () => adapterPart,
+    onSome: (formatter) => ({ onError: formatter, ...adapterPart }),
+  });
+};
+
 export const BotRunner = {
   make: <E = never, RouteR = never, AppR = never, AppE = never>(
     app: ConducordApp<E, RouteR, AppR, AppE>,
@@ -24,20 +45,11 @@ export const BotRunner = {
       () => app.onError,
     );
 
-    const followupAdapter = Option.fromUndefinedOr(options.followupAdapter);
-
-    const dispatcherOptions: DispatcherOptions<E> = Option.match(effectiveOnError, {
-      onNone: () =>
-        Option.match(followupAdapter, {
-          onNone: () => ({}),
-          onSome: (adapter) => ({ followupAdapter: adapter }),
-        }),
-      onSome: (onError) =>
-        Option.match(followupAdapter, {
-          onNone: () => ({ onError }),
-          onSome: (adapter) => ({ onError, followupAdapter: adapter }),
-        }),
-    });
+    const dispatcherOptions = buildRunnerDispatcherOptions(
+      effectiveOnError,
+      Option.fromUndefinedOr(options.followupAdapter),
+      Option.fromUndefinedOr(options.autocompleteTimeoutMs),
+    );
 
     const dispatcher = InteractionDispatcher.make(app.registry, dispatcherOptions);
 

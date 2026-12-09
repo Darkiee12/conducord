@@ -3,6 +3,7 @@ import {
   Cause,
   Clock,
   type Context,
+  Duration,
   Effect,
   HashMap,
   Layer,
@@ -32,8 +33,10 @@ import {
   ApplicationCommandType,
   InteractionType,
   interactionUser,
+  type ApplicationCommandAutocompleteInteraction,
   type ApplicationCommandInteraction,
   type ApplicationCommandInteractionDataOption,
+  type ApplicationCommandOptionChoice,
   type Interaction,
   type MessageComponentInteraction,
   type ModalSubmitInteraction,
@@ -48,7 +51,12 @@ import {
 } from "#bot/invocation";
 import { runMiddlewareChain, type AnyMiddleware } from "#bot/middleware";
 import type { SlashOptionError } from "#bot/options";
-import type { AckPolicy, AllResponders, CommandTrigger } from "#bot/primitives";
+import type {
+  AckPolicy,
+  AllResponders,
+  AutocompleteInvocationValue,
+  CommandTrigger,
+} from "#bot/primitives";
 import {
   DeferredResponder,
   FollowupResponder,
@@ -100,9 +108,16 @@ export interface FollowupAdapter {
   ) => Effect.Effect<void, ResponderError>;
 }
 
+const DEFAULT_AUTOCOMPLETE_TIMEOUT_MS = 2500;
+
+const MAX_AUTOCOMPLETE_CHOICES = 25;
+
+const MAX_AUTOCOMPLETE_TEXT_LENGTH = 100;
+
 export interface DispatcherOptions<E = never> {
   readonly onError?: ErrorFormatter<E>;
   readonly followupAdapter?: (interaction: Interaction) => FollowupAdapter;
+  readonly autocompleteTimeoutMs?: number;
 }
 
 interface InitialResponderPair {
@@ -927,6 +942,220 @@ const resolveInteractionRoute = <E, R>(
   }
 };
 
+interface ExtractedFocusedOption {
+  readonly name: string;
+  readonly value: string | number;
+}
+
+const extractFocusedOption = (
+  options: Option.Option<ReadonlyArray<ApplicationCommandInteractionDataOption>>,
+): Option.Option<ExtractedFocusedOption> =>
+  Option.flatMap(options, (items) => {
+    for (const option of items) {
+      if (
+        (option.type === ApplicationCommandOptionType.enums.String ||
+          option.type === ApplicationCommandOptionType.enums.Integer ||
+          option.type === ApplicationCommandOptionType.enums.Number) &&
+        option.focused === true
+      ) {
+        return Option.some({ name: option.name, value: option.value });
+      }
+    }
+
+    return Option.none();
+  });
+
+const sanitizeAutocompleteChoices = (
+  choices: ReadonlyArray<ApplicationCommandOptionChoice>,
+  routeKey: string,
+): Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>> => {
+  const valid: Array<ApplicationCommandOptionChoice> = [];
+
+  for (const choice of choices) {
+    if (choice.name.trim().length === 0) {
+      continue;
+    }
+
+    if (Predicate.isNumber(choice.value) && !Number.isFinite(choice.value)) {
+      continue;
+    }
+
+    const truncatedName = choice.name.slice(0, MAX_AUTOCOMPLETE_TEXT_LENGTH);
+
+    const truncatedValue = Predicate.isString(choice.value)
+      ? choice.value.slice(0, MAX_AUTOCOMPLETE_TEXT_LENGTH)
+      : choice.value;
+
+    valid.push(
+      Option.match(Option.fromNullishOr(choice.nameLocalizations), {
+        onNone: () => ({ name: truncatedName, value: truncatedValue }),
+        onSome: (nameLocalizations) => ({
+          name: truncatedName,
+          nameLocalizations,
+          value: truncatedValue,
+        }),
+      }),
+    );
+  }
+
+  if (valid.length > MAX_AUTOCOMPLETE_CHOICES) {
+    return Effect.logWarning(
+      "Autocomplete handler returned more than 25 choices; clamping to 25",
+    ).pipe(
+      Effect.annotateLogs({
+        route_key: routeKey,
+        returned_count: valid.length,
+      }),
+      Effect.as(valid.slice(0, MAX_AUTOCOMPLETE_CHOICES)),
+    );
+  }
+
+  return Effect.succeed(valid);
+};
+
+interface ResolvedAutocompleteRoute<E, R> {
+  readonly routeKey: string;
+  readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly executeAutocomplete: (
+    invocation: AutocompleteInvocationValue,
+  ) => Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>, E, R>;
+}
+
+const resolveAutocompleteRoute = <E, R>(
+  registry: RouteRegistry<E, R>,
+  commandName: string,
+  subcommandPath: ExtractedSubcommandPath,
+): Option.Option<ResolvedAutocompleteRoute<E, R>> => {
+  if (Option.isSome(subcommandPath.subcommand)) {
+    return Option.flatMap(registry.findCommandGroup(commandName), (group) =>
+      Option.flatMap(
+        group.resolveSubcommand(subcommandPath.subcommandGroup, subcommandPath.subcommand),
+        (leaf) =>
+          Option.map(leaf.executeAutocomplete, (executeAutocomplete) => ({
+            routeKey: leaf.routeKey,
+            autocompleteMiddleware: leaf.autocompleteMiddleware,
+            executeAutocomplete,
+          })),
+      ),
+    );
+  }
+
+  return Option.flatMap(registry.findCommand("slash", commandName), (route) =>
+    Option.map(route.executeAutocomplete, (executeAutocomplete) => ({
+      routeKey: `slash:${commandName}`,
+      autocompleteMiddleware: route.autocompleteMiddleware,
+      executeAutocomplete,
+    })),
+  );
+};
+
+const dispatchAutocomplete = <E, R>(
+  registry: RouteRegistry<E, R>,
+  interaction: ApplicationCommandAutocompleteInteraction,
+  timeoutMs: number,
+): Effect.Effect<InteractionDispatchResult<E | LifecycleError, R>, never, R> =>
+  Effect.gen(function* () {
+    const startedAt = yield* Clock.currentTimeMillis;
+    const data = interaction.data;
+    const subcommandPath = extractSubcommandPath(Option.fromUndefinedOr(data.options));
+    const matched = resolveAutocompleteRoute(registry, data.name, subcommandPath);
+    const focusedOption = extractFocusedOption(subcommandPath.leafOptions);
+
+    if (Option.isNone(matched) || Option.isNone(focusedOption)) {
+      return {
+        body: InteractionResponse.autocomplete([]),
+        followup: Option.none(),
+      };
+    }
+
+    const route = matched.value;
+    const focused = focusedOption.value;
+    const correlation = correlationFieldsFor(interaction, route.routeKey);
+
+    const slashOptions = flattenSlashOptions(
+      subcommandPath.leafOptions,
+      Option.fromUndefinedOr(data.resolved),
+    );
+
+    const invocation = Invocation.AutocompleteInvocation({
+      interaction,
+      commandName: data.name,
+      subcommandGroup: subcommandPath.subcommandGroup,
+      subcommand: subcommandPath.subcommand,
+      routeKey: route.routeKey,
+      focusedOptionName: focused.name,
+      focusedOptionValue: focused.value,
+      ...invocationInstallMetadata(interaction),
+      options: slashOptions,
+    });
+
+    const choicesRef = yield* Ref.make<ReadonlyArray<ApplicationCommandOptionChoice>>([]);
+
+    const terminal: Effect.Effect<void, E, R> = route.executeAutocomplete(invocation).pipe(
+      Effect.flatMap((choices) => Ref.set(choicesRef, choices)),
+      Effect.withSpan("conducord.autocomplete.handler", {
+        attributes: {
+          route_key: route.routeKey,
+          focused_option: focused.name,
+        },
+      }),
+    );
+
+    const execution: Effect.Effect<void, E, R> =
+      route.autocompleteMiddleware.length === 0
+        ? terminal
+        : runMiddlewareChain<Invocation, E, R>(route.autocompleteMiddleware, invocation, terminal);
+
+    const completed = yield* execution.pipe(
+      Effect.timeoutOption(Duration.millis(timeoutMs)),
+      Effect.tap((outcome) =>
+        Option.isNone(outcome)
+          ? Effect.logWarning("Autocomplete handler timed out").pipe(
+              Effect.annotateLogs({
+                route_key: route.routeKey,
+                focused_option: focused.name,
+                timeout_ms: timeoutMs,
+              }),
+            )
+          : Effect.void,
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Autocomplete handler failed", cause).pipe(
+          Effect.as(Option.none<void>()),
+        ),
+      ),
+      withCorrelation(correlation),
+      Effect.withSpan("conducord.autocomplete", {
+        attributes: {
+          route_key: route.routeKey,
+          focused_option: focused.name,
+        },
+      }),
+    );
+
+    const endedAt = yield* Clock.currentTimeMillis;
+
+    yield* Effect.all([
+      Metric.update(ConducordMetrics.interactionsTotal, 1),
+      Metric.update(ConducordMetrics.interactionDurationMs, endedAt - startedAt),
+    ]).pipe(Effect.asVoid);
+
+    if (Option.isNone(completed)) {
+      return {
+        body: InteractionResponse.autocomplete([]),
+        followup: Option.none(),
+      };
+    }
+
+    const rawChoices = yield* Ref.get(choicesRef);
+    const sanitized = yield* sanitizeAutocompleteChoices(rawChoices, route.routeKey);
+
+    return {
+      body: InteractionResponse.autocomplete(sanitized),
+      followup: Option.none(),
+    };
+  });
+
 interface PreAckOutcome {
   readonly policy: AckPolicy;
   readonly capturedContext: Context.Context<never>;
@@ -940,10 +1169,19 @@ export const InteractionDispatcher = {
     const onError = Option.fromUndefinedOr(options.onError);
     const configuredAdapter = Option.fromUndefinedOr(options.followupAdapter);
 
+    const autocompleteTimeoutMs = Option.getOrElse(
+      Option.fromUndefinedOr(options.autocompleteTimeoutMs),
+      () => DEFAULT_AUTOCOMPLETE_TIMEOUT_MS,
+    );
+
     const dispatchWithFollowup = (
       interaction: Interaction,
-    ): Effect.Effect<InteractionDispatchResult<E | LifecycleError, R>, E | LifecycleError, R> =>
-      Effect.gen(function* () {
+    ): Effect.Effect<InteractionDispatchResult<E | LifecycleError, R>, E | LifecycleError, R> => {
+      if (interaction.type === InteractionType.enums.ApplicationCommandAutocomplete) {
+        return dispatchAutocomplete(registry, interaction, autocompleteTimeoutMs);
+      }
+
+      return Effect.gen(function* () {
         const startedAt = yield* Clock.currentTimeMillis;
         const resolved = yield* resolveInteractionRoute(registry, interaction);
         const correlation = correlationFieldsFor(interaction, resolved.routeKey);
@@ -1136,6 +1374,7 @@ export const InteractionDispatcher = {
           followup: Option.some(phase2Effect),
         };
       });
+    };
 
     return {
       dispatch: (interaction) =>

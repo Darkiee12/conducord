@@ -172,6 +172,11 @@ export interface PartitionedMiddleware<ContextInput, E, R> {
   readonly postAck: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>;
 }
 
+export const filterAutocompleteMiddleware = <ContextInput, E, R>(
+  middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>,
+): ReadonlyArray<AnyMiddleware<ContextInput, E, R>> =>
+  middlewares.filter((middleware) => middleware.scope === "all");
+
 export const partitionMiddlewareByPhase = <ContextInput, E, R>(
   middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>,
 ): PartitionedMiddleware<ContextInput, E, R> => {

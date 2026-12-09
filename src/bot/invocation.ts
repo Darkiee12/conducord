@@ -62,7 +62,8 @@ export type Invocation = Data.TaggedEnum<{
     readonly subcommandGroup: Option.Option<string>;
     readonly subcommand: Option.Option<string>;
     readonly routeKey: string;
-    readonly focusedOption: string;
+    readonly focusedOptionName: string;
+    readonly focusedOptionValue: string | number;
     readonly context: Option.Option<InteractionContextType>;
     readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
     readonly options: SlashOptionMap;
