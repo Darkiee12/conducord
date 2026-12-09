@@ -9,10 +9,10 @@ export interface TemplateFile {
   readonly content: string;
 }
 
-export const CONDUCORD_VERSION = "^0.2.0";
-export const EFFECT_VERSION = "^4.1.7";
+export const CONDUCORD_VERSION = "^0.3.0";
+export const EFFECT_VERSION = "^4.2.0";
 export const EFFECORD_VERSION = "github:Darkiee12/effecord#main";
-export const OXLINT_VERSION = "1.91.0";
+export const OXLINT_VERSION = "1.96.0";
 export const TYPESCRIPT_VERSION = "7.0.2";
 
 export const renderOxlintConfig = (): string =>

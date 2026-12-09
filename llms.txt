@@ -1,10 +1,10 @@
-# conducord v0.2.0
+# conducord v0.3.0
 
-Effect v4 Discord framework built on Effecord with typed file-based routes, strict Discord JSX (`conducord/ui`), static JSX linting (`conducord/lint`), composable plugins (`Plugin.make`), VPS Gateway (`BotRunner`), and Cloudflare Workers HTTP interactions (`WorkerHandler`).
+Effect v4 Discord framework built on Effecord with typed file-based routes (including nested subcommand trees), strict Discord JSX (`conducord/ui`), static JSX linting (`conducord/lint`), composable plugins (`Plugin.make`), phased/scoped middleware, typed autocomplete, VPS Gateway (`BotRunner`), and Cloudflare Workers HTTP interactions (`WorkerHandler`).
 
 ## Subpath Exports
 
-- `conducord`: `Conducord`, `BotRunner`, `WorkerHandler`, `Command`, `CommandOption`, `Action`, `Event`, `Page`, `Middleware`, `Plugin`, `RouteRegistry`, `InitialResponder`, `UpdateResponder`, `DeferredResponder`, `FollowupResponder`, `RuntimeBindings`, `GatewayCapability`, `CustomId`, errors (`RouteCollisionError`, `PluginCollisionError`, `UiValidationError`, `AckPolicyViolationError`, `ResponderError`, `CustomIdDecodeError`, `CustomIdOverflowError`, `RouteNotFoundError`).
+- `conducord`: `Conducord`, `BotRunner`, `WorkerHandler`, `Command`, `CommandGroup`, `SubcommandGroup`, `CommandOption`, `Action`, `Event`, `Page`, `Middleware`, `Plugin`, `RouteRegistry`, `Invocation`, `InitialResponder`, `UpdateResponder`, `DeferredResponder`, `FollowupResponder`, `RuntimeBindings`, `GatewayCapability`, `CustomId`, errors (`RouteCollisionError`, `PluginCollisionError`, `CommandHierarchyError`, `UiValidationError`, `AckPolicyViolationError`, `ResponderError`, `CustomIdDecodeError`, `CustomIdOverflowError`, `RouteNotFoundError`).
   - Note: `WorkerHandler` and `RuntimeBindings` are exported directly from `conducord` (tree-shakeable and workerd/edge-safe; there is no separate `conducord/worker` subpath).
 - `conducord/ui`: JSX components (`Message`, `ActionRow`, `Button`, `StringSelect`, `UserSelect`, `RoleSelect`, `ChannelSelect`, `MentionableSelect`, `TextInput`, `Modal`, `Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File`, `Thumbnail`, `Fragment`) and `Ui.serialize`, `serializeUi`, `serializeModal`. Configure `"jsx": "react-jsx"` and `"jsxImportSource": "conducord/ui"` in `tsconfig.json`.
 - `conducord/lint`: Zero-dependency `oxlint` JS plugin (`default` export, `conducordLintPlugin`, `recommendedRules`).
@@ -15,34 +15,50 @@ Effect v4 Discord framework built on Effecord with typed file-based routes, stri
 
 ## Core APIs (Effect v4)
 
-### Commands, Actions, Events, Middleware
+### Commands, Groups, Autocomplete, Actions, Events, Middleware
 
-- `Command.make({ name, description, triggers?, options?, ackPolicy?, middleware?, handler })`
+- `Command.make({ name?, description, triggers?, options?, autocomplete?, ackPolicy?, middleware?, defaultMemberPermissions?, contexts?, integrationTypes?, nsfw?, nameLocalizations?, descriptionLocalizations?, handler })`
   - Default `triggers`: `["slash"]` (also supports `"user-menu"`, `"message-menu"`).
-  - Default `ackPolicy`: `"Immediate"`.
+  - `name` may be omitted on file-routed slash commands (bound from filename by `RouteCodegen` via `Command.bindName(cmd, "name")`).
+  - Default `ackPolicy`: `"Immediate"`. Supports static `"Immediate" | "Defer" | "DeferEphemeral" | "DeferUpdate"` or a dynamic `(invocation) => Effect.Effect<AckPolicy, E, AckR>` function resolved after `pre-ack` middleware.
   - Options use `CommandOption.string`, `CommandOption.integer`, `CommandOption.number`, `CommandOption.boolean`, `CommandOption.user`, `CommandOption.channel`, `CommandOption.role`, `CommandOption.mentionable`, `CommandOption.attachment`.
+  - Options with `autocomplete: true` (string/integer/number, mutually exclusive with `choices`) require a matching handler in `autocomplete: { [optionName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>, E, AutoR> }`. Results are automatically sanitized (<=25 choices, <=100 chars, finite numbers) and fail-soft to `[]` on error/timeout.
+- `CommandGroup.make({ name, description, subcommands?, groups?, middleware?, defaultMemberPermissions?, contexts?, integrationTypes?, nsfw?, nameLocalizations?, descriptionLocalizations? })` and `CommandGroup.meta({ description, ... })`
+  - Composes depth-2 (`/mod ban`) and depth-3 (`/mod role add`) slash command trees.
+- `SubcommandGroup.make({ name, description, subcommands, middleware?, nameLocalizations?, descriptionLocalizations? })` and `SubcommandGroup.meta({ description, ... })`
+  - Defines depth-3 subcommand groups inside a `CommandGroup`.
 - `Action.make({ id?, routePath?, params?, ackPolicy?, middleware?, handler })`
-  - Default `ackPolicy`: `"DeferUpdate"`.
+  - Default `ackPolicy`: `"DeferUpdate"`. Supports static or dynamic `ackPolicy`.
   - Always set an explicit `id` (e.g. `id: "hello"`) for stable `customId` routing across file renames.
   - Generate typed `customId` strings via `yield* myAction.link(paramsTuple)` (use `[]` when `params` is omitted).
 - `Event.make({ event, handler })`
   - Subscribes to a typed Effecord Gateway event (e.g. `"Ready"`, `"MessageCreate"`). Requires `GatewayCapability` (provided automatically by `BotRunner`).
-- `Middleware.make({ name, run })`
-  - Wraps route execution with typed context provision, errors, and requirements.
+- `Middleware.make({ name, phase?, scope?, run })`
+  - `phase`: `"pre-ack"` (runs before `ackPolicy` / ACK; cannot require responders; provided services flow into `ackPolicy` and Phase 2) or `"post-ack"` (default; runs around handler execution).
+  - `scope`: `"all"` (default when no responder is required; runs on both execute and autocomplete) or `"execute"` (required when yielding any responder; skipped during autocomplete).
 
 ### AckPolicy & Responder Mapping
 
-Responders are enforced statically by Effect requirements (`R`):
+Responders are enforced statically by Effect requirements (`R`). `InitialResponder.reply` and `UpdateResponder.update` accept `InteractionResponseInput` (`string | InteractionResponseMessageOptions | MessageBuilder`, including native `files` for multipart uploads):
 
-- `ackPolicy: "Immediate"` -> yields `InitialResponder` (`reply`, `modal`) or `UpdateResponder` (`update`).
+- `ackPolicy: "Immediate"` -> yields `InitialResponder` (`reply`, `modal`), `UpdateResponder` (`update`, on component or component-triggered modal interactions), and `FollowupResponder` (`followup`).
 - `ackPolicy: "Defer" | "DeferEphemeral" | "DeferUpdate"` -> yields `DeferredResponder` (`editReply`) or `FollowupResponder` (`followup`).
 
 ### Plugins & App Composition
 
 - `Plugin.make({ name, routes?, layer?, middleware? })`
-  - Composes reusable routes, `Layer`s (use `Layer.scoped` + `Effect.acquireRelease` for lifecycle), and interaction-scoped global middleware (applies to `Command` and `Action` routes, never `Event` routes).
-- `Conducord.make({ routes, plugins?, appLayer, onError? })`
-  - Returns `Effect.Effect<ConducordApp<...>, RouteCollisionError | PluginCollisionError>`.
+  - Composes reusable routes, `Layer`s (use `Layer.scoped` + `Effect.acquireRelease` for lifecycle), and interaction-scoped global middleware (applies to `Command`, `CommandGroup`, and `Action` routes, never `Event` routes).
+- `Conducord.make({ routes, plugins?, middleware?, commandDefaults?, appLayer, onError? })`
+  - `commandDefaults`: applies default `contexts`, `integrationTypes`, `defaultMemberPermissions`, and `nsfw` across all top-level commands (explicit `defaultMemberPermissions: null` overrides to public).
+  - `middleware`: app-level global middleware executed outer-to-inner before plugin middleware.
+  - Returns `Effect.Effect<ConducordApp<...>, RouteCollisionError | PluginCollisionError | CommandHierarchyError>`.
+
+### File-Based Tree-Walking Commands (`src/routes/bot/commands/`)
+
+`conducord generate` / `conducord dev` walks `src/routes/bot/commands/` up to 3 levels deep:
+- `commands/ping.ts` -> top-level `/ping` (`Command.bindName` if `name` omitted)
+- `commands/mod/_group.ts` (`CommandGroup.meta(...)`) + `commands/mod/ban.ts` -> `/mod ban`
+- `commands/mod/role/_group.ts` (`SubcommandGroup.meta(...)`) + `commands/mod/role/add.ts` -> `/mod role add`
 
 ### Runtimes: VPS vs Cloudflare Workers
 
@@ -151,11 +167,11 @@ Rules:
 - `conducord init [dir] [--template vps|worker] [--yes] [--force]`: Scaffold a VPS or Cloudflare Worker project and emit initial manifests.
 - `conducord dev [--routes ./src/routes] [--out ./src] [--entry <path>] [--target vps|worker]`: Run debounced write-if-changed route codegen alongside `bun --watch` or `wrangler dev`.
 - `conducord generate [--routes ./src/routes] [--out ./src] [--watch]`: Generate `src/conducord.bot.gen.ts` and `src/conducord.api.gen.ts`.
-- `conducord sync [--manifest ./src/conducord.bot.gen.ts | --app ./src/app.ts] [--dry-run] [--global | --guild <id>] [--allow-empty]`: Sync Discord application commands (use `--app` when plugins contribute commands).
+- `conducord sync [--manifest ./src/conducord.bot.gen.ts | --app ./src/app.ts] [--dry-run] [--global | --guild <id>] [--allow-empty]`: Sync Discord application commands (use `--app` when `commandDefaults` or plugins contribute commands).
 
 ## Hard Invariants
 
-1. **Default exports for file-based routes:** Every route under `src/routes/bot/` or `src/routes/api/` MUST `export default` its `Command.make`, `Action.make`, `Event.make`, or RPC definition. Files or directories prefixed with `_` or `.` are ignored.
+1. **Default exports for file-based routes:** Every route under `src/routes/bot/` or `src/routes/api/` MUST `export default` its `Command.make`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.make`, `Event.make`, or RPC definition. Files or directories prefixed with `_` (except `_group.ts` / `_group.tsx` inside `commands/`) or `.` are ignored.
 2. **Never edit `*.gen.ts`:** `src/conducord.bot.gen.ts` and `src/conducord.api.gen.ts` are generated by `conducord generate` / `conducord dev`.
 3. **Zero `console.*`:** Use `Effect.logInfo`, `Effect.logWarn`, `Effect.logError`, or `Console.log` from `"effect"`.
 4. **No HTML tags in TSX:** `jsxImportSource` is `conducord/ui`. Only render `conducord/ui` components or user-defined wrapper components returning `UiChild`.

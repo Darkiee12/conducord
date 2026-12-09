@@ -2,7 +2,7 @@ import {
   Array as Arr,
   Cause,
   Clock,
-  type Context,
+  Context,
   Duration,
   Effect,
   HashMap,
@@ -13,6 +13,7 @@ import {
   Record,
   Ref,
   type Struct,
+  Tracer,
 } from "effect";
 import { isMessageBuilder } from "effecord/builders";
 import {
@@ -1277,11 +1278,12 @@ export const InteractionDispatcher = {
           Layer.succeed(FollowupResponder, deferredResponders.followup),
         );
 
-        const phase2ContextLayer = Layer.succeedContext(capturedContext);
+        const phase2ContextLayer = Layer.succeedContext(
+          Context.omit(Tracer.ParentSpan)(capturedContext),
+        );
 
         const phase2Terminal = (): Effect.Effect<void, E | LifecycleError, R> =>
           resolved.execute(phase2RespondersLayer).pipe(
-            Effect.provide(phase2ContextLayer),
             Effect.withSpan("conducord.handler", {
               attributes: { route_key: resolved.routeKey },
             }),
@@ -1328,6 +1330,7 @@ export const InteractionDispatcher = {
               ack_policy: policy,
             },
           }),
+          Effect.provide(phase2ContextLayer),
         );
 
         return {

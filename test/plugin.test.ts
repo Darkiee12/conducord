@@ -357,6 +357,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
       const responderMiddleware = Middleware.make<never, AckPolicyViolationError, InitialResponder>(
         {
           name: "bad-responder-mw",
+          scope: "execute",
           run: (_invocation, next) =>
             Effect.gen(function* () {
               const responder = yield* InitialResponder;
@@ -369,6 +370,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
       const deferredResponderMiddleware = Middleware.make<never, ResponderError, DeferredResponder>(
         {
           name: "bad-deferred-mw",
+          scope: "execute",
           run: (_invocation, next) =>
             Effect.gen(function* () {
               const responder = yield* DeferredResponder;

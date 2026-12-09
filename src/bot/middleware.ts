@@ -252,18 +252,11 @@ function makeMiddleware<Provides = never, E = never, R = never, ContextInput = I
     R,
     Extract<R, ResponderService> extends never ? "all" : "execute",
     "post-ack"
-  > & {
-    readonly phase?: "post-ack";
-    readonly scope?: RequireNoResponders<R, "all">;
-  },
-): MiddlewareDefinition<
-  ContextInput,
-  Provides,
-  E,
-  R,
-  Extract<R, ResponderService> extends never ? "all" : "execute",
-  "post-ack"
->;
+  > &
+    (Extract<R, ResponderService> extends never
+      ? { readonly phase?: "post-ack"; readonly scope?: "all" }
+      : { readonly phase?: "post-ack"; readonly scope: "execute" }),
+): MiddlewareDefinition<ContextInput, Provides, E, R, "all", "post-ack">;
 function makeMiddleware<Provides = never, E = never, R = never, ContextInput = Invocation>(
   options: MiddlewareMakeOptions<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase>,
 ): MiddlewareDefinition<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase> {

@@ -733,6 +733,36 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
           }),
       });
 
+      // @ts-expect-error omitting scope when requiring a responder must fail instead of defaulting runtime scope to "all"
+      Middleware.make<never, AckPolicyViolationError, InitialResponder>({
+        name: "bad-omitted-scope-responder",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            const initial = yield* InitialResponder;
+
+            yield* initial.reply("nope");
+            yield* next;
+          }),
+      });
+
+      const validExecuteResponderMw = Middleware.make<
+        never,
+        AckPolicyViolationError,
+        InitialResponder
+      >({
+        name: "valid-execute-scope-responder",
+        scope: "execute",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            const initial = yield* InitialResponder;
+
+            yield* initial.reply("ok");
+            yield* next;
+          }),
+      });
+
+      expect(validExecuteResponderMw.scope).toBe("execute");
+
       const postAckProvidesConfig = Middleware.make<GuildConfig>({
         name: "post-ack-config",
         phase: "post-ack",
@@ -767,5 +797,99 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
     };
 
     expect(Predicate.isFunction(typeChecks)).toBe(true);
+  });
+
+  it("preserves Phase 2 conducord.handler span parentage while propagating pre-ack services", async () => {
+    const preAckConfig = Middleware.make<GuildConfig>({
+      name: "pre-ack-span-test",
+      phase: "pre-ack",
+      run: (_inv, next) =>
+        next.pipe(Effect.provideService(GuildConfig, { ephemeral: false, modRoleId: "42" })),
+    });
+
+    let observedModRoleId = "";
+    let observedHandlerSpanName = "";
+    let observedHandlerSpanStatus = "";
+    let observedInteractionSpanName = "";
+
+    const deferredCmd = Command.make({
+      name: "spantest",
+      description: "Verifies Phase 2 span nesting",
+      ackPolicy: "Defer",
+      middleware: [preAckConfig],
+      handler: () =>
+        Effect.gen(function* () {
+          const cfg = yield* GuildConfig;
+          const deferred = yield* DeferredResponder;
+
+          observedModRoleId = cfg.modRoleId;
+
+          yield* Effect.gen(function* () {
+            const childSpan = yield* Effect.currentSpan;
+
+            if (
+              Option.isSome(childSpan.parent) &&
+              Predicate.isTagged("Span")(childSpan.parent.value)
+            ) {
+              observedHandlerSpanName = childSpan.parent.value.name;
+              observedHandlerSpanStatus = childSpan.parent.value.status._tag;
+
+              if (
+                Option.isSome(childSpan.parent.value.parent) &&
+                Predicate.isTagged("Span")(childSpan.parent.value.parent.value)
+              ) {
+                observedInteractionSpanName = childSpan.parent.value.parent.value.name;
+              }
+            }
+          }).pipe(Effect.withSpan("child.work"));
+
+          yield* deferred.editReply("done");
+        }),
+    });
+
+    const registry = await Effect.runPromise(RouteRegistry.make([deferredCmd]));
+
+    const adapter: FollowupAdapter = {
+      editReply: () => Effect.void,
+      followup: () => Effect.void,
+    };
+
+    const dispatcher = InteractionDispatcher.make(registry, {
+      followupAdapter: () => adapter,
+    });
+
+    const dispatchWithFollowup = Option.getOrThrow(
+      Option.fromUndefinedOr(dispatcher.dispatchWithFollowup),
+    );
+
+    const res = await Effect.runPromise(
+      dispatchWithFollowup(
+        decodeInteraction({
+          id: "100000000000000199",
+          application_id: "200000000000000002",
+          type: InteractionType.enums.ApplicationCommand,
+          token: "test-span-token",
+          version: 1,
+          data: {
+            id: "300000000000000003",
+            name: "spantest",
+            type: ApplicationCommandType.enums.ChatInput,
+            options: [],
+          },
+        }),
+      ),
+    );
+
+    expect(res.body.type).toBe(InteractionCallbackType.enums.DeferredChannelMessageWithSource);
+    expect(Option.isSome(res.followup)).toBe(true);
+
+    if (Option.isSome(res.followup)) {
+      await Effect.runPromise(res.followup.value);
+    }
+
+    expect(observedModRoleId).toBe("42");
+    expect(observedHandlerSpanName).toBe("conducord.handler");
+    expect(observedHandlerSpanStatus).toBe("Started");
+    expect(observedInteractionSpanName).toBe("conducord.interaction");
   });
 });
