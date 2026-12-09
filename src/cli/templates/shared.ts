@@ -104,7 +104,7 @@ export const renderSkillFile = (): string =>
   [
     "---",
     "name: conducord",
-    "description: Conducord v0.2.0 Effect v4 Discord bot development rules and API reference.",
+    "description: Conducord Effect v4 Discord bot development rules and API reference.",
     "---",
     "",
     "# Conducord Project Skill",
