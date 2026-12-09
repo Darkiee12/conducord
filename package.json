@@ -82,6 +82,12 @@
       "workerd": "./dist/observability/index.js",
       "node": "./dist/observability/index.js",
       "default": "./dist/observability/index.js"
+    },
+    "./rate-limit": {
+      "types": "./dist/rate-limit/index.d.ts",
+      "workerd": "./dist/rate-limit/index.js",
+      "node": "./dist/rate-limit/index.js",
+      "default": "./dist/rate-limit/index.js"
     }
   },
   "imports": {
