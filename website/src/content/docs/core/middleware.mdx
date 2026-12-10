@@ -1,0 +1,66 @@
+---
+title: Middleware & Guards
+description: Compose phased, scoped interaction middleware and stateless pre-ack Guards with compile-time responder checks.
+---
+
+Conducord middleware wraps interaction execution in an outer-to-inner Effect pipeline. Middleware can run at the app level (`Conducord.make`), plugin level (`Plugin.make`), command group level (`CommandGroup.meta` / `SubcommandGroup.meta`), or individual command/action level.
+
+## Execution Order
+
+1. **App middleware** (`Conducord.make({ middleware })`)
+2. **Plugin middleware** (`Plugin.make({ middleware })`)
+3. **Command group / subcommand group middleware**
+4. **Route middleware** (`Command.make` / `Action.*`)
+
+Middleware only runs on Discord interactions (commands, actions, autocomplete); it does not run on Gateway `Event.make` routes.
+
+## Phases & Scopes
+
+`Middleware.make` accepts `phase` and `scope` to control exactly when a middleware runs and what services it can access:
+
+| Option | Values | Default | Behavior |
+| --- | --- | --- | --- |
+| `phase` | `"pre-ack"` \| `"post-ack"` | `"post-ack"` | `"pre-ack"` runs before `ackPolicy` evaluation and Discord ACK; services provided by `"pre-ack"` middleware flow into both dynamic `ackPolicy` functions and Phase 2 handlers. `"post-ack"` runs around the handler after ACK. |
+| `scope` | `"all"` \| `"execute"` | `"all"` if no responder required, else `"execute"` | `"all"` runs on both execute and autocomplete interactions. `"execute"` skips autocomplete and is required whenever a middleware yields a responder. |
+
+```ts
+import { Context, Effect, Layer } from "effect";
+import { Middleware } from "conducord";
+
+class RequestId extends Context.Service<RequestId, string>()("app/RequestId") {}
+
+export const requestIdMiddleware = Middleware.make({
+  name: "request-id",
+  phase: "pre-ack",
+  scope: "all",
+  run: (_invocation, next) =>
+    Effect.provide(next, Layer.succeed(RequestId, crypto.randomUUID())),
+});
+```
+
+### Compile-Time Safety
+
+- `"pre-ack"` middleware cannot require any responder (`InitialResponder`, `UpdateResponder`, `DeferredResponder`, `FollowupResponder`) — doing so produces a `ConducordTypeError`.
+- `"all"`-scoped middleware cannot require responders because autocomplete interactions do not have message responders.
+
+## Built-In `Guards`
+
+`Guards` provides stateless `"pre-ack"` middleware for common authorization checks. When a guard denies an interaction, it fails with `GuardError` (logged at `Debug` with outcome `guard_denied` or `rate_limited`), which routes through `onError` and defaults to an ephemeral reply.
+
+- `Guards.guildOnly(message?)` — requires the interaction to occur in a guild
+- `Guards.dmOnly(message?)` — requires the interaction to occur in a DM
+- `Guards.requirePermissions(permissions, message?)` — verifies member permission flags (e.g. `["ManageRoles", "KickMembers"]`)
+- `Guards.ownersOnly(idsOrEffect, message?)` — restricts execution to static or dynamically resolved owner `UserId`s
+- `Guards.deny(code, message, { retryAfterMs? })` — helper to fail with a structured `GuardError` inside custom middleware or plugins (used by `conducord/rate-limit`)
+
+```ts
+import { CommandGroup, Guards } from "conducord";
+
+export default CommandGroup.meta({
+  description: "Admin commands",
+  middleware: [
+    Guards.guildOnly("This command can only be used in a server."),
+    Guards.requirePermissions(["Administrator"]),
+  ],
+});
+```

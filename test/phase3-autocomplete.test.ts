@@ -707,8 +707,8 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
       choices: [{ name: "Half", value: 0.5 }],
     });
 
+    // @ts-expect-error autocomplete handlers are required when an option sets autocomplete: true
     Command.make({
-      // @ts-expect-error autocomplete handlers are required when an option sets autocomplete: true
       name: "missingauto",
       description: "Missing autocomplete map",
       options: {
@@ -718,7 +718,6 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
     });
 
     Command.make({
-      // @ts-expect-error missing handler for option b
       name: "partialauto",
       description: "Missing one autocomplete key",
       options: {
@@ -733,7 +732,6 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
     });
 
     Command.make({
-      // @ts-expect-error autocomplete is disallowed when no option sets autocomplete: true
       name: "extraauto",
       description: "Unexpected autocomplete map",
       options: {

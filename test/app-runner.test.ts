@@ -178,9 +178,9 @@ describe("WorkerHandler AppLayer / RequestLayer split", () => {
         publicKey: "00".repeat(32),
       });
 
-      // @ts-expect-error requestLayer must satisfy Exclude<RouteR, AppR>
       WorkerHandler.make(envApp, {
         publicKey: "00".repeat(32),
+        // @ts-expect-error requestLayer must satisfy Exclude<RouteR, AppR>
         requestLayer: () => Layer.empty,
       });
     };

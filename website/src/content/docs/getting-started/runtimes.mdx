@@ -1,0 +1,84 @@
+---
+title: Runtimes (Workers vs VPS)
+description: Choose between Cloudflare Workers HTTP interactions and Bun/Node Gateway VPS deployments using the same ConducordApp.
+---
+
+Conducord separates your application definition (`Conducord.make`) from the transport adapter that runs it. You can deploy the exact same commands, actions, middleware, and UI to either runtime.
+
+## Runtime Comparison
+
+| Capability | Cloudflare Workers (`WorkerHandler` / `HttpEdge`) | Bun / Node VPS (`BotRunner`) |
+| --- | --- | --- |
+| Slash commands & context menus | Yes | Yes |
+| Buttons, selects, modals, autocomplete | Yes | Yes |
+| Gateway events (`Event.make`) | No (compile-time gated by `GatewayCapability`) | Yes |
+| Prefix commands (`conducord/prefix`) | No (omitted from `workerd` export) | Yes |
+| Background tasks (`conducord/tasks`) | Cron triggers via `triggerCron` | In-memory or durable `BullMQTaskDriver` |
+| Colocated HTTP / RPC API (`HttpEdge`) | Yes (same Worker `fetch`) | Yes (shared `Layer.MemoMap`) |
+| Cold starts & scaling | Instant serverless edge | Persistent WebSocket shards |
+
+## Cloudflare Workers (`WorkerHandler`)
+
+Use `WorkerHandler.make` for pure Discord HTTP interaction Workers. Bind Worker environment variables via `RuntimeBindings.tag`:
+
+```ts
+import { Effect, Layer } from "effect";
+import { Conducord, RuntimeBindings, WorkerHandler } from "conducord";
+import { Observability } from "conducord/observability";
+import { botRoutes } from "./conducord.bot.gen";
+
+export interface Env {
+  readonly DISCORD_PUBLIC_KEY: string;
+}
+
+export const EnvBindings = RuntimeBindings.tag<Env, "app/Env">("app/Env");
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: Observability.layer({ mode: "prod", service: "my-worker-bot" }),
+});
+
+const builtApp = Effect.runSync(app);
+
+export default WorkerHandler.make<Env>(builtApp, {
+  publicKey: (env) => env.DISCORD_PUBLIC_KEY,
+  requestLayer: (_request, env) => Layer.succeed(EnvBindings, env),
+  interactionsPath: "/interactions",
+});
+```
+
+To also serve plugin RPC groups and raw HTTP endpoints from the same Worker, use [`HttpEdge.fromApp`](../plugins/custom-plugins/).
+
+## Bun / Node VPS (`BotRunner`)
+
+Use `BotRunner.make` with Effecord's `DiscordClient.run` for full Gateway support. `BotRunner` automatically computes `runner.requiredGatewayEvents` from your registered routes, tracks deferred Phase 2 followups in a scoped `FiberSet` for graceful shutdown, and provides `GatewayCapability`:
+
+```ts
+import { Effect } from "effect";
+import { DiscordClient } from "effecord";
+import { BotRunner, Conducord } from "conducord";
+import { Observability } from "conducord/observability";
+import { botRoutes } from "./conducord.bot.gen";
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: Observability.layer({ mode: "dev", verbosity: "concise" }),
+});
+
+const main = Effect.gen(function* () {
+  const built = yield* app;
+  const runner = BotRunner.make(built);
+
+  yield* Effect.promise(() =>
+    DiscordClient.run(runner.start, {
+      eventTypes: runner.requiredGatewayEvents,
+    }),
+  );
+});
+
+void Effect.runPromise(main);
+```
+
+## Compile-Time Runtime Safety
+
+Gateway-only features like `Event.make` require the `GatewayCapability` Effect service. If you accidentally include a Gateway event route in an app passed to `WorkerHandler.make`, TypeScript flags the unsatisfied `GatewayCapability` requirement at compile time.

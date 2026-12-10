@@ -1,0 +1,81 @@
+---
+title: Responders & AckPolicy
+description: Understand compile-time AckPolicy responder enforcement, replyUi/updateUi helpers, and AllowedMentionsPolicy.
+---
+
+Discord requires every interaction to be acknowledged within 3 seconds. Conducord models this with `ackPolicy` and statically enforces which responder services your handler may yield.
+
+## AckPolicy to Responder Mapping
+
+| `ackPolicy` | When to Use | Available Responders |
+| --- | --- | --- |
+| `"Immediate"` | Fast replies (< 3s) or opening a `<Modal>` | `InitialResponder` (`reply`, `modal`), `UpdateResponder` (`update`, on component or component-triggered modals), `FollowupResponder` (`followup`) |
+| `"Defer"` | Slow work (> 3s) with a public reply | `DeferredResponder` (`editReply`), `FollowupResponder` (`followup`) |
+| `"DeferEphemeral"` | Slow work (> 3s) with an ephemeral reply | `DeferredResponder` (`editReply`), `FollowupResponder` (`followup`) |
+| `"DeferUpdate"` | Slow component updates (default for `Action.button` / `Action.select`) | `DeferredResponder` (`editReply`), `FollowupResponder` (`followup`) |
+
+### Default `ackPolicy` Values
+
+- `Command.make`: `"Immediate"`
+- `Action.button` / `Action.select`: `"DeferUpdate"`
+- `Action.modal`: `"DeferEphemeral"`
+
+### Dynamic `ackPolicy`
+
+`Command.make` accepts a function `(invocation) => Effect.Effect<AckPolicy, E, AckR>` evaluated after `"pre-ack"` middleware completes:
+
+```ts
+ackPolicy: (invocation) =>
+  Effect.succeed(invocation.guildId._tag === "Some" ? "DeferEphemeral" : "Defer"),
+```
+
+## JSX UI Responder Helpers
+
+Every responder exposes static `*Ui` methods that serialize a `conducord/ui` JSX tree and send it in one step (and are checked statically by the `conducord/valid-responder-root` lint rule):
+
+- `InitialResponder.replyUi(<Message>...</Message>)`
+- `InitialResponder.modalUi(<Modal>...</Modal>)`
+- `DeferredResponder.editReplyUi(<Message>...</Message>)`
+- `UpdateResponder.updateUi(<Message>...</Message>)`
+- `FollowupResponder.followupUi(<Message>...</Message>)`
+
+```tsx
+import { Effect } from "effect";
+import { Command, InitialResponder } from "conducord";
+import { Message } from "conducord/ui";
+
+export default Command.make({
+  description: "Greet the user",
+  handler: () =>
+    InitialResponder.replyUi(<Message content="Hello from Conducord!" ephemeral />),
+});
+```
+
+`InitialResponder.reply` and `UpdateResponder.update` also accept plain strings, `InteractionResponseMessageOptions` (including `files` for multipart uploads), or Effecord `MessageBuilder` instances.
+
+## `AllowedMentionsPolicy`
+
+To prevent accidental `@everyone`, `@here`, or role pings, `Conducord.make` defaults `defaultAllowedMentions` to `AllowedMentionsPolicy.None()` (`{ parse: [] }`).
+
+You can configure the app-wide default with `AllowedMentionsPolicy` (`Data.TaggedEnum`):
+
+```ts
+import { Layer } from "effect";
+import { AllowedMentionsPolicy, Conducord } from "conducord";
+import { botRoutes } from "./conducord.bot.gen";
+
+const app = Conducord.make({
+  routes: botRoutes,
+  defaultAllowedMentions: AllowedMentionsPolicy.Custom({
+    allowedMentions: { parse: ["users"] },
+  }),
+  appLayer: Layer.empty,
+});
+```
+
+Available variants:
+- `AllowedMentionsPolicy.None()` (default — `{ parse: [] }`)
+- `AllowedMentionsPolicy.Unrestricted()` (opt out of framework defaults)
+- `AllowedMentionsPolicy.Custom({ allowedMentions })` (custom default policy)
+
+Explicit `allowedMentions` passed on an individual `<Message>` or responder call always override the app default.

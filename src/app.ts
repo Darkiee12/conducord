@@ -6,6 +6,7 @@ import {
   type WorkerFetchExport,
 } from "effecord/interactions";
 import type { CommandDefaults } from "#bot/command";
+import type { ConducordTypeError } from "#bot/metadata";
 import type { Invocation } from "#bot/invocation";
 import { InteractionDispatcher, type DispatcherOptions, type ErrorFormatter } from "#bot/lifecycle";
 import type {
@@ -304,93 +305,83 @@ function buildRegistryWithPluginMiddleware<
       >(routes, { middleware });
 }
 
-function hasPlugins<
-  const Plugins extends ReadonlyArray<AnyPlugin>,
-  E,
-  RouteR,
-  AppR,
-  AppE,
-  MwE,
-  MwR,
-  const Mws extends PluginMiddlewareTuple<MwE, MwR>,
-  RouteAckR,
-  RouteAutoR,
-  ErrR,
->(
-  options:
-    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR, RouteAutoR, ErrR> & {
-        readonly plugins?: never;
-      })
-    | ConducordMakeWithPluginsOptions<
-        Plugins,
-        E,
-        RouteR,
-        AppR,
-        AppE,
-        MwE,
-        MwR,
-        Mws,
-        RouteAckR,
-        RouteAutoR,
-        ErrR
+type ValidPluginElements<Plugins extends ReadonlyArray<unknown>> = Extract<
+  Plugins[number],
+  AnyPlugin
+>;
+
+type ValidatePlugins<Plugins extends ReadonlyArray<unknown>, AppR> = [
+  Exclude<Plugins[number], AnyPlugin>,
+] extends [never]
+  ? [
+      Exclude<
+        PluginLayerR<ValidPluginElements<Plugins>>,
+        AppR | PluginProvides<ValidPluginElements<Plugins>>
       >,
-): options is ConducordMakeWithPluginsOptions<
-  Plugins,
-  E,
-  RouteR,
-  AppR,
-  AppE,
-  MwE,
-  MwR,
-  Mws,
-  RouteAckR,
-  RouteAutoR,
-  ErrR
-> {
-  return Predicate.isNotUndefined(options.plugins);
-}
+    ] extends [never]
+    ? unknown
+    : ConducordTypeError<"Plugin layer requires a service not provided by appLayer or another plugin">
+  : ConducordTypeError<"All entries in plugins must be PluginDefinition values created with Plugin.make">;
 
 function makeConducord<
+  AppR,
+  AppE,
+  const Plugins extends ReadonlyArray<unknown> = readonly [],
   E = never,
   RouteR = never,
-  AppR = never,
-  AppE = never,
   MwE = never,
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
   RouteAutoR = never,
   ErrR = never,
->(
-  options: ConducordMakeOptions<
-    E,
-    RouteR,
-    AppR,
-    AppE,
-    MwE,
-    MwR,
-    Mws,
-    RouteAckR,
-    RouteAutoR,
+>(options: {
+  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
+  readonly plugins?: Plugins & ValidatePlugins<NoInfer<Plugins>, NoInfer<AppR>>;
+  readonly appLayer: Layer.Layer<AppR, AppE, never>;
+  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
+  readonly commandDefaults?: CommandDefaults;
+  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
+  readonly onError?: ErrorFormatter<
+    | E
+    | PluginRouteE<ValidPluginElements<NoInfer<Plugins>>>
+    | PluginMwE<ValidPluginElements<NoInfer<Plugins>>>
+    | MiddlewareError<NoInfer<Mws>[number]>,
     ErrR
-  > & {
-    readonly plugins?: never;
-  },
-): Effect.Effect<
+  >;
+}): Effect.Effect<
   ConducordApp<
-    E | MiddlewareError<Mws[number]>,
-    | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
-    | Exclude<RouteAckR, PreAckMiddlewareProvides<Mws[number]>>
-    | Exclude<RouteAutoR, AutocompleteMiddlewareProvides<Mws[number]>>
+    | E
+    | PluginRouteE<ValidPluginElements<Plugins>>
+    | PluginMwE<ValidPluginElements<Plugins>>
+    | MiddlewareError<Mws[number]>,
+    | Exclude<
+        RouteR | PluginRouteR<ValidPluginElements<Plugins>>,
+        PluginMwProvides<ValidPluginElements<Plugins>> | MiddlewareProvides<Mws[number]>
+      >
+    | Exclude<
+        RouteAckR | PluginRouteAckR<ValidPluginElements<Plugins>>,
+        PluginPreMwProvides<ValidPluginElements<Plugins>> | PreAckMiddlewareProvides<Mws[number]>
+      >
+    | Exclude<
+        RouteAutoR | PluginRouteAutoR<ValidPluginElements<Plugins>>,
+        | PluginAutoMwProvides<ValidPluginElements<Plugins>>
+        | AutocompleteMiddlewareProvides<Mws[number]>
+      >
+    | PluginMwR<ValidPluginElements<Plugins>>
     | MiddlewareRequirements<Mws[number]>
     | ErrR,
-    AppR,
-    AppE
+    AppR | PluginProvides<ValidPluginElements<Plugins>>,
+    AppE | PluginLayerE<ValidPluginElements<Plugins>>,
+    PluginHttpR<ValidPluginElements<Plugins>>,
+    PluginHttpE<ValidPluginElements<Plugins>>
   >,
-  RouteCollisionError | CommandHierarchyError
+  [Plugins] extends [readonly []]
+    ? RouteCollisionError | CommandHierarchyError
+    : RouteCollisionError | CommandHierarchyError | PluginCollisionError
 >;
 function makeConducord<
-  const Plugins extends ReadonlyArray<AnyPlugin>,
+  const Plugins extends ReadonlyArray<AnyPlugin> = readonly [],
   E = never,
   RouteR = never,
   AppR = never,
@@ -401,76 +392,18 @@ function makeConducord<
   RouteAckR = never,
   RouteAutoR = never,
   ErrR = never,
->(
-  options: ConducordMakeWithPluginsOptions<
-    Plugins,
-    E,
-    RouteR,
-    AppR,
-    AppE,
-    MwE,
-    MwR,
-    Mws,
-    RouteAckR,
-    RouteAutoR,
-    ErrR
-  >,
-): Effect.Effect<
-  ConducordApp<
+>(options: {
+  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
+  readonly plugins?: Plugins;
+  readonly appLayer: Layer.Layer<AppR, AppE, never>;
+  readonly middleware?: Mws;
+  readonly commandDefaults?: CommandDefaults;
+  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
+  readonly onError?: ErrorFormatter<
     E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareError<Mws[number]>,
-    | Exclude<
-        RouteR | PluginRouteR<Plugins[number]>,
-        PluginMwProvides<Plugins[number]> | MiddlewareProvides<Mws[number]>
-      >
-    | Exclude<
-        RouteAckR | PluginRouteAckR<Plugins[number]>,
-        PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
-      >
-    | Exclude<
-        RouteAutoR | PluginRouteAutoR<Plugins[number]>,
-        PluginAutoMwProvides<Plugins[number]> | AutocompleteMiddlewareProvides<Mws[number]>
-      >
-    | PluginMwR<Plugins[number]>
-    | MiddlewareRequirements<Mws[number]>
-    | ErrR,
-    AppR | PluginProvides<Plugins[number]>,
-    AppE | PluginLayerE<Plugins[number]>,
-    PluginHttpR<Plugins[number]>,
-    PluginHttpE<Plugins[number]>
-  >,
-  RouteCollisionError | CommandHierarchyError | PluginCollisionError
->;
-function makeConducord<
-  const Plugins extends ReadonlyArray<AnyPlugin>,
-  E = never,
-  RouteR = never,
-  AppR = never,
-  AppE = never,
-  MwE = never,
-  MwR = never,
-  const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
-  RouteAckR = never,
-  RouteAutoR = never,
-  ErrR = never,
->(
-  options:
-    | (ConducordMakeOptions<E, RouteR, AppR, AppE, MwE, MwR, Mws, RouteAckR, RouteAutoR, ErrR> & {
-        readonly plugins?: never;
-      })
-    | ConducordMakeWithPluginsOptions<
-        Plugins,
-        E,
-        RouteR,
-        AppR,
-        AppE,
-        MwE,
-        MwR,
-        Mws,
-        RouteAckR,
-        RouteAutoR,
-        ErrR
-      >,
-): Effect.Effect<
+    ErrR
+  >;
+}): Effect.Effect<
   | ConducordApp<
       E | MiddlewareError<Mws[number]>,
       | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
@@ -507,7 +440,7 @@ function makeConducord<
 > {
   const defaultAllowedMentions = options.defaultAllowedMentions ?? AllowedMentionsPolicy.None();
 
-  if (!hasPlugins(options)) {
+  if (Predicate.isUndefined(options.plugins)) {
     const emptyRpcGroups: ReadonlyArray<PluginRpcGroup> = [];
     const emptyRawRoutes: ReadonlyArray<HttpRouter.Route<never, never>> = [];
 
@@ -803,49 +736,19 @@ const applyInteractionsPath = <Env>(
     : { fetch };
 };
 
-function makeWorkerHandler<Env = unknown, E = never, AppR = never, AppE = never, SchedE = unknown>(
-  app: ConducordApp<E, AppR, AppR, AppE, unknown, unknown>,
-  options: WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
-    readonly requestLayer?: undefined;
-  },
-): WorkerHandlerExport<Env>;
 function makeWorkerHandler<
   Env = unknown,
   E = never,
+  RouteR = never,
   AppR = never,
   AppE = never,
   ReqR = never,
   ReqE = never,
   SchedE = unknown,
 >(
-  app: ConducordApp<E, AppR | ReqR, AppR, AppE, unknown, unknown>,
-  options: WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
-    readonly requestLayer: (
-      request: Request,
-      env: Env,
-      executionCtx?: WebFetchExecutionContext,
-    ) => Layer.Layer<ReqR, ReqE, AppR>;
-  },
-): WorkerHandlerExport<Env>;
-function makeWorkerHandler<
-  Env = unknown,
-  E = never,
-  AppR = never,
-  AppE = never,
-  ReqR = never,
-  ReqE = never,
-  SchedE = unknown,
->(
-  app: ConducordApp<E, AppR | ReqR, AppR, AppE, unknown, unknown>,
-  options: WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
-    readonly requestLayer?:
-      | ((
-          request: Request,
-          env: Env,
-          executionCtx?: WebFetchExecutionContext,
-        ) => Layer.Layer<ReqR, ReqE, AppR>)
-      | undefined;
-  },
+  app: ConducordApp<E, RouteR, AppR, AppE, unknown, unknown>,
+  options: WorkerHandlerBaseOptions<Env, AppR, SchedE> &
+    WorkerRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE>,
 ): WorkerHandlerExport<Env> {
   const workerHandle = makeDiscordWorkerFetch(app, options);
 

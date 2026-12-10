@@ -1,0 +1,44 @@
+---
+title: Static Linting (Oxlint)
+description: Catch invalid Discord JSX nesting, duplicate custom IDs, and Discord component bounds at lint time with conducord/lint.
+---
+
+`conducord/lint` is an Effect-native `oxlint` JS plugin built with `effect-oxlint`. It performs import-aware static analysis on `conducord/ui` JSX trees so invalid Discord payloads fail in your editor and CI before hitting Discord's REST API.
+
+## Setup
+
+Add `conducord/lint` and its recommended preset to `.oxlintrc.json`:
+
+```json
+{
+  "jsPlugins": ["conducord/lint"],
+  "extends": ["./node_modules/conducord/dist/lint/recommended.json"]
+}
+```
+
+Projects scaffolded with `bunx conducord init` include this configuration automatically.
+
+## Rules Reference
+
+`conducord/lint` ships 10 rules (9 errors + 1 warning in the recommended preset):
+
+| Rule | Severity | What It Enforces |
+| --- | --- | --- |
+| `conducord/no-invalid-child` | `error` | Rejects invalid `conducord/ui` parent-child nesting (e.g., `<Container>` inside `<ActionRow>`, nested `<Message>`). |
+| `conducord/max-action-row-children` | `error` | Enforces `<= 5` `<Button>`s, `<= 1` select menu, and forbids mixing buttons and selects inside an `<ActionRow>`. |
+| `conducord/max-top-level-rows` | `error` | Enforces `<= 5` top-level `<ActionRow>`s in classic (v1) messages. |
+| `conducord/no-v2-with-content` | `error` | Rejects combining `<Message content={...}>` or `<Embed>` with Components v2 (`<Container>`, `<Section>`, `<TextDisplay>`, `<Separator>`, `<MediaGallery>`, `<File>`). |
+| `conducord/no-duplicate-static-custom-id` | `error` | Rejects duplicate static `customId` literals (including `CustomId.unsafeButton`, `unsafeSelect`, and `unsafeModal`) in the same JSX tree. |
+| `conducord/valid-text-slot` | `error` | Enforces valid rich/inline text elements (`<EmbedTitle>`, `Embed.title`, and `EmbedField.name` allow inline `<Format>` and `<Timestamp>` only) and rejects UI elements inside plain-text props. |
+| `conducord/valid-modal-label` | `error` | Enforces that every `<Label>` wraps exactly 1 modal control. |
+| `conducord/valid-responder-root` | `error` | Enforces matching `<Message>` or `<Modal>` roots on `*Responder.*Ui` and `Ui.make*` calls, and forbids `<Poll>` on edit responders. |
+| `conducord/component-bounds` | `error` | Flags statically proven Discord underflow/overflow counts (empty `ActionRow`/`Container`/`MediaGallery`/`Modal`, `Section` 1–3 `TextDisplay`, `Container` 1–10, `MediaGallery` 1–10, `StringSelect` 1–25, `CheckboxGroup` 1–10, `RadioGroup` 2–10, `Modal` 1–5, V2 40-component cap, `Embed` 25 fields / 10 per message, `Poll` 1 question + 1–10 answers), duplicate option `value`s, and multiple `default` options on `RadioGroup`. |
+| `conducord/dynamic-component-bounds` | `warn` | Warns when dynamic loops, spreads, prop variables, or conditional branches cannot be statically proven within Discord bounds. |
+
+## Programmatic Export
+
+You can also import the plugin object directly in JS/TS tooling:
+
+```ts
+import conducordLintPlugin, { recommendedRules } from "conducord/lint";
+```

@@ -1,0 +1,58 @@
+---
+title: Events & Error Handling
+description: Subscribe to typed Effecord Gateway events with Event.make and handle errors cleanly with onError.
+---
+
+## Gateway Events (`Event.make`)
+
+Place Gateway event handlers under `src/routes/bot/events/` or pass them directly in `Plugin.make({ routes })`. `Event.make` subscribes to typed Effecord Gateway events and requires `GatewayCapability`, which `BotRunner` provides automatically.
+
+`src/routes/bot/events/ready.ts`:
+
+```ts
+import { Effect } from "effect";
+import { Event } from "conducord";
+
+export default Event.make({
+  event: "Ready",
+  handler: (payload) =>
+    Effect.logInfo(`Logged in as ${payload.user.username} (${payload.user.id})`),
+});
+```
+
+`BotRunner.make(app)` inspects every registered `Event.make` route (including those contributed by plugins like `conducord/prefix` and `conducord/tasks`) and populates `runner.requiredGatewayEvents` so Effecord only subscribes to the Gateway events your bot actually uses.
+
+## Centralized Error Handling (`onError`)
+
+Conducord catches typed errors and unexpected defects from commands, actions, and middleware and routes them through `onError` on `Conducord.make`:
+
+```ts
+import { Effect, Layer } from "effect";
+import { Conducord } from "conducord";
+import { botRoutes } from "./conducord.bot.gen";
+
+const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: Layer.empty,
+  onError: (error, invocation) =>
+    Effect.logError("Interaction failed").pipe(
+      Effect.annotateLogs({
+        route: invocation.routeKey,
+        errorTag: error._tag,
+      }),
+    ),
+});
+```
+
+### Built-In Typed Errors
+
+| Error | Cause |
+| --- | --- |
+| `GuardError` | Denied by `Guards.*` or `conducord/rate-limit` (logged at `Debug`, defaults to ephemeral reply) |
+| `StaleInteractionError` | Interaction token expired (> 3s before ACK or > 15m before followup) |
+| `AckPolicyViolationError` | Handler attempted an invalid ACK transition |
+| `UiValidationError` | JSX tree violated Discord component limits at runtime |
+| `CustomIdDecodeError` / `CustomIdOverflowError` | Corrupted custom ID payload or encoded ID exceeded 100 chars |
+| `RouteNotFoundError` | Incoming command or action custom ID did not match any registered route |
+| `RouteCollisionError` / `PluginCollisionError` / `CommandHierarchyError` | Startup composition error detected by `Conducord.make` |
+| `CommandSyncEmptyError` | `CommandSync` matched 0 commands without `allowEmpty: true` |

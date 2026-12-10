@@ -1,6 +1,6 @@
 {
   "name": "conducord",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Effect v4-native, full-stack Discord framework for edge Workers and Bun/Node VPS deployments.",
   "repository": {
     "type": "git",

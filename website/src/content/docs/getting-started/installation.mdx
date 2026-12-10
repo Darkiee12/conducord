@@ -1,0 +1,77 @@
+---
+title: Installation
+description: Install Conducord v0.4.2, configure TypeScript JSX, and enable static Oxlint rules.
+---
+
+## Requirements
+
+- **Runtime**: Bun `>= 1.2` or Node.js `>= 22` (or Cloudflare Workers `workerd` for HTTP-only edge deployments)
+- **Effect**: `effect` `^4.2.0` (peer dependency)
+- **Optional peers**:
+  - `vite` (`^7.0.0 || ^8.0.0`) for Gateway HMR (`conducord dev --hmr`)
+  - `bullmq` (`^5.0.0 || ^6.0.0`) for durable Redis-backed background tasks (`conducord/tasks/bullmq`)
+
+## Scaffold a New Project
+
+The fastest way to start is with `conducord init`, which creates a complete project structure, installs configuration files, and runs initial route codegen:
+
+```bash
+# Interactive template picker (VPS or Cloudflare Worker)
+bunx conducord init my-bot
+
+# Non-interactive VPS (Gateway) project
+bunx conducord init my-bot --template vps --yes
+
+# Non-interactive Cloudflare Worker (HTTP interactions) project
+bunx conducord init my-worker-bot --template worker --yes
+```
+
+## Manual Installation
+
+To add Conducord to an existing project:
+
+```bash
+bun add conducord effect
+```
+
+### TypeScript JSX Configuration
+
+Enable `conducord/ui` as your JSX import source in `tsconfig.json`:
+
+```json
+{
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "conducord/ui"
+  }
+}
+```
+
+### Static Discord JSX Linting
+
+Enable the `conducord/lint` Oxlint plugin in `.oxlintrc.json`:
+
+```json
+{
+  "jsPlugins": ["conducord/lint"],
+  "extends": ["./node_modules/conducord/dist/lint/recommended.json"]
+}
+```
+
+## Package Subpaths
+
+Conducord ships as a single tree-shakeable package (`"sideEffects": false`) with targeted subpath exports:
+
+| Subpath | Purpose | Edge (`workerd`) Safe |
+| --- | --- | --- |
+| `conducord` | Core app model, commands, groups, actions, guards, middleware, plugins, responders, `WorkerHandler`, `BotRunner`, `CommandSync` | Yes (`BotRunner` tree-shakes out) |
+| `conducord/ui` | TSX runtime, `<Message>`, Components v1/v2, Embeds, Polls, Modal V2, `Ui.make*` | Yes |
+| `conducord/lint` | 10 static Discord JSX Oxlint rules | Dev / CI |
+| `conducord/http` | `HttpEdge.fromApp`, `CloudflareEnv`, `CloudflareExecutionContext`, `effect/http` & `effect/rpc` re-exports | Yes |
+| `conducord/client` | Zero-Effect browser JSON-RPC 2.0 proxy (`Client.make`) | Yes (Browser / Edge) |
+| `conducord/observability` | `Observability.layer`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Yes |
+| `conducord/cache` | `Cache.read`, `Cache.readWrite`, `CachePlugin`, Memory & Redis drivers | Yes |
+| `conducord/rate-limit` | `RateLimitPlugin`, `RateLimit.middleware`, `RateLimit.guard`, `RateLimitStore` | Yes |
+| `conducord/tasks` | `Task.make`, `TasksPlugin`, `TaskScheduler`, `MemoryTaskDriver` | Yes |
+| `conducord/tasks/bullmq` | Durable `BullMQTaskDriver.layer` for Node/Bun + Redis | Node / Bun only |
+| `conducord/prefix` | Gateway prefix commands (`PrefixCommand`, `PrefixPlugin`, `PrefixMiddleware`, `PrefixGuards`) | Node / Bun only |

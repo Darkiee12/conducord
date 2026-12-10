@@ -1,0 +1,138 @@
+---
+title: Commands & Groups
+description: Define typed slash commands, context menus, nested subcommand trees, autocomplete, and readable ConducordTypeError diagnostics.
+---
+
+`Command.make` defines slash commands and user/message context menu commands with a single generic signature and compile-time validation.
+
+## Slash Commands & Options
+
+```ts
+import { Effect } from "effect";
+import { Command, CommandOption, DeferredResponder } from "conducord";
+
+export default Command.make({
+  description: "Count words in a message",
+  options: {
+    topic: CommandOption.string({
+      description: "Topic filter",
+      autocomplete: true,
+    }),
+    limit: CommandOption.integer({
+      description: "Maximum results",
+      required: false,
+      minValue: 1,
+      maxValue: 25,
+    }),
+  },
+  autocomplete: {
+    topic: ({ focused }) =>
+      Effect.succeed([{ name: `Match: ${focused}`, value: focused || "general" }]),
+  },
+  ackPolicy: (invocation) =>
+    Effect.succeed(invocation.guildId._tag === "Some" ? "DeferEphemeral" : "Defer"),
+  handler: ({ options }) =>
+    Effect.gen(function* () {
+      const deferred = yield* DeferredResponder;
+      const words = options.topic.trim().split(/\s+/).filter(Boolean).length;
+      yield* deferred.editReply(`Word count: ${String(words)}`);
+    }),
+});
+```
+
+### Supported `CommandOption` Builders
+
+- `CommandOption.string` (supports `choices` or `autocomplete: true`, `minLength`, `maxLength`)
+- `CommandOption.integer` / `CommandOption.number` (supports `choices` or `autocomplete: true`, `minValue`, `maxValue`)
+- `CommandOption.boolean`
+- `CommandOption.user`
+- `CommandOption.channel` (supports `channelTypes`)
+- `CommandOption.role`
+- `CommandOption.mentionable`
+- `CommandOption.attachment`
+
+### Autocomplete
+
+Any `string`, `integer`, or `number` option with `autocomplete: true` (mutually exclusive with `choices`) requires a matching handler in `autocomplete`. Results are automatically sanitized (`<= 25` choices, `<= 100` chars, finite numbers) and fail-soft to `[]` on error or timeout.
+
+## Context Menu Triggers
+
+Pass `triggers` to register user or message context menus. `invocation` is automatically narrowed by `triggers`:
+
+- `"slash"` (default)
+- `"user-menu"` — exposes resolved `invocation.targetUser` and `invocation.targetMember`
+- `"message-menu"` — exposes resolved `invocation.targetMessage`
+
+```ts
+import { Effect } from "effect";
+import { Command, InitialResponder } from "conducord";
+
+export default Command.make({
+  name: "Inspect Message",
+  description: "Inspect a message",
+  triggers: ["message-menu"],
+  handler: ({ invocation }) =>
+    Effect.gen(function* () {
+      const responder = yield* InitialResponder;
+      yield* responder.reply({
+        content: `Message ID: ${invocation.targetMessage.id}`,
+        ephemeral: true,
+      });
+    }),
+});
+```
+
+## Command Groups & Subcommand Groups
+
+Compose depth-2 (`/mod ban`) and depth-3 (`/mod role add`) command hierarchies via `_group.ts` metadata files or programmatically with `CommandGroup.make` / `SubcommandGroup.make`.
+
+`src/routes/bot/commands/mod/_group.ts`:
+
+```ts
+import { CommandGroup, Guards } from "conducord";
+
+export default CommandGroup.meta({
+  description: "Moderation commands",
+  defaultMemberPermissions: "ManageRoles",
+  middleware: [Guards.guildOnly(), Guards.requirePermissions(["ManageRoles"])],
+});
+```
+
+`src/routes/bot/commands/mod/role/_group.ts`:
+
+```ts
+import { SubcommandGroup } from "conducord";
+
+export default SubcommandGroup.meta({
+  description: "Manage guild roles",
+});
+```
+
+### App-Wide `commandDefaults`
+
+Set shared `contexts`, `integrationTypes`, `defaultMemberPermissions`, and `nsfw` defaults across all top-level commands in `Conducord.make`:
+
+```ts
+const app = Conducord.make({
+  routes: botRoutes,
+  commandDefaults: {
+    contexts: ["Guild", "BotDM", "PrivateChannel"],
+    integrationTypes: ["GuildInstall", "UserInstall"],
+  },
+  appLayer: Layer.empty,
+});
+```
+
+Individual commands can override `defaultMemberPermissions: null` to make a specific command public.
+
+## Readable `ConducordTypeError<Message>` Diagnostics
+
+Starting in v0.4.2, all public builders (`Command.make`, `Command.bindName`, `Conducord.make`, `WorkerHandler.make`, `Middleware.make`) use single generic signatures instead of multi-overload signatures.
+
+Invalid Discord metadata produces a branded, unconstructable `ConducordTypeError<Message>` directly at the offending field instead of a cryptic `never` or overload fallthrough:
+
+- Invalid slash command names (uppercase, spaces, or `> 32` characters)
+- Empty or `> 100`-character command descriptions
+- Invalid option names or combining `autocomplete: true` with `choices`
+- Invalid `registration: "guild"` combined with `integrationTypes: ["UserInstall"]`
+- Yielding responders inside `"pre-ack"` or `"all"`-scoped middleware

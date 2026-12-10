@@ -4,6 +4,30 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-10
+
+### Added
+- **First-Party `conducord/cache` Plugin**: Effect v4-native typed caching (`Cache.read`, `Cache.readWrite`, tag-based invalidation, `CacheDriver.memory` LRU with `TestClock`, `CacheDriver.redis` tag-generation epochs, and `CachePlugin.make`), 100% edge-safe for Cloudflare Workers.
+- **First-Party `conducord/rate-limit` Plugin**: Effect v4-native command and component rate limiting (`RateLimitPlugin.make`, `RateLimit.guard`, `RateLimitStore.memory`, user/role/dynamic policy overrides, permission/role/user/effectful bypasses, DM fallbacks, and fail-open/fail-closed error policies).
+- **First-Party `conducord/tasks` Plugin & Durable `conducord/tasks/bullmq` Driver**:
+  - Declarative `Task.make`, `TaskSchedule` (`Once` / `Cron`), `TaskScheduler`, `MemoryTaskDriver`, `TasksPlugin.make`, `TasksPlugin.gateway`, and Cloudflare Workers `triggerCron`.
+  - Added subpath export `conducord/tasks/bullmq` (`BullMQTaskDriver.layer`, optional `bullmq` peer dependency) using BullMQ v6 `upsertJobScheduler` / `removeJobScheduler` / `getJobSchedulers`, colon-free `jobId` validation, non-active duplicate replacement, active-job cancel guards, `UnrecoverableError` for non-retryable failures, and LIFO `Scope`-managed `Worker` -> `Queue` shutdown.
+- **Gateway Prefix Commands Plugin (`conducord/prefix`)**:
+  - Added `PrefixPlugin.make`, `PrefixCommand.make`, `PrefixOption` (`string`, `integer`, `number`, `boolean`, `user`, `channel`, `role`, `rest`), `PrefixMiddleware.make`, `PrefixGuards` (`guildOnly`, `dmOnly`, `ownersOnly`, `deny`), `PrefixResponder` (`reply`, `replyUi`, `send`, `react`), and `PrefixInvocation`.
+  - Ships `@bot` mention (`<@botId>` / `<@!botId>`) as the zero-config default prefix, optional per-server `resolvePrefix(guildId)`, optional `onMentionOnly`, and zero static `#ui/*` imports.
+- **Readable Type Diagnostics & Single-Signature Builders**:
+  - Added branded `ConducordTypeError<Message>` replacing `never` across command descriptions, slash/context-menu names, option names (`ValidOptionsMap`), autocomplete/choices conflicts, guild registration + user install conflicts, and middleware responder restrictions.
+  - Collapsed `Command.make`, `Command.bindName`, `Conducord.make`, and `WorkerHandler.make` into single generic signatures to eliminate misleading overload-fallthrough diagnostics.
+- **Observability Enhancements (`conducord/observability`)**:
+  - Added optional `environment`, `version` (emitted as `service_version` in JSON logs), and `minLevel` (including `"Trace"`, wired via `References.MinimumLogLevel`) to `Observability.layer`.
+- **Astro Starlight MDX Documentation Site (`website/`)**:
+  - Added a full 21-page MDX docs site deployed via GitHub Pages (`.github/workflows/docs.yml`) at `https://darkiee12.github.io/conducord` with `starlight-llms-txt` generating `/llms.txt` and `/llms-full.txt`.
+
+### Changed
+- **CLI Codegen & `conducord init` Polish**:
+  - Aligned `RouteCodegen` (`conducord.bot.gen.ts`, `conducord.api.gen.ts`, `conducord.actions.gen.ts`) with `oxfmt` rules (`[] as const;`, single-line arrays `<= 100` chars, line wrapping `> 100` chars).
+  - Updated `conducord init` templates (`ping.tsx`, `hello.tsx`, `AGENTS.md`) to use `ActionLinks`, `replyUi`/`updateUi`, `CONDUCORD_VERSION: "^0.4.2"`, and return `actionsManifestPath` in `ProjectInitResult`.
+
 ## [0.4.1] - 2026-12-10
 
 ### Added
@@ -25,9 +49,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Added matching runtime validation (`DUPLICATE_OPTION_VALUE` and `RadioGroup` multiple-default checks) in `conducord/ui`.
 - **CLI Route Tree Visibility**:
   - Added empty-project route directory hints to `formatRouteTree` and printed the updated route tree on watch reloads in `conducord dev` and `conducord generate --watch`.
-- **First-Party `conducord/cache` Plugin (#6)**: Effect v4-native caching plugin with typed `CacheStore` abstraction, in-memory and Redis drivers, and plugin lifecycle integration.
-- **First-Party `conducord/rate-limit` Plugin (#7)**: Effect v4-native command rate-limiting plugin with configurable policies, flexible key scoping, pluggable stores, and middleware enforcement.
-- **First-Party `conducord/tasks` Plugin (#8)**: Effect v4-native scheduled tasks plugin with declarative schedules, pluggable drivers, and runtime integration across Gateway and Cloudflare Workers `scheduled` triggers.
 - **Invocation Locales & Effectful `onError` (#5)**: Exposed `locale` and `guildLocale` on interaction invocations and allowed `onError` handlers to return `Effect`s with service dependencies.
 - **Worker `scheduled` Hook (#5)**: Added Cloudflare Workers `scheduled` handler support on `WorkerHandler.make`.
 - **GitHub Release Tarball (`.tgz`) Distribution (#9)**: Updated `.github/workflows/release.yml` to run `bun pm pack` and attach `conducord-<version>.tgz` (with prebuilt `dist/*.js`, `dist/*.d.ts`, and `dist/lint/recommended.json`) directly to GitHub Releases so consumers can install without npm or local build steps.

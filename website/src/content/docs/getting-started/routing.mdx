@@ -1,0 +1,56 @@
+---
+title: File-Based Routing
+description: How Conducord discovers commands, nested subcommand trees, actions, events, and RPC routes.
+---
+
+Conducord uses static build-time codegen (`conducord generate` / `conducord dev`) instead of runtime directory scanning so bundles stay tree-shakeable and work identically on Cloudflare Workers and Bun/Node VPS.
+
+## Directory Layout
+
+```text
+src/
+├── routes/
+│   ├── bot/
+│   │   ├── commands/
+│   │   │   ├── ping.tsx              -> /ping
+│   │   │   └── mod/
+│   │   │       ├── _group.ts         -> CommandGroup.meta(...)
+│   │   │       ├── ban.ts            -> /mod ban
+│   │   │       └── role/
+│   │   │           ├── _group.ts     -> SubcommandGroup.meta(...)
+│   │   │           └── add.ts        -> /mod role add
+│   │   ├── actions/
+│   │   │   ├── hello.tsx             -> ActionLinks.hello
+│   │   │   └── tickets/
+│   │   │       └── close.tsx         -> ActionLinks.tickets.close
+│   │   └── events/
+│   │       └── ready.ts              -> Event.make({ event: "Ready", ... })
+│   └── api/
+│       └── health.ts                 -> RPC route
+├── conducord.bot.gen.ts              -> Generated botRoutes manifest
+├── conducord.api.gen.ts              -> Generated apiRoutes & RpcContract
+└── conducord.actions.gen.ts          -> Generated ActionLinks helpers
+```
+
+## Generated Manifests
+
+Running `conducord generate` emits three deterministic, `oxfmt`-compliant files:
+
+1. **`src/conducord.bot.gen.ts`**: Exports `botRoutes` containing all discovered commands, groups, actions, and events.
+2. **`src/conducord.api.gen.ts`**: Exports API RPC routes and `RpcContract` for `conducord/client`.
+3. **`src/conducord.actions.gen.ts`**: Exports `ActionLinks` so any command, component, or action can encode branded `CustomId`s without importing target action modules directly.
+
+:::caution
+Never edit `*.gen.ts` files manually. They are overwritten on every `conducord generate` or `conducord dev` run.
+:::
+
+## Routing Conventions & Invariants
+
+- **Default exports required**: Every route file under `src/routes/bot/` or `src/routes/api/` must `export default` its route definition (`Command.make`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.*`, `Event.make`, or RPC).
+- **Ignored files**: Files or directories prefixed with `_` (except `_group.ts` / `_group.tsx` inside `commands/`) or `.` are skipped by codegen. This makes `_shared.ts` or `_components.tsx` safe for colocated helpers.
+- **Automatic slash name binding**: If a file-routed slash command omits `name`, `RouteCodegen` binds the filename automatically via `Command.bindName(cmd, "filename")`.
+- **Up to 3 command levels**:
+  - Level 1: `commands/ping.tsx` -> `/ping`
+  - Level 2: `commands/mod/_group.ts` + `commands/mod/ban.ts` -> `/mod ban`
+  - Level 3: `commands/mod/role/_group.ts` + `commands/mod/role/add.ts` -> `/mod role add`
+- **Action path binding**: Actions under `src/routes/bot/actions/` that omit an explicit `id` receive a deterministic hashed route path via `Action.bindPath`.

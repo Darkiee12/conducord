@@ -1,0 +1,81 @@
+---
+title: Custom Plugins & HttpEdge
+description: Bundle Discord routes, Effect Layers, middleware, typed RPC groups, and raw HTTP routes with Plugin.make and HttpEdge.fromApp.
+---
+
+`Plugin.make` lets you package reusable features — Discord commands/actions/events, `Layer.scoped` services, interaction middleware, typed `effect/rpc` groups, and raw `effect/http` routes — into a single composable unit.
+
+## Authoring a Plugin (`Plugin.make`)
+
+```ts
+import { Effect, Layer, Schema } from "effect";
+import { HttpRouter, HttpServerResponse } from "effect/http";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { Conducord, Plugin } from "conducord";
+import { botRoutes } from "./conducord.bot.gen";
+
+const HealthRpc = Rpc.make("healthCheck", {
+  success: Schema.Struct({ ok: Schema.Boolean }),
+});
+
+const HealthGroup = RpcGroup.make(HealthRpc);
+
+export const healthPlugin = Plugin.make({
+  name: "health",
+  rpcGroup: {
+    group: HealthGroup,
+    handlers: HealthGroup.toLayer({
+      healthCheck: () => Effect.succeed({ ok: true }),
+    }),
+  },
+  rawRoutes: [
+    HttpRouter.route("GET", "/healthz", HttpServerResponse.text("ok")),
+  ],
+  layer: Layer.empty,
+});
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  plugins: [healthPlugin],
+  appLayer: Layer.empty,
+});
+```
+
+Use `Layer.scoped` with `Effect.acquireRelease` inside `layer` whenever your plugin manages connections, pools, or background fibers.
+
+## Unified Edge Server (`HttpEdge.fromApp`)
+
+`HttpEdge.fromApp` from `conducord/http` serves Discord HTTP interactions (`/interactions`), plugin RPC groups (`/api/rpc`), and plugin `rawRoutes` on one shared `Layer.MemoMap`. On Cloudflare Workers, it automatically provides `CloudflareEnv` and `CloudflareExecutionContext` per request.
+
+```ts
+import { Effect } from "effect";
+import { HttpEdge } from "conducord/http";
+import { app } from "./app";
+
+const builtApp = Effect.runSync(app);
+
+const edge = HttpEdge.fromApp(builtApp, {
+  publicKey: (env: { DISCORD_PUBLIC_KEY: string }) => env.DISCORD_PUBLIC_KEY,
+  interactionsPath: "/interactions",
+  rpcPath: "/api/rpc",
+});
+
+export default { fetch: edge.fetch };
+```
+
+## Zero-Dependency Browser Client (`conducord/client`)
+
+For non-Effect web dashboards (React, Svelte, Solid, TanStack), `conducord/client` provides a lightweight (`< 12 KB`), zero-Effect JSON-RPC 2.0 `fetch` proxy typed against your generated `RpcContract`:
+
+```ts
+import { Client } from "conducord/client";
+import type { RpcContract } from "./conducord.api.gen";
+
+const api = Client.make<RpcContract>({
+  url: "https://api.example.com/api/rpc",
+});
+
+const result = await api.healthCheck();
+```
+
+If your frontend already uses Effect, call `effect/rpc`'s `RpcClient.make(group)` directly.

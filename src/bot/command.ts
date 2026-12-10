@@ -25,6 +25,7 @@ import type { Invocation } from "#bot/invocation";
 import {
   encodeIntegrationTypes,
   encodeInteractionContexts,
+  type ConducordTypeError,
   type IntegrationTypeInput,
   type InteractionContextInput,
   type ValidCommandDescription,
@@ -393,10 +394,15 @@ export interface CommandGroupRouteDefinition<E = never, R = never, AckR = never,
 
 type TriggerTuple = readonly [CommandTrigger, ...ReadonlyArray<CommandTrigger>];
 
-type ValidCommandNameForTriggers<
-  Name extends string,
-  Triggers extends TriggerTuple,
-> = "slash" extends Triggers[number] ? ValidSlashName<Name> : ValidContextMenuName<Name>;
+type ValidCommandNameForTriggers<Name extends string | undefined, Triggers extends TriggerTuple> = [
+  Name,
+] extends [undefined]
+  ? undefined
+  : Name extends string
+    ? "slash" extends Triggers[number]
+      ? ValidSlashName<Name>
+      : ValidContextMenuName<Name>
+    : never;
 
 type EmptyCommandOptions = { readonly [K in never]: never };
 
@@ -421,7 +427,7 @@ type ValidRegistrationForIntegrationTypes<
   ? [IntegrationTypes] extends [ReadonlyArray<infer Item>]
     ? Extract<Item, typeof ApplicationIntegrationType.enums.UserInstall | "user"> extends never
       ? Registration
-      : never
+      : ConducordTypeError<"Guild registration ('guild') cannot be combined with UserInstall ('user') integrationTypes">
     : Registration
   : Registration;
 
@@ -624,7 +630,8 @@ const buildSubcommandOption = (
   return option;
 };
 
-interface CommandMakeCommonOptions<
+interface CommandMakeOptions<
+  Name extends string | undefined,
   Desc extends string,
   Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
@@ -643,8 +650,10 @@ interface CommandMakeCommonOptions<
   Nsfw extends boolean | undefined,
   Registration extends CommandRegistration | undefined,
 > extends CommandLocalizationMetadata {
-  readonly description: Desc & ValidCommandDescription<Desc>;
-  readonly options?: Opts & ValidOptionsMap<Opts>;
+  readonly name?: Name & ValidCommandNameForTriggers<NoInfer<Name>, NoInfer<Triggers>>;
+  readonly triggers?: [Name] extends [undefined] ? readonly ["slash"] : Triggers;
+  readonly description: Desc & ValidCommandDescription<NoInfer<Desc>>;
+  readonly options?: Opts & ValidOptionsMap<NoInfer<Opts>>;
   readonly autocomplete?: AutoMap;
   readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
   readonly middleware?: Mws;
@@ -653,90 +662,13 @@ interface CommandMakeCommonOptions<
   readonly defaultMemberPermissions?: Perms;
   readonly nsfw?: Nsfw;
   readonly registration?: Registration &
-    ValidRegistrationForIntegrationTypes<IntegrationTypes, Registration>;
-  readonly handler: (context: CommandHandlerContext<Opts, Triggers>) => Effect.Effect<void, E, R>;
-}
-
-interface CommandMakeNamedOptions<
-  Name extends string,
-  Desc extends string,
-  Triggers extends TriggerTuple,
-  Opts extends CommandOptionsSchema,
-  Policy extends AckPolicy,
-  AckE,
-  AckR,
-  MwE,
-  MwR,
-  Mws extends MiddlewareTuple<MwE, MwR>,
-  E,
-  R,
-  AutoMap,
-  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined,
-  Contexts extends ReadonlyArray<InteractionContextInput> | undefined,
-  Perms extends PermissionFlags | null | undefined,
-  Nsfw extends boolean | undefined,
-  Registration extends CommandRegistration | undefined,
-> extends CommandMakeCommonOptions<
-  Desc,
-  Triggers,
-  Opts,
-  Policy,
-  AckE,
-  AckR,
-  MwE,
-  MwR,
-  Mws,
-  E,
-  R,
-  AutoMap,
-  IntegrationTypes,
-  Contexts,
-  Perms,
-  Nsfw,
-  Registration
-> {
-  readonly name: Name & ValidCommandNameForTriggers<Name, Triggers>;
-  readonly triggers?: Triggers;
-}
-
-interface CommandMakeUnnamedOptions<
-  Desc extends string,
-  Opts extends CommandOptionsSchema,
-  Policy extends AckPolicy,
-  AckE,
-  AckR,
-  MwE,
-  MwR,
-  Mws extends MiddlewareTuple<MwE, MwR>,
-  E,
-  R,
-  AutoMap,
-  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined,
-  Contexts extends ReadonlyArray<InteractionContextInput> | undefined,
-  Perms extends PermissionFlags | null | undefined,
-  Nsfw extends boolean | undefined,
-  Registration extends CommandRegistration | undefined,
-> extends CommandMakeCommonOptions<
-  Desc,
-  readonly ["slash"],
-  Opts,
-  Policy,
-  AckE,
-  AckR,
-  MwE,
-  MwR,
-  Mws,
-  E,
-  R,
-  AutoMap,
-  IntegrationTypes,
-  Contexts,
-  Perms,
-  Nsfw,
-  Registration
-> {
-  readonly name?: never;
-  readonly triggers?: readonly ["slash"];
+    ValidRegistrationForIntegrationTypes<NoInfer<IntegrationTypes>, NoInfer<Registration>>;
+  readonly handler: (
+    context: CommandHandlerContext<
+      Opts,
+      [Name] extends [undefined] ? readonly ["slash"] : Triggers
+    >,
+  ) => Effect.Effect<void, E, R>;
 }
 
 type RawAutocompleteHandler<AutoE, AutoR> = (context: {
@@ -884,13 +816,6 @@ const buildCommandRoute = <
   };
 };
 
-const isNamedCommandConfig = <
-  Named extends { readonly name: string },
-  Unnamed extends { readonly name?: never },
->(
-  config: Named | Unnamed,
-): config is Named => Predicate.isString(config.name);
-
 const normalizeAutocompleteHandlers = <AutoE, AutoR>(
   raw: Record<string, RawAutocompleteHandler<AutoE, AutoR>> | undefined,
 ): Option.Option<HashMap.HashMap<string, RawAutocompleteHandler<AutoE, AutoR>>> =>
@@ -900,8 +825,8 @@ const normalizeAutocompleteHandlers = <AutoE, AutoR>(
   );
 
 function makeCommand<
-  const Name extends string,
-  const Desc extends string,
+  const Name extends string | undefined = undefined,
+  const Desc extends string = string,
   const Triggers extends TriggerTuple = readonly ["slash"],
   Opts extends CommandOptionsSchema = EmptyCommandOptions,
   Policy extends AckPolicy = "Immediate",
@@ -923,7 +848,7 @@ function makeCommand<
   Nsfw extends boolean | undefined = undefined,
   Registration extends CommandRegistration | undefined = undefined,
 >(
-  config: CommandMakeNamedOptions<
+  config: CommandMakeOptions<
     Name,
     Desc,
     Triggers,
@@ -944,137 +869,66 @@ function makeCommand<
     Registration
   > &
     AutocompletePresenceCheck<NoInfer<Opts>>,
-): CommandScopeFor<Triggers, IntegrationTypes, Contexts, Perms, Nsfw, Registration> extends "leaf"
-  ? LeafCommandRouteDefinition<
+): [Name] extends [undefined]
+  ? UnboundCommandRouteDefinition<
       E | AckE | AutocompleteMapError<AutoMap> | MiddlewareError<Mws[number]>,
       Exclude<
         Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
         ResponderRequirementsFor<Policy>
       >,
       Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
+      CommandScopeFor<readonly ["slash"], IntegrationTypes, Contexts, Perms, Nsfw, Registration>,
       Exclude<AutocompleteMapRequirements<AutoMap>, AutocompleteMiddlewareProvides<Mws[number]>>
     >
-  : TopLevelCommandRouteDefinition<
-      E | AckE | AutocompleteMapError<AutoMap> | MiddlewareError<Mws[number]>,
-      Exclude<
-        Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
-        ResponderRequirementsFor<Policy>
-      >,
-      Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
-      Exclude<AutocompleteMapRequirements<AutoMap>, AutocompleteMiddlewareProvides<Mws[number]>>
-    >;
+  : CommandScopeFor<Triggers, IntegrationTypes, Contexts, Perms, Nsfw, Registration> extends "leaf"
+    ? LeafCommandRouteDefinition<
+        E | AckE | AutocompleteMapError<AutoMap> | MiddlewareError<Mws[number]>,
+        Exclude<
+          Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+          ResponderRequirementsFor<Policy>
+        >,
+        Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
+        Exclude<AutocompleteMapRequirements<AutoMap>, AutocompleteMiddlewareProvides<Mws[number]>>
+      >
+    : TopLevelCommandRouteDefinition<
+        E | AckE | AutocompleteMapError<AutoMap> | MiddlewareError<Mws[number]>,
+        Exclude<
+          Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+          ResponderRequirementsFor<Policy>
+        >,
+        Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
+        Exclude<AutocompleteMapRequirements<AutoMap>, AutocompleteMiddlewareProvides<Mws[number]>>
+      >;
 function makeCommand<
-  const Desc extends string,
-  Opts extends CommandOptionsSchema = EmptyCommandOptions,
-  Policy extends AckPolicy = "Immediate",
-  AckE = never,
-  AckR = never,
-  MwE = never,
-  MwR = never,
-  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
-  E = never,
-  R = never,
-  AutoMap extends AutocompleteHandlersMap<Opts, unknown, unknown> = AutocompleteHandlersMap<
-    Opts,
-    never,
-    never
-  >,
-  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined = undefined,
-  Contexts extends ReadonlyArray<InteractionContextInput> | undefined = undefined,
-  Perms extends PermissionFlags | null | undefined = undefined,
-  Nsfw extends boolean | undefined = undefined,
-  Registration extends CommandRegistration | undefined = undefined,
->(
-  config: CommandMakeUnnamedOptions<
-    Desc,
-    Opts,
-    Policy,
-    AckE,
-    AckR,
-    MwE,
-    MwR,
-    Mws,
-    E,
-    R,
-    AutoMap,
-    IntegrationTypes,
-    Contexts,
-    Perms,
-    Nsfw,
-    Registration
-  > &
-    AutocompletePresenceCheck<NoInfer<Opts>>,
-): UnboundCommandRouteDefinition<
-  E | AckE | AutocompleteMapError<AutoMap> | MiddlewareError<Mws[number]>,
-  Exclude<
-    Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
-    ResponderRequirementsFor<Policy>
-  >,
-  Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
-  CommandScopeFor<readonly ["slash"], IntegrationTypes, Contexts, Perms, Nsfw, Registration>,
-  Exclude<AutocompleteMapRequirements<AutoMap>, AutocompleteMiddlewareProvides<Mws[number]>>
->;
-function makeCommand<
-  const Name extends string,
-  const Desc extends string,
-  const Triggers extends TriggerTuple,
   Opts extends CommandOptionsSchema,
   Policy extends AckPolicy,
   AckE,
   AckR,
   MwE,
   MwR,
-  const Mws extends MiddlewareTuple<MwE, MwR>,
   E,
   R,
   AutoE,
   AutoR,
-  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined,
-  Contexts extends ReadonlyArray<InteractionContextInput> | undefined,
-  Perms extends PermissionFlags | null | undefined,
-  Nsfw extends boolean | undefined,
-  Registration extends CommandRegistration | undefined,
->(
-  config:
-    | CommandMakeNamedOptions<
-        Name,
-        Desc,
-        Triggers,
-        Opts,
-        Policy,
-        AckE,
-        AckR,
-        MwE,
-        MwR,
-        Mws,
-        E,
-        R,
-        Record<string, RawAutocompleteHandler<AutoE, AutoR>>,
-        IntegrationTypes,
-        Contexts,
-        Perms,
-        Nsfw,
-        Registration
-      >
-    | CommandMakeUnnamedOptions<
-        Desc,
-        Opts,
-        Policy,
-        AckE,
-        AckR,
-        MwE,
-        MwR,
-        Mws,
-        E,
-        R,
-        Record<string, RawAutocompleteHandler<AutoE, AutoR>>,
-        IntegrationTypes,
-        Contexts,
-        Perms,
-        Nsfw,
-        Registration
-      >,
-):
+>(config: {
+  readonly name?: string;
+  readonly triggers?: TriggerTuple;
+  readonly description: string;
+  readonly options?: Opts;
+  readonly autocomplete?: Record<string, RawAutocompleteHandler<AutoE, AutoR>>;
+  readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
+  readonly middleware?: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+  readonly integrationTypes?: ReadonlyArray<IntegrationTypeInput>;
+  readonly contexts?: ReadonlyArray<InteractionContextInput>;
+  readonly defaultMemberPermissions?: PermissionFlags | null;
+  readonly nsfw?: boolean;
+  readonly registration?: CommandRegistration;
+  readonly nameLocalizations?: LocalizationMap;
+  readonly descriptionLocalizations?: LocalizationMap;
+  readonly handler: (
+    context: CommandHandlerContext<Opts, TriggerTuple>,
+  ) => Effect.Effect<void, E, R>;
+}):
   | CommandRouteDefinition<
       E | AckE | AutoE | MwE,
       Exclude<R | MwR, AllResponders>,
@@ -1104,8 +958,8 @@ function makeCommand<
 
   const metadata = normalizeCommandMetadata(config);
 
-  if (isNamedCommandConfig(config)) {
-    return buildCommandRoute<E | AckE, R, AckR, AutoE, AutoR, MwE, MwR, Opts, Triggers>(
+  if (Predicate.isString(config.name)) {
+    return buildCommandRoute<E | AckE, R, AckR, AutoE, AutoR, MwE, MwR, Opts, TriggerTuple>(
       config.name,
       config.description,
       triggers,
@@ -1139,7 +993,7 @@ function makeCommand<
   };
 }
 
-function bindCommandName<
+const bindCommandName = <
   const Name extends string,
   E,
   R,
@@ -1147,25 +1001,17 @@ function bindCommandName<
   Scope extends CommandRouteScope,
   AutoR = never,
 >(
-  route: UnboundCommandRouteDefinition<E, R, AckR, Scope, AutoR>,
-  name: Name & ValidSlashName<Name>,
-): CommandRouteDefinition<E, R, AckR, Scope, AutoR>;
-function bindCommandName<E, R, AckR, Scope extends CommandRouteScope, AutoR = never>(
-  route: CommandRouteDefinition<E, R, AckR, Scope, AutoR>,
-  name: string,
-): CommandRouteDefinition<E, R, AckR, Scope, AutoR>;
-function bindCommandName<E, R, AckR, Scope extends CommandRouteScope, AutoR = never>(
   route:
     | UnboundCommandRouteDefinition<E, R, AckR, Scope, AutoR>
     | CommandRouteDefinition<E, R, AckR, Scope, AutoR>,
-  name: string,
-): CommandRouteDefinition<E, R, AckR, Scope, AutoR> {
+  name: Name & ValidSlashName<NoInfer<Name>>,
+): CommandRouteDefinition<E, R, AckR, Scope, AutoR> => {
   if (route.kind === "UnboundCommandRoute") {
     return route.bind(name);
   }
 
   return route;
-}
+};
 
 export interface CommandGroupMetaOptions<
   Desc extends string,

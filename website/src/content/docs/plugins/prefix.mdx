@@ -1,0 +1,88 @@
+---
+title: Prefix Commands
+description: Build Gateway prefix and @bot mention commands with typed PrefixOption arguments, PrefixMiddleware, and PrefixGuards via conducord/prefix.
+---
+
+`conducord/prefix` adds Gateway message-based commands alongside your slash commands. It is exported under `"./prefix"` without a `"workerd"` condition so Cloudflare Worker bundles never include prefix parsing.
+
+## Defining Prefix Commands (`PrefixCommand.make`)
+
+Use `PrefixOption` (`string`, `integer`, `number`, `boolean`, `user`, `channel`, `role`, `rest`) to declare typed positional arguments backed by Effect `Schema`. `PrefixOption.rest` is enforced as the final argument only.
+
+```tsx
+import { Effect } from "effect";
+import { PrefixCommand, PrefixGuards, PrefixOption, PrefixResponder } from "conducord/prefix";
+import { Message } from "conducord/ui";
+
+export const announceCommand = PrefixCommand.make({
+  name: "announce",
+  aliases: ["say", "echo"],
+  description: "Broadcast a message to the current channel",
+  args: [
+    PrefixOption.boolean({ name: "loud", required: false }),
+    PrefixOption.rest({ name: "body" }),
+  ] as const,
+  middleware: [PrefixGuards.guildOnly()],
+  handler: ({ args: [loud, body] }) =>
+    Effect.gen(function* () {
+      const responder = yield* PrefixResponder;
+      const text = loud ? body.toUpperCase() : body;
+      yield* responder.replyUi(<Message content={text} />);
+    }),
+});
+```
+
+### `PrefixResponder`
+
+`PrefixResponder` is backed by `DiscordRest` and exposes:
+- `reply(input)` — replies to the triggering message
+- `replyUi(jsx)` — serializes a `UiSerializable` tree (stripping `ephemeral`, since regular Discord messages cannot be ephemeral)
+- `send(input)` — sends a message in the channel
+- `react(emoji)` — adds a reaction to the triggering message
+
+`PrefixPlugin.make` accepts `defaultAllowedMentions?: AllowedMentionsPolicy` (defaulting to `AllowedMentionsPolicy.None()`).
+
+## Registering `PrefixPlugin`
+
+`PrefixPlugin.make` registers Gateway `"Ready"` and `"MessageCreate"` events via `Plugin.make` and short-circuits bots, webhooks, and empty messages before calling `resolvePrefix`.
+
+```ts
+import { Effect, Layer, Option } from "effect";
+import { Conducord } from "conducord";
+import { PrefixPlugin } from "conducord/prefix";
+import { botRoutes } from "./conducord.bot.gen";
+import { announceCommand } from "./prefix/announce";
+
+const prefixPlugin = PrefixPlugin.make({
+  commands: [announceCommand],
+  allowMention: true,
+  resolvePrefix: (guildId) =>
+    Option.isSome(guildId)
+      ? Effect.succeed(["!", "?"])
+      : Effect.succeed(Option.some("!")),
+  onMentionOnly: ({ responder }) =>
+    responder.reply("Need help? Run `/help` or mention me with a command!"),
+  onError: (error, invocation) =>
+    Effect.logWarning(`Prefix command ${invocation.commandName} failed: ${String(error)}`),
+});
+
+const app = Conducord.make({
+  routes: botRoutes,
+  plugins: [prefixPlugin],
+  appLayer: Layer.empty,
+});
+```
+
+### `@bot` Mention Default & `MessageContent` Intent
+
+- **`allowMention: true` (default)**: Matches `<@botId>` or `<@!botId>` followed by whitespace (or end-of-string to trigger `onMentionOnly`). Mention-only bots work **without** the privileged `MessageContent` Gateway intent.
+- **Custom prefixes (`resolvePrefix`)**: Return `Option.Option<string>` or `ReadonlyArray<string>` (sorted longest-first automatically, with empty strings filtered out). Reading custom prefixes in guild channels requires enabling the **`MessageContent`** privileged Gateway intent in the Discord Developer Portal.
+
+## `PrefixMiddleware` & `PrefixGuards`
+
+Because core `Middleware.make` operates on Discord `Invocation`s, `conducord/prefix` provides dedicated `PrefixMiddleware.make` (operating on `PrefixInvocation`, exposing `commandName`, `matchedPrefix`, `isMentionPrefix`, `message`, `guildId`, `channelId`, `authorId`, and `rawArgs`, traced under the `conducord.prefix` span).
+
+Built-in `PrefixGuards`:
+- `PrefixGuards.guildOnly(message?)`
+- `PrefixGuards.dmOnly(message?)`
+- `PrefixGuards.ownersOnly(idsOrEffect, message?)`

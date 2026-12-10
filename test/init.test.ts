@@ -136,6 +136,9 @@ describe("conducord init", () => {
 
         expect(result.template).toBe("vps");
         expect(result.projectName).toBe("my-vps-bot");
+        expect(result.actionsManifestPath).toBe(
+          resolve(projectDir, "src/conducord.actions.gen.ts"),
+        );
 
         const expectedFiles = [
           "package.json",
@@ -151,6 +154,7 @@ describe("conducord init", () => {
           "src/routes/bot/actions/hello.tsx",
           "src/conducord.bot.gen.ts",
           "src/conducord.api.gen.ts",
+          "src/conducord.actions.gen.ts",
         ];
 
         for (const relPath of expectedFiles) {
@@ -164,6 +168,16 @@ describe("conducord init", () => {
         expect(agentsMd).toContain("BotRunner");
         expect(agentsMd).not.toContain("RuntimeBindings");
         expect(agentsMd).toContain("node_modules/conducord/llms.txt");
+        expect(agentsMd).toContain("ActionLinks");
+        expect(agentsMd).toContain("conducord.actions.gen.ts");
+        expect(agentsMd).toContain("replyUi");
+        expect(agentsMd).toContain("updateUi");
+
+        const packageJson = yield* Effect.promise(() =>
+          readFile(join(projectDir, "package.json"), "utf8"),
+        );
+
+        expect(packageJson).toContain('"conducord": "^0.4.2"');
 
         const botManifest = yield* Effect.promise(() =>
           readFile(join(projectDir, "src/conducord.bot.gen.ts"), "utf8"),
@@ -171,6 +185,13 @@ describe("conducord init", () => {
 
         expect(botManifest).toContain("./routes/bot/actions/hello");
         expect(botManifest).toContain("./routes/bot/commands/ping");
+
+        const actionsManifest = yield* Effect.promise(() =>
+          readFile(join(projectDir, "src/conducord.actions.gen.ts"), "utf8"),
+        );
+
+        expect(actionsManifest).toContain("export const ActionLinks = {");
+        expect(actionsManifest).toContain("hello:");
       }),
     );
   });
@@ -189,6 +210,9 @@ describe("conducord init", () => {
 
         expect(result.template).toBe("worker");
         expect(result.projectName).toBe("my-worker-bot");
+        expect(result.actionsManifestPath).toBe(
+          resolve(projectDir, "src/conducord.actions.gen.ts"),
+        );
 
         const expectedFiles = [
           "package.json",
@@ -205,6 +229,7 @@ describe("conducord init", () => {
           "src/routes/bot/actions/hello.tsx",
           "src/conducord.bot.gen.ts",
           "src/conducord.api.gen.ts",
+          "src/conducord.actions.gen.ts",
         ];
 
         for (const relPath of expectedFiles) {
@@ -218,6 +243,10 @@ describe("conducord init", () => {
         expect(agentsMd).toContain("RuntimeBindings");
         expect(agentsMd).not.toContain("BotRunner");
         expect(agentsMd).toContain("node_modules/conducord/llms.txt");
+        expect(agentsMd).toContain("ActionLinks");
+        expect(agentsMd).toContain("conducord.actions.gen.ts");
+        expect(agentsMd).toContain("replyUi");
+        expect(agentsMd).toContain("updateUi");
       }),
     );
   });
@@ -272,6 +301,7 @@ describe("conducord init", () => {
 
         expect(yield* fileExists(join(projectDir, "src/worker.ts"))).toBe(true);
         expect(yield* fileExists(join(projectDir, "src/conducord.bot.gen.ts"))).toBe(true);
+        expect(yield* fileExists(join(projectDir, "src/conducord.actions.gen.ts"))).toBe(true);
       }),
     );
   });

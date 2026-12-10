@@ -27,6 +27,7 @@ export interface ProjectInitResult {
   readonly filesWritten: ReadonlyArray<string>;
   readonly botManifestPath: string;
   readonly apiManifestPath: string;
+  readonly actionsManifestPath: string;
 }
 
 const EnoentErrorSchema = Schema.Struct({
@@ -184,6 +185,7 @@ export const scaffoldProject = (
       filesWritten,
       botManifestPath: generated.botManifestPath,
       apiManifestPath: generated.apiManifestPath,
+      actionsManifestPath: generated.actionsManifestPath,
     };
   });
 

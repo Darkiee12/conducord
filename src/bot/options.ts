@@ -15,7 +15,11 @@ import {
   type LocalizationMap,
 } from "effecord/model/interaction";
 import { SlashOptionValue, type SlashOptionMap } from "#bot/invocation";
-import type { CommandDescription, ValidCommandDescription } from "#bot/metadata";
+import type {
+  CommandDescription,
+  ConducordTypeError,
+  ValidCommandDescription,
+} from "#bot/metadata";
 
 export class SlashOptionError extends Data.TaggedError("SlashOptionError")<{
   readonly optionName: string;
@@ -251,7 +255,11 @@ export type AutocompleteChoiceFor<D extends AnyCommandOptionDescriptor> =
 type ValidAutocompleteChoices<
   HasAutocomplete extends boolean,
   Choices,
-> = HasAutocomplete extends true ? ([Choices] extends [undefined] ? {} : never) : {};
+> = HasAutocomplete extends true
+  ? [Choices] extends [undefined]
+    ? {}
+    : ConducordTypeError<"CommandOption cannot specify both 'autocomplete: true' and 'choices'">
+  : {};
 
 const baseOptionFields = (config: {
   readonly description: string;

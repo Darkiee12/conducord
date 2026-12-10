@@ -1,0 +1,109 @@
+---
+title: Cache (Memory & Redis)
+description: Schema-validated read-through and read-write caching with tag invalidation and Memory or Redis drivers via conducord/cache.
+---
+
+`conducord/cache` provides typed, Effect `Schema`-validated caching with automatic tag-based invalidation, fail-open resilience, and pluggable Memory or Redis backends.
+
+## Registering `CachePlugin`
+
+Add `CachePlugin.make()` to `Conducord.make({ plugins })` to provide the `CacheStore` service across your commands, actions, and services.
+
+### In-Memory Driver (Default)
+
+```ts
+import { Layer } from "effect";
+import { Conducord } from "conducord";
+import { CacheDriver, CachePlugin } from "conducord/cache";
+import { botRoutes } from "./conducord.bot.gen";
+
+const app = Conducord.make({
+  routes: botRoutes,
+  plugins: [
+    CachePlugin.make({
+      driver: CacheDriver.memory(),
+    }),
+  ],
+  appLayer: Layer.empty,
+});
+```
+
+### Redis Driver
+
+`CacheDriver.redis` accepts any Redis client matching `RedisCacheClient` (`get`, `set`, `del`, and optional `mget`), such as `ioredis` or Upstash Redis:
+
+```ts
+import Redis from "ioredis";
+import { CacheDriver, CachePlugin } from "conducord/cache";
+
+const redis = new Redis(process.env.REDIS_URL);
+
+const cachePlugin = CachePlugin.make({
+  driver: CacheDriver.redis(redis, {
+    keyPrefix: "mybot:cache",
+  }),
+});
+```
+
+## Defining Read & Read-Write Caches
+
+### `Cache.read`
+
+Define a read-through cache with a key builder, Effect `Schema`, optional `ttl` (`Duration.Input`), optional `version`, and invalidation `tags`:
+
+```ts
+import { Effect, Schema } from "effect";
+import { Cache } from "conducord/cache";
+
+const GuildConfigSchema = Schema.Struct({
+  guildId: Schema.String,
+  welcomeChannelId: Schema.NullOr(Schema.String),
+});
+
+export const guildConfigCache = Cache.read({
+  name: "guild-config",
+  version: "v1",
+  key: (guildId: string) => guildId,
+  schema: GuildConfigSchema,
+  ttl: "5 minutes",
+  tags: (guildId) => [`guild:${guildId}`],
+  read: (guildId) =>
+    Effect.succeed({
+      guildId,
+      welcomeChannelId: null,
+    }),
+});
+```
+
+### `Cache.readWrite`
+
+Use `Cache.readWrite` when mutations should automatically invalidate associated tags:
+
+```ts
+export const guildSettingsCache = Cache.readWrite({
+  name: "guild-settings",
+  key: (guildId: string) => guildId,
+  schema: GuildConfigSchema,
+  ttl: "10 minutes",
+  tags: (guildId) => [`guild:${guildId}`],
+  read: (guildId) => loadGuildConfig(guildId),
+  mutate: (input: { guildId: string; welcomeChannelId: string | null }) =>
+    saveGuildConfig(input),
+  mutationTags: (input) => [`guild:${input.guildId}`],
+});
+```
+
+### Manual Tag Invalidation
+
+Invalidate one or more tags anywhere `CacheStore` is in context:
+
+```ts
+import { Cache } from "conducord/cache";
+
+yield* Cache.invalidateTag(`guild:${guildId}`);
+yield* Cache.invalidateTags([`guild:${guildId}`, "global:stats"]);
+```
+
+## Fail-Open vs Strict Mode
+
+By default, `failOpen: true` logs `CacheStoreError` and decode mismatches as warnings and falls back to calling `read(input)` so a Redis outage never breaks your bot. Set `failOpen: false` on a cache definition to surface `CacheStoreError` and `CacheCodecError` in the Effect error channel.
