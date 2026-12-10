@@ -850,7 +850,12 @@ export const botRoutes = [
 
         const registry = yield* RouteRegistry.make([boundA, boundB, boundExplicit]);
         expect(registry.actions.size).toBe(3);
+
+        return [boundA, boundB, boundExplicit] as const;
       }),
-    );
+    ).then((routes) => {
+      const syncApp = Effect.runSync(Conducord.make({ routes, appLayer: Layer.empty }));
+      expect(syncApp.registry.actions.size).toBe(3);
+    });
   });
 });

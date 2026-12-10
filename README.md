@@ -289,7 +289,7 @@ conducord dev [--routes ./src/routes] [--out ./src] [--entry ./src/index.ts] [--
 # Hot-reload Gateway bot routes via Vite without reconnecting Discord shards + auto-sync guild commands
 conducord dev --hmr --sync-guild <GUILD_ID>
 
-# Generate split static manifests (conducord.bot.gen.ts & conducord.api.gen.ts)
+# Generate split static manifests (conducord.bot.gen.ts, conducord.api.gen.ts & conducord.actions.gen.ts)
 conducord generate --routes ./src/routes --out ./src [--watch]
 
 # Preview command sync against Discord (manifest or full ConducordApp with plugins & commandDefaults)
