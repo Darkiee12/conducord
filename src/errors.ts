@@ -11,6 +11,7 @@ export const UiValidationErrorCode = Schema.Literals([
   "INVALID_NESTING",
   "INVALID_TEXT_CHILD",
   "POLL_NOT_ALLOWED_ON_EDIT",
+  "DUPLICATE_OPTION_VALUE",
   "DUPLICATE_FILE_NAME",
   "MAX_FILES_EXCEEDED",
 ]);

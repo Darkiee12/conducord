@@ -661,9 +661,23 @@ const buildStringSelectComponent = (
     }
 
     const options: Array<SelectOption> = [];
+    const seenValues = new Set<string>();
 
     for (const [index, option] of optionNodes.entries()) {
-      options.push(yield* buildSelectOption(option, `${path}.options[${String(index)}]`));
+      const optionPath = `${path}.options[${String(index)}]`;
+
+      if (seenValues.has(option.value)) {
+        return yield* new UiValidationError({
+          code: "DUPLICATE_OPTION_VALUE",
+          path: optionPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Duplicate option value "${option.value}" in StringSelect.`,
+        });
+      }
+
+      seenValues.add(option.value);
+      options.push(yield* buildSelectOption(option, optionPath));
     }
 
     const payload: Types.Mutable<StringSelectComponent> = {

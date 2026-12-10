@@ -167,8 +167,23 @@ const serializeSelectOptions = (
 ): Effect.Effect<ReadonlyArray<SelectOption>, UiValidationError> =>
   Effect.gen(function* () {
     const out: Array<SelectOption> = [];
+    const seenValues = new Set<string>();
 
     for (const [index, option] of options.entries()) {
+      const optionPath = `${path}.options[${String(index)}]`;
+
+      if (seenValues.has(option.value)) {
+        return yield* new UiValidationError({
+          code: "DUPLICATE_OPTION_VALUE",
+          path: optionPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Duplicate option value "${option.value}" in ModalStringSelect.`,
+        });
+      }
+
+      seenValues.add(option.value);
+
       const item: Types.Mutable<SelectOption> = {
         label: option.label,
         value: option.value,
@@ -179,10 +194,7 @@ const serializeSelectOptions = (
       }
 
       if (Option.isSome(option.emoji)) {
-        item.emoji = yield* serializeModalEmoji(
-          option.emoji.value,
-          `${path}.options[${String(index)}]`,
-        );
+        item.emoji = yield* serializeModalEmoji(option.emoji.value, optionPath);
       }
 
       if (Option.isSome(option.default)) {
@@ -280,6 +292,22 @@ const resolveCheckboxGroupOptions = (
       source.push(child.part.part.option);
     }
 
+    const seenValues = new Set<string>();
+
+    for (const [index, option] of source.entries()) {
+      if (seenValues.has(option.value)) {
+        return yield* new UiValidationError({
+          code: "DUPLICATE_OPTION_VALUE",
+          path: `${path}.options[${String(index)}]`,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Duplicate option value "${option.value}" in CheckboxGroup.`,
+        });
+      }
+
+      seenValues.add(option.value);
+    }
+
     return source.map(toChoiceOption);
   });
 
@@ -310,6 +338,37 @@ const resolveRadioGroupOptions = (
       }
 
       source.push(child.part.part.option);
+    }
+
+    const seenValues = new Set<string>();
+    let defaultCount = 0;
+
+    for (const [index, option] of source.entries()) {
+      if (seenValues.has(option.value)) {
+        return yield* new UiValidationError({
+          code: "DUPLICATE_OPTION_VALUE",
+          path: `${path}.options[${String(index)}]`,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Duplicate option value "${option.value}" in RadioGroup.`,
+        });
+      }
+
+      seenValues.add(option.value);
+
+      if (Option.isSome(option.default) && option.default.value) {
+        defaultCount += 1;
+      }
+    }
+
+    if (defaultCount > 1) {
+      return yield* new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(1),
+        actual: Option.some(defaultCount),
+        message: `RadioGroup can have at most 1 default option; received ${String(defaultCount)}.`,
+      });
     }
 
     return source.map(toChoiceOption);

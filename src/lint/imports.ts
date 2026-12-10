@@ -205,6 +205,109 @@ export const extractStaticStringAttr = (
   return undefined;
 };
 
+export interface StaticValueKey {
+  readonly key: string;
+  readonly display: string;
+}
+
+const extractStaticMemberPath = (expr: ESTree.Expression): string | undefined => {
+  if (expr.type === "Identifier") {
+    return expr.name === "undefined" ? undefined : expr.name;
+  }
+
+  if (
+    expr.type === "MemberExpression" &&
+    !expr.computed &&
+    expr.property.type === "Identifier" &&
+    (expr.object.type === "Identifier" || expr.object.type === "MemberExpression")
+  ) {
+    const parent = extractStaticMemberPath(expr.object);
+
+    return parent !== undefined ? `${parent}.${expr.property.name}` : undefined;
+  }
+
+  return undefined;
+};
+
+export const extractStaticValueKeyExpr = (
+  rawExpr: ESTree.Expression,
+): StaticValueKey | undefined => {
+  const expr = unwrapExpression(rawExpr);
+
+  if (expr.type === "Literal") {
+    return typeof expr.value === "string"
+      ? { key: `lit:${expr.value}`, display: `"${expr.value}"` }
+      : undefined;
+  }
+
+  if (expr.type === "TemplateLiteral") {
+    const quasi =
+      expr.expressions.length === 0 && expr.quasis.length === 1 ? expr.quasis[0] : undefined;
+
+    const cooked = quasi?.value.cooked ?? undefined;
+
+    return cooked !== undefined ? { key: `lit:${cooked}`, display: `"${cooked}"` } : undefined;
+  }
+
+  const memberPath = extractStaticMemberPath(expr);
+
+  return memberPath !== undefined ? { key: `ref:${memberPath}`, display: memberPath } : undefined;
+};
+
+export const extractStaticValueKeyAttr = (
+  node: ESTree.JSXElement,
+  attrName: string,
+): StaticValueKey | undefined => {
+  const attr = findAttribute(node, attrName);
+
+  if (attr === undefined || attr.value === null) {
+    return undefined;
+  }
+
+  if (attr.value.type === "Literal") {
+    return typeof attr.value.value === "string"
+      ? { key: `lit:${attr.value.value}`, display: `"${attr.value.value}"` }
+      : undefined;
+  }
+
+  if (attr.value.type === "JSXExpressionContainer") {
+    return attr.value.expression.type === "JSXEmptyExpression"
+      ? undefined
+      : extractStaticValueKeyExpr(attr.value.expression);
+  }
+
+  return undefined;
+};
+
+export const extractStaticBooleanExpr = (rawExpr: ESTree.Expression): boolean | undefined => {
+  const expr = unwrapExpression(rawExpr);
+
+  return expr.type === "Literal" && typeof expr.value === "boolean" ? expr.value : undefined;
+};
+
+export const extractStaticBooleanAttr = (
+  node: ESTree.JSXElement,
+  attrName: string,
+): boolean | undefined => {
+  const attr = findAttribute(node, attrName);
+
+  if (attr === undefined) {
+    return undefined;
+  }
+
+  if (attr.value === null) {
+    return true;
+  }
+
+  if (attr.value.type === "JSXExpressionContainer") {
+    return attr.value.expression.type === "JSXEmptyExpression"
+      ? undefined
+      : extractStaticBooleanExpr(attr.value.expression);
+  }
+
+  return undefined;
+};
+
 export interface ResolvedJsxChild {
   readonly node: ESTree.JSXElement;
   readonly component: ConducordUiComponentName;

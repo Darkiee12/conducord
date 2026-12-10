@@ -540,4 +540,115 @@ describe("conducord/lint Discord bounds (proven errors vs dynamic warnings)", ()
     expect(result.exitCode).toBe(1);
     expect(errors).toHaveLength(2);
   });
+
+  it("flags duplicate option values (literals and static member refs) and multiple RadioGroup defaults", async () => {
+    const result = await lintFixture(`
+      import {
+        ActionRow,
+        CheckboxGroup,
+        CheckboxGroupOption,
+        Label,
+        Modal,
+        ModalStringSelect,
+        RadioGroup,
+        RadioGroupOption,
+        SelectOption,
+        StringSelect,
+      } from "conducord/ui";
+
+      const Constants = {
+        EVERYONE: "everyone",
+        ONLY_ME: "only_me",
+      } as const;
+
+      export const dupStringSelectLiteral = () => (
+        <ActionRow>
+          <StringSelect customId="s1">
+            <SelectOption label="A" value="same" />
+            <SelectOption label="B" value="same" />
+          </StringSelect>
+        </ActionRow>
+      );
+
+      export const dupModalSelectMemberRef = (cond: boolean) => (
+        <Modal customId="m1" title="Settings">
+          <Label label="Editors">
+            <ModalStringSelect field="editors">
+              <SelectOption label="Everyone" value={Constants.EVERYONE} />
+              <SelectOption label="Only Me" value={Constants.ONLY_ME} />
+              {cond && <SelectOption label="Everyone Again" value={Constants.EVERYONE} />}
+            </ModalStringSelect>
+          </Label>
+        </Modal>
+      );
+
+      export const dupOptionsProp = () => (
+        <ActionRow>
+          <StringSelect
+            customId="s2"
+            options={[
+              { label: "A", value: Constants.EVERYONE },
+              { label: "B", value: Constants.EVERYONE },
+            ]}
+          />
+        </ActionRow>
+      );
+
+      export const dupCheckboxAndRadio = () => (
+        <Modal customId="m2" title="Choices">
+          <Label label="CG">
+            <CheckboxGroup field="cg">
+              <CheckboxGroupOption label="One" value="x" default />
+              <CheckboxGroupOption label="Two" value="x" default />
+            </CheckboxGroup>
+          </Label>
+          <Label label="RG">
+            <RadioGroup field="rg">
+              <RadioGroupOption label="One" value="a" default />
+              <RadioGroupOption label="Two" value="b" default={true} />
+            </RadioGroup>
+          </Label>
+        </Modal>
+      );
+
+      export const validMutuallyExclusive = (cond: boolean) => (
+        <Modal customId="m3" title="Valid">
+          <Label label="Pick">
+            <ModalStringSelect field="pick">
+              {cond ? (
+                <SelectOption label="A" value={Constants.EVERYONE} />
+              ) : (
+                <SelectOption label="B" value={Constants.EVERYONE} />
+              )}
+              <SelectOption label="C" value={Constants.ONLY_ME} />
+            </ModalStringSelect>
+          </Label>
+          <Label label="RG">
+            <RadioGroup field="rg">
+              {cond ? (
+                <RadioGroupOption label="A" value="a" default />
+              ) : (
+                <RadioGroupOption label="B" value="a" default />
+              )}
+              <RadioGroupOption label="C" value="c" />
+            </RadioGroup>
+          </Label>
+        </Modal>
+      );
+    `);
+
+    const errors = result.diagnostics.filter(
+      (d) => d.code === "conducord(component-bounds)" && d.severity === "error",
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(errors).toHaveLength(5);
+    expect(errors.map((e) => e.message)).toEqual([
+      'Duplicate option value "same" in StringSelect.',
+      "Duplicate option value Constants.EVERYONE in ModalStringSelect.",
+      "Duplicate option value Constants.EVERYONE in StringSelect.",
+      'Duplicate option value "x" in CheckboxGroup.',
+      "RadioGroup can have at most 1 default option.",
+    ]);
+  });
 });

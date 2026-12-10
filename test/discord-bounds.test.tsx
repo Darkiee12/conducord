@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Option } from "effect";
 import { CustomId, type UiValidationError } from "../src/index";
 import {
   ActionRow,
@@ -16,6 +16,7 @@ import {
   MediaGalleryItem,
   Message,
   Modal,
+  ModalStringSelect,
   Poll,
   PollAnswer,
   PollQuestion,
@@ -338,5 +339,88 @@ describe("Discord runtime underflow and overflow bounds", () => {
     );
 
     expect(poll.answers).toHaveLength(10);
+  });
+
+  it("rejects duplicate option values across StringSelect, ModalStringSelect, CheckboxGroup, and RadioGroup, and multiple RadioGroup defaults", async () => {
+    const expectCode = async (
+      effect: Effect.Effect<unknown, UiValidationError>,
+      expectedCode: UiValidationError["code"],
+    ): Promise<void> => {
+      const exit = await Effect.runPromiseExit(effect);
+      expect(Exit.isFailure(exit)).toBe(true);
+
+      if (Exit.isFailure(exit)) {
+        const err = Cause.findErrorOption(exit.cause);
+        expect(Option.isSome(err) ? err.value.code : undefined).toBe(expectedCode);
+      }
+    };
+
+    await expectCode(
+      Ui.make(
+        <ActionRow>
+          <StringSelect customId={CustomId.unsafeSelect("c1:dup-str")}>
+            <SelectOption label="One" value="same" />
+            <SelectOption label="Two" value="same" />
+          </StringSelect>
+        </ActionRow>,
+      ),
+      "DUPLICATE_OPTION_VALUE",
+    );
+
+    await expectCode(
+      Ui.makeModal(
+        <Modal customId={CustomId.unsafeModal("c1:dup-ms")} title="Dup Select">
+          <Label label="Pick">
+            <ModalStringSelect field="pick">
+              <SelectOption label="A" value="dup" />
+              <SelectOption label="B" value="dup" />
+            </ModalStringSelect>
+          </Label>
+        </Modal>,
+      ),
+      "DUPLICATE_OPTION_VALUE",
+    );
+
+    await expectCode(
+      Ui.makeModal(
+        <Modal customId={CustomId.unsafeModal("c1:dup-cg")} title="Dup CG">
+          <Label label="Checks">
+            <CheckboxGroup field="cg">
+              <CheckboxGroupOption label="A" value="x" />
+              <CheckboxGroupOption label="B" value="x" />
+            </CheckboxGroup>
+          </Label>
+        </Modal>,
+      ),
+      "DUPLICATE_OPTION_VALUE",
+    );
+
+    await expectCode(
+      Ui.makeModal(
+        <Modal customId={CustomId.unsafeModal("c1:dup-rg")} title="Dup RG">
+          <Label label="Radio">
+            <RadioGroup field="rg">
+              <RadioGroupOption label="A" value="r" />
+              <RadioGroupOption label="B" value="r" />
+            </RadioGroup>
+          </Label>
+        </Modal>,
+      ),
+      "DUPLICATE_OPTION_VALUE",
+    );
+
+    await expectCode(
+      Ui.makeModal(
+        <Modal customId={CustomId.unsafeModal("c1:rg-2def")} title="Two Defaults">
+          <Label label="Radio">
+            <RadioGroup field="rg">
+              <RadioGroupOption label="A" value="a" default />
+              <RadioGroupOption label="B" value="b" default />
+            </RadioGroup>
+          </Label>
+        </Modal>,
+      ),
+      "BUILDER_VALIDATION",
+    );
   });
 });

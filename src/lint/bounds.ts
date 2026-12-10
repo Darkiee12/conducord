@@ -16,6 +16,10 @@ import {
 } from "../ui/grammar.js";
 import {
   createImportTracker,
+  extractStaticBooleanAttr,
+  extractStaticBooleanExpr,
+  extractStaticValueKeyAttr,
+  extractStaticValueKeyExpr,
   findAttribute,
   hasDefinedProp,
   recordImportDeclaration,
@@ -387,6 +391,7 @@ const countV2Children = (
 interface BoundsDiagnostic {
   readonly kind: "error" | "warn";
   readonly message: string;
+  readonly node?: ESTree.Node;
 }
 
 const evaluateBounds = (
@@ -642,6 +647,352 @@ const evaluateSingleBounds = (
   return diag !== undefined ? [diag] : [];
 };
 
+interface OptionScanState {
+  readonly seen: Set<string>;
+  defaultCount: number;
+}
+
+const cloneOptionScanState = (state: OptionScanState): OptionScanState => ({
+  seen: new Set(state.seen),
+  defaultCount: state.defaultCount,
+});
+
+const mergeExclusiveOptionScanState = (
+  target: OptionScanState,
+  left: OptionScanState,
+  right: OptionScanState,
+): void => {
+  for (const key of left.seen) {
+    target.seen.add(key);
+  }
+
+  for (const key of right.seen) {
+    target.seen.add(key);
+  }
+
+  target.defaultCount = Math.max(left.defaultCount, right.defaultCount);
+};
+
+const findObjectPropertyValue = (
+  obj: ESTree.ObjectExpression,
+  propName: string,
+): ESTree.Expression | undefined => {
+  for (const prop of obj.properties) {
+    if (prop.type !== "Property" || prop.computed) {
+      continue;
+    }
+
+    if (
+      (prop.key.type === "Identifier" && prop.key.name === propName) ||
+      (prop.key.type === "Literal" && prop.key.value === propName)
+    ) {
+      return prop.value;
+    }
+  }
+
+  return undefined;
+};
+
+const scanOptionObjectArrayExpr = (
+  expr: ESTree.Expression,
+  component: ConducordUiComponentName,
+  checkSingleDefault: boolean,
+  out: Array<BoundsDiagnostic>,
+): void => {
+  const unwrapped = unwrapExpression(expr);
+
+  if (unwrapped.type === "ConditionalExpression") {
+    scanOptionObjectArrayExpr(unwrapped.consequent, component, checkSingleDefault, out);
+    scanOptionObjectArrayExpr(unwrapped.alternate, component, checkSingleDefault, out);
+
+    return;
+  }
+
+  if (unwrapped.type !== "ArrayExpression") {
+    return;
+  }
+
+  const seen = new Set<string>();
+  let defaultCount = 0;
+
+  for (const elem of unwrapped.elements) {
+    if (elem === null || elem.type !== "ObjectExpression") {
+      continue;
+    }
+
+    const valueExpr = findObjectPropertyValue(elem, "value");
+
+    if (valueExpr !== undefined) {
+      const valueKey = extractStaticValueKeyExpr(valueExpr);
+
+      if (valueKey !== undefined) {
+        if (seen.has(valueKey.key)) {
+          out.push({
+            kind: "error",
+            node: elem,
+            message: `Duplicate option value ${valueKey.display} in ${component}.`,
+          });
+        } else {
+          seen.add(valueKey.key);
+        }
+      }
+    }
+
+    if (checkSingleDefault) {
+      const defaultExpr = findObjectPropertyValue(elem, "default");
+
+      if (defaultExpr !== undefined && extractStaticBooleanExpr(defaultExpr) === true) {
+        defaultCount += 1;
+
+        if (defaultCount > 1) {
+          out.push({
+            kind: "error",
+            node: elem,
+            message: "RadioGroup can have at most 1 default option.",
+          });
+        }
+      }
+    }
+  }
+};
+
+const scanOptionElement = (
+  tracker: ConducordImportTracker,
+  element: ESTree.JSXElement,
+  parentComponent: ConducordUiComponentName,
+  childTag: ConducordUiComponentName,
+  checkSingleDefault: boolean,
+  state: OptionScanState,
+  out: Array<BoundsDiagnostic>,
+): void => {
+  const resolved = resolveJsxElementName(tracker, element);
+
+  if (resolved === "Fragment") {
+    scanOptionChildren(
+      tracker,
+      element.children,
+      parentComponent,
+      childTag,
+      checkSingleDefault,
+      state,
+      out,
+    );
+
+    return;
+  }
+
+  if (resolved !== childTag) {
+    return;
+  }
+
+  const valueKey = extractStaticValueKeyAttr(element, "value");
+
+  if (valueKey !== undefined) {
+    if (state.seen.has(valueKey.key)) {
+      out.push({
+        kind: "error",
+        node: element,
+        message: `Duplicate option value ${valueKey.display} in ${parentComponent}.`,
+      });
+    } else {
+      state.seen.add(valueKey.key);
+    }
+  }
+
+  if (checkSingleDefault && extractStaticBooleanAttr(element, "default") === true) {
+    state.defaultCount += 1;
+
+    if (state.defaultCount > 1) {
+      out.push({
+        kind: "error",
+        node: element,
+        message: "RadioGroup can have at most 1 default option.",
+      });
+    }
+  }
+};
+
+const scanOptionExpression = (
+  tracker: ConducordImportTracker,
+  expr: ESTree.Expression,
+  parentComponent: ConducordUiComponentName,
+  childTag: ConducordUiComponentName,
+  checkSingleDefault: boolean,
+  state: OptionScanState,
+  out: Array<BoundsDiagnostic>,
+): void => {
+  const unwrapped = unwrapExpression(expr);
+
+  if (unwrapped.type === "JSXElement") {
+    scanOptionElement(
+      tracker,
+      unwrapped,
+      parentComponent,
+      childTag,
+      checkSingleDefault,
+      state,
+      out,
+    );
+  } else if (unwrapped.type === "JSXFragment") {
+    scanOptionChildren(
+      tracker,
+      unwrapped.children,
+      parentComponent,
+      childTag,
+      checkSingleDefault,
+      state,
+      out,
+    );
+  } else if (unwrapped.type === "ArrayExpression") {
+    for (const elem of unwrapped.elements) {
+      if (elem !== null && elem.type !== "SpreadElement") {
+        scanOptionExpression(
+          tracker,
+          elem,
+          parentComponent,
+          childTag,
+          checkSingleDefault,
+          state,
+          out,
+        );
+      }
+    }
+  } else if (unwrapped.type === "LogicalExpression") {
+    if (unwrapped.operator === "&&") {
+      scanOptionExpression(
+        tracker,
+        unwrapped.right,
+        parentComponent,
+        childTag,
+        checkSingleDefault,
+        state,
+        out,
+      );
+    } else {
+      const leftState = cloneOptionScanState(state);
+      const rightState = cloneOptionScanState(state);
+
+      scanOptionExpression(
+        tracker,
+        unwrapped.left,
+        parentComponent,
+        childTag,
+        checkSingleDefault,
+        leftState,
+        out,
+      );
+      scanOptionExpression(
+        tracker,
+        unwrapped.right,
+        parentComponent,
+        childTag,
+        checkSingleDefault,
+        rightState,
+        out,
+      );
+      mergeExclusiveOptionScanState(state, leftState, rightState);
+    }
+  } else if (unwrapped.type === "ConditionalExpression") {
+    const leftState = cloneOptionScanState(state);
+    const rightState = cloneOptionScanState(state);
+
+    scanOptionExpression(
+      tracker,
+      unwrapped.consequent,
+      parentComponent,
+      childTag,
+      checkSingleDefault,
+      leftState,
+      out,
+    );
+    scanOptionExpression(
+      tracker,
+      unwrapped.alternate,
+      parentComponent,
+      childTag,
+      checkSingleDefault,
+      rightState,
+      out,
+    );
+    mergeExclusiveOptionScanState(state, leftState, rightState);
+  }
+};
+
+const scanOptionChildren = (
+  tracker: ConducordImportTracker,
+  children: ReadonlyArray<ESTree.JSXChild>,
+  parentComponent: ConducordUiComponentName,
+  childTag: ConducordUiComponentName,
+  checkSingleDefault: boolean,
+  state: OptionScanState,
+  out: Array<BoundsDiagnostic>,
+): void => {
+  for (const child of children) {
+    if (child.type === "JSXElement") {
+      scanOptionElement(tracker, child, parentComponent, childTag, checkSingleDefault, state, out);
+    } else if (child.type === "JSXFragment") {
+      scanOptionChildren(
+        tracker,
+        child.children,
+        parentComponent,
+        childTag,
+        checkSingleDefault,
+        state,
+        out,
+      );
+    } else if (
+      child.type === "JSXExpressionContainer" &&
+      child.expression.type !== "JSXEmptyExpression"
+    ) {
+      scanOptionExpression(
+        tracker,
+        child.expression,
+        parentComponent,
+        childTag,
+        checkSingleDefault,
+        state,
+        out,
+      );
+    }
+  }
+};
+
+const checkChoiceOptionIntegrity = (
+  tracker: ConducordImportTracker,
+  node: ESTree.JSXElement,
+  component: ConducordUiComponentName,
+  childTag: ConducordUiComponentName,
+  checkSingleDefault: boolean,
+): ReadonlyArray<BoundsDiagnostic> => {
+  const out: Array<BoundsDiagnostic> = [];
+  const hasProp = hasDefinedProp(node, "options");
+  const hasChildren = hasAnyMeaningfulChildren(node.children);
+
+  if (hasProp && hasChildren) {
+    return out;
+  }
+
+  if (hasProp) {
+    const attr = findAttribute(node, "options");
+
+    if (
+      attr !== undefined &&
+      attr.value !== null &&
+      attr.value.type === "JSXExpressionContainer" &&
+      attr.value.expression.type !== "JSXEmptyExpression"
+    ) {
+      scanOptionObjectArrayExpr(attr.value.expression, component, checkSingleDefault, out);
+    }
+
+    return out;
+  }
+
+  const state: OptionScanState = { seen: new Set(), defaultCount: 0 };
+  scanOptionChildren(tracker, node.children, component, childTag, checkSingleDefault, state, out);
+
+  return out;
+};
+
 const checkSelectOrCollectionBounds = (
   tracker: ConducordImportTracker,
   node: ESTree.JSXElement,
@@ -660,15 +1011,18 @@ const checkSelectOrCollectionBounds = (
   }
 
   if (component === "StringSelect" || component === "ModalStringSelect") {
-    return checkPropOrChildrenBounds(
-      tracker,
-      node,
-      `${component} options`,
-      "options",
-      "SelectOption",
-      1,
-      25,
-    );
+    return [
+      ...checkPropOrChildrenBounds(
+        tracker,
+        node,
+        `${component} options`,
+        "options",
+        "SelectOption",
+        1,
+        25,
+      ),
+      ...checkChoiceOptionIntegrity(tracker, node, component, "SelectOption", false),
+    ];
   }
 
   if (ENTITY_SELECT_COMPONENTS.has(component)) {
@@ -684,27 +1038,33 @@ const checkSelectOrCollectionBounds = (
   }
 
   if (component === "CheckboxGroup") {
-    return checkPropOrChildrenBounds(
-      tracker,
-      node,
-      "CheckboxGroup options",
-      "options",
-      "CheckboxGroupOption",
-      1,
-      10,
-    );
+    return [
+      ...checkPropOrChildrenBounds(
+        tracker,
+        node,
+        "CheckboxGroup options",
+        "options",
+        "CheckboxGroupOption",
+        1,
+        10,
+      ),
+      ...checkChoiceOptionIntegrity(tracker, node, component, "CheckboxGroupOption", false),
+    ];
   }
 
   if (component === "RadioGroup") {
-    return checkPropOrChildrenBounds(
-      tracker,
-      node,
-      "RadioGroup options",
-      "options",
-      "RadioGroupOption",
-      2,
-      10,
-    );
+    return [
+      ...checkPropOrChildrenBounds(
+        tracker,
+        node,
+        "RadioGroup options",
+        "options",
+        "RadioGroupOption",
+        2,
+        10,
+      ),
+      ...checkChoiceOptionIntegrity(tracker, node, component, "RadioGroupOption", true),
+    ];
   }
 
   return [];
@@ -795,7 +1155,7 @@ const makeBoundsRule = (
               if (diag.kind === targetKind) {
                 yield* ctx.report(
                   Diagnostic.make({
-                    node,
+                    node: diag.node ?? node,
                     message: diag.message,
                   }),
                 );
