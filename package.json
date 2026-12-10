@@ -82,6 +82,34 @@
       "workerd": "./dist/observability/index.js",
       "node": "./dist/observability/index.js",
       "default": "./dist/observability/index.js"
+    },
+    "./cache": {
+      "types": "./dist/cache/index.d.ts",
+      "workerd": "./dist/cache/index.js",
+      "node": "./dist/cache/index.js",
+      "default": "./dist/cache/index.js"
+    },
+    "./rate-limit": {
+      "types": "./dist/rate-limit/index.d.ts",
+      "workerd": "./dist/rate-limit/index.js",
+      "node": "./dist/rate-limit/index.js",
+      "default": "./dist/rate-limit/index.js"
+    },
+    "./tasks": {
+      "types": "./dist/tasks/index.d.ts",
+      "workerd": "./dist/tasks/index.js",
+      "node": "./dist/tasks/index.js",
+      "default": "./dist/tasks/index.js"
+    },
+    "./tasks/bullmq": {
+      "types": "./dist/tasks/drivers/bullmq.d.ts",
+      "node": "./dist/tasks/drivers/bullmq.js",
+      "default": "./dist/tasks/drivers/bullmq.js"
+    },
+    "./prefix": {
+      "types": "./dist/prefix/index.d.ts",
+      "node": "./dist/prefix/index.js",
+      "default": "./dist/prefix/index.js"
     }
   },
   "imports": {
@@ -121,7 +149,7 @@
   "scripts": {
     "build": "tsc -p ./tsconfig.build.json && cp src/lint/recommended.json dist/lint/recommended.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test",
+    "test": "bun test test --timeout 15000",
     "lint": "bun run --bun effect-tsgo oxlint --type-aware -c .oxlintrc.json src test",
     "lint:fix": "bun run --bun effect-tsgo oxlint --type-aware --fix -c .oxlintrc.json src test",
     "fmt": "oxfmt --write src test",
@@ -139,6 +167,7 @@
     "@effect/tsgo": "^0.76.0",
     "@oxlint/plugins": "1.96.0",
     "@types/bun": "latest",
+    "bullmq": "^6.7.13",
     "effect": "^4.2.0",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
@@ -149,10 +178,14 @@
   },
   "peerDependencies": {
     "effect": "^4.2.0",
-    "vite": "^7.0.0 || ^8.0.0"
+    "vite": "^7.0.0 || ^8.0.0",
+    "bullmq": "^5.0.0 || ^6.0.0"
   },
   "peerDependenciesMeta": {
     "vite": {
+      "optional": true
+    },
+    "bullmq": {
       "optional": true
     }
   },

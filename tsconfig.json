@@ -1,26 +1,50 @@
 {
   "$schema": "./node_modules/@effect/tsgo/schema.json",
   "compilerOptions": {
-    "lib": ["ESNext"],
+    "lib": [
+      "ESNext"
+    ],
     "target": "ESNext",
     "module": "Preserve",
     "moduleDetection": "force",
     "jsx": "react-jsx",
     "jsxImportSource": "conducord/ui",
     "paths": {
-      "conducord/ui": ["./src/ui/index.ts"],
-      "conducord/ui/*": ["./src/ui/*"],
-      "#app": ["./src/app.ts"],
-      "#errors": ["./src/errors.ts"],
-      "#registry": ["./src/registry.ts"],
-      "#observability": ["./src/observability/index.ts"],
-      "#bot/*": ["./src/bot/*.ts"],
-      "#custom-id/*": ["./src/custom-id/*.ts"],
-      "#runtime/*": ["./src/runtime/*.ts"],
-      "#ui/*": ["./src/ui/*.ts"]
+      "conducord/ui": [
+        "./src/ui/index.ts"
+      ],
+      "conducord/ui/*": [
+        "./src/ui/*"
+      ],
+      "#app": [
+        "./src/app.ts"
+      ],
+      "#errors": [
+        "./src/errors.ts"
+      ],
+      "#registry": [
+        "./src/registry.ts"
+      ],
+      "#observability": [
+        "./src/observability/index.ts"
+      ],
+      "#bot/*": [
+        "./src/bot/*.ts"
+      ],
+      "#custom-id/*": [
+        "./src/custom-id/*.ts"
+      ],
+      "#runtime/*": [
+        "./src/runtime/*.ts"
+      ],
+      "#ui/*": [
+        "./src/ui/*.ts"
+      ]
     },
     "allowJs": true,
-    "types": ["bun"],
+    "types": [
+      "bun"
+    ],
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
@@ -61,5 +85,8 @@
       }
     ]
   },
-  "exclude": ["dist"]
+  "exclude": [
+    "dist",
+    "website"
+  ]
 }

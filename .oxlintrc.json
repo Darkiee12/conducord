@@ -1,7 +1,15 @@
 {
   "$schema": "./node_modules/@effect/tsgo/oxlint-schema.json",
-  "extends": ["./node_modules/@effect/tsgo/oxlint-presets/recommended.json"],
-  "plugins": ["typescript", "unicorn", "oxc", "effecttsgo", "eslint"],
+  "extends": [
+    "./node_modules/@effect/tsgo/oxlint-presets/recommended.json"
+  ],
+  "plugins": [
+    "typescript",
+    "unicorn",
+    "oxc",
+    "effecttsgo",
+    "eslint"
+  ],
   "options": {
     "typeAware": true
   },
@@ -24,7 +32,8 @@
     ".pi/**",
     ".roo/**",
     ".windsurf/**",
-    "tools/oxlint/anti-slop/**"
+    "tools/oxlint/anti-slop/**",
+    "website/**"
   ],
   "jsPlugins": [
     {
@@ -62,12 +71,23 @@
     "typescript/no-base-to-string": "error",
     "eslint/eqeqeq": "error",
     "eslint/no-console": "error",
-    "eslint/complexity": ["error", 20],
-    "eslint/max-depth": ["error", 4],
+    "eslint/complexity": [
+      "error",
+      20
+    ],
+    "eslint/max-depth": [
+      "error",
+      4
+    ],
     "eslint/no-warning-comments": [
       "error",
       {
-        "terms": ["todo", "fixme", "hack", "xxx"]
+        "terms": [
+          "todo",
+          "fixme",
+          "hack",
+          "xxx"
+        ]
       }
     ],
     "anti-slop/no-array-filter-map": "error",
@@ -96,13 +116,19 @@
   },
   "overrides": [
     {
-      "files": ["test/**/*.test.ts", "test/**/*.test.tsx"],
+      "files": [
+        "test/**/*.test.ts",
+        "test/**/*.test.tsx"
+      ],
       "rules": {
         "effecttsgo/strict-effect-provide": "off"
       }
     },
     {
-      "files": ["src/client/index.ts", "src/lint/**/*.ts"],
+      "files": [
+        "src/client/index.ts",
+        "src/lint/**/*.ts"
+      ],
       "rules": {
         "anti-slop/no-runtime-typeof": "off"
       }
