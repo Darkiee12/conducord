@@ -10,6 +10,11 @@ export default defineConfig({
       title: "Conducord",
       description:
         "Effect v4-native, full-stack Discord framework for Cloudflare Workers and Bun/Node VPS deployments.",
+      favicon: "/favicon.svg",
+      logo: {
+        src: "./src/assets/conducord-logo.svg",
+      },
+      customCss: ["./src/styles/custom.css"],
       social: [
         {
           icon: "github",

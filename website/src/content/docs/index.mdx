@@ -4,34 +4,50 @@ description: Effect v4-native, full-stack Discord framework for Cloudflare Worke
 template: splash
 hero:
   tagline: One typed Effect v4 application model for Cloudflare Workers HTTP bots and long-running Bun/Node Gateway deployments.
+  image:
+    file: ../../assets/conducord-logo.svg
+    alt: Conducord logo
   actions:
     - text: Get Started
       link: /conducord/getting-started/quickstart/
       icon: right-arrow
+    - text: AI Agents (llms.txt)
+      link: /conducord/operations/ai-agents/
+      icon: document
+      variant: secondary
     - text: GitHub
       link: https://github.com/Darkiee12/conducord
       icon: external
       variant: minimal
 ---
 
-import { Card, CardGrid } from "@astrojs/starlight/components";
+import { Badge, Card, CardGrid, TabItem, Tabs } from "@astrojs/starlight/components";
+
+<Badge text="v0.4.2" variant="tip" /> <Badge text="Effect v4.2+" variant="note" /> <Badge text="Workers + Bun/Node" variant="default" />
 
 ## Scaffold in Seconds
 
-```bash
-bunx conducord init .
-```
-
-Or pass flags for non-interactive setup in CI or coding agents:
-
-```bash
-bunx conducord init my-bot --template vps --yes
-bunx conducord init my-worker-bot --template worker --yes
-```
+<Tabs>
+  <TabItem label="Interactive">
+    ```bash
+    bunx conducord init .
+    ```
+  </TabItem>
+  <TabItem label="Bun / Node VPS">
+    ```bash
+    bunx conducord init my-bot --template vps --yes
+    ```
+  </TabItem>
+  <TabItem label="Cloudflare Worker">
+    ```bash
+    bunx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+</Tabs>
 
 ## Why Conducord?
 
-<CardGrid>
+<CardGrid stagger>
   <Card title="Dual-Runtime Architecture" icon="rocket">
     Write commands, actions, and middleware once. Deploy to serverless Cloudflare Workers via
     `WorkerHandler` or long-running Bun/Node VPS via `BotRunner` with Vite Gateway HMR.
