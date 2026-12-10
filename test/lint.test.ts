@@ -132,11 +132,16 @@ describe("conducord/lint", () => {
     expect(defaultPlugin).toBe(conducordLintPlugin);
     expect(conducordLintPlugin.meta.name).toBe("conducord");
     expect(Object.keys(conducordLintPlugin.rules).sort()).toEqual([
+      "component-bounds",
+      "dynamic-component-bounds",
       "max-action-row-children",
       "max-top-level-rows",
       "no-duplicate-static-custom-id",
       "no-invalid-child",
       "no-v2-with-content",
+      "valid-modal-label",
+      "valid-responder-root",
+      "valid-text-slot",
     ]);
     expect(recommendedRules).toEqual({
       "conducord/no-invalid-child": "error",
@@ -144,7 +149,21 @@ describe("conducord/lint", () => {
       "conducord/max-top-level-rows": "error",
       "conducord/no-v2-with-content": "error",
       "conducord/no-duplicate-static-custom-id": "error",
+      "conducord/valid-text-slot": "error",
+      "conducord/valid-modal-label": "error",
+      "conducord/valid-responder-root": "error",
+      "conducord/component-bounds": "error",
+      "conducord/dynamic-component-bounds": "warn",
     });
+    expect(
+      conducordLintPlugin.configs.recommended.rules["conducord/dynamic-component-bounds"],
+    ).toBe("warn");
+    expect(conducordLintPlugin.configs.recommended.jsPlugins).toEqual([
+      { name: "conducord", specifier: "conducord/lint" },
+    ]);
+    expect(Object.keys(conducordLintPlugin.configs.recommended.rules).sort()).toEqual(
+      Object.keys(recommendedRules).sort(),
+    );
   });
 
   describe("conducord/no-invalid-child", () => {
@@ -310,7 +329,7 @@ describe("conducord/lint", () => {
 
         export const singleBranch = (cond: boolean) => (
           <ActionRow>
-            {cond ? <Button customId="x" label="X" /> : <StringSelect customId="y" options={[]} />}
+            {cond ? <Button customId="x" label="X" /> : <StringSelect customId="y" options={[{ label: "A", value: "a" }]} />}
           </ActionRow>
         );
 
@@ -624,6 +643,119 @@ describe("conducord/lint", () => {
 
       expect(result.diagnostics).toEqual([]);
       expect(result.exitCode).toBe(0);
+    });
+  });
+
+  describe("conducord/valid-text-slot", () => {
+    it("flags invalid text elements in rich/inline slots and any UI element in plain-text props", async () => {
+      const result = await lintFixture(`
+        import {
+          Button,
+          CodeBlock,
+          Embed,
+          EmbedField,
+          EmbedTitle,
+          Format,
+          Mention,
+          Message,
+          Timestamp,
+        } from "conducord/ui";
+
+        export const badContent = () => <Message content={<Button customId="b1" label="Bad" />} />;
+        export const badLabel = () => <Button customId="b2" label={<Format bold>Nope</Format>} />;
+        export const badField = () => <EmbedField name="x" value={<Button customId="b3" label="No" />} />;
+        export const badTitleLink = () => (
+          <Embed>
+            <EmbedTitle>
+              <Format link="https://example.com">Nope</Format>
+            </EmbedTitle>
+          </Embed>
+        );
+        export const badTitlePropMention = () => <Embed title={<Mention target="here" />} />;
+        export const badFieldNameCodeBlock = () => <EmbedField name={<CodeBlock>x</CodeBlock>} value="y" />;
+        export const okRich = () => (
+          <Message
+            content={
+              <>
+                <Format bold>Good</Format> <Mention target="here" /> <Timestamp value={1700000000} />{" "}
+                <CodeBlock language="ts">const x = 1;</CodeBlock>
+              </>
+            }
+          >
+            <Embed>
+              <EmbedTitle>
+                Title <Format code>v1</Format>
+              </EmbedTitle>
+              <EmbedField name={<Format bold>Key</Format>} value="Value" />
+            </Embed>
+          </Message>
+        );
+      `);
+
+      const codes = diagnosticCodes(result).filter((code) => code === "conducord(valid-text-slot)");
+
+      expect(codes).toHaveLength(6);
+    });
+  });
+
+  describe("conducord/valid-modal-label", () => {
+    it("flags empty Label and Label with >1 modal controls, and allows 1 control or ternary", async () => {
+      const result = await lintFixture(`
+        import { Label, Modal, ParagraphInput, ShortInput } from "conducord/ui";
+
+        export const badLabels = () => (
+          <Modal customId="m1" title="Form">
+            <Label label="Empty" />
+            <Label label="TooMany">
+              <ShortInput field="a" />
+              <ParagraphInput field="b" />
+            </Label>
+          </Modal>
+        );
+
+        export const okLabels = (long: boolean) => (
+          <Modal customId="m2" title="Form">
+            <Label label="Single">
+              {long ? <ParagraphInput field="a" /> : <ShortInput field="b" />}
+            </Label>
+          </Modal>
+        );
+      `);
+
+      const codes = diagnosticCodes(result).filter(
+        (code) => code === "conducord(valid-modal-label)",
+      );
+
+      expect(codes).toHaveLength(2);
+    });
+  });
+
+  describe("conducord/valid-responder-root", () => {
+    it("flags mismatched message/modal roots and Poll on editReplyUi/updateUi", async () => {
+      const result = await lintFixture(`
+        import { Message, Modal, Poll, PollAnswer, PollQuestion, Ui } from "conducord/ui";
+
+        export const badCalls = (responder: any) => {
+          responder.replyUi(<Modal customId="m1" title="Nope" />);
+          responder.modalUi(<Message content="Nope" />);
+          responder.editReplyUi(
+            <Message>
+              <Poll>
+                <PollQuestion text="Q" />
+                <PollAnswer text="A" />
+              </Poll>
+            </Message>,
+          );
+          Ui.makeModal(<Message content="Nope" />);
+          Ui.make(<Message content="Ok" />);
+        };
+      `);
+
+      const codes = diagnosticCodes(result).filter(
+        (code) => code === "conducord(valid-responder-root)",
+      );
+
+      expect(codes).toHaveLength(4);
     });
   });
 });

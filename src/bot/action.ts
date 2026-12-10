@@ -1,13 +1,4 @@
-import {
-  Array as Arr,
-  Data,
-  Effect,
-  type Layer,
-  Match,
-  Option,
-  Record as EffectRecord,
-  Schema,
-} from "effect";
+import { Array as Arr, Brand, Data, Effect, type Layer, Match, Option, Schema } from "effect";
 import { ModalFields } from "effecord/interactions";
 import type { ChannelId } from "effecord/model/channel";
 import type {
@@ -44,6 +35,19 @@ import {
   type SelectCustomId,
   type SelectKind,
 } from "#custom-id/codec";
+import {
+  ModalField,
+  buildModalFieldHandles,
+  extractDeclaredModalFields,
+  type ModalFieldDescriptor,
+  type ModalFieldHandles,
+  type ModalFieldOptions,
+  type ModalFieldValueFor,
+  type ModalFieldValues,
+  type ModalFieldsInput,
+  type ModalFieldsRecord,
+} from "#bot/modal-field";
+import type { ModalFieldHandle, ModalFieldKind } from "#bot/ui-protocol";
 import { CustomIdDecodeError, StaleInteractionError, type CustomIdOverflowError } from "#errors";
 
 export type ActionParamValue = string | number | boolean;
@@ -74,12 +78,17 @@ export type SelectValuesFor<Kind extends SelectKind> = Kind extends "string"
           ? ReadonlyArray<typeof SnowflakeSchema.Type>
           : never;
 
-export type ModalFieldHandles<Fields extends ReadonlyArray<string>> = {
-  readonly [K in Fields[number]]: K;
-};
-
-export type ModalFieldValues<Fields extends ReadonlyArray<string>> = {
-  readonly [K in Fields[number]]: string;
+export {
+  ModalField,
+  type ModalFieldDescriptor,
+  type ModalFieldHandle,
+  type ModalFieldHandles,
+  type ModalFieldKind,
+  type ModalFieldOptions,
+  type ModalFieldValueFor,
+  type ModalFieldValues,
+  type ModalFieldsInput,
+  type ModalFieldsRecord,
 };
 
 export type ComponentInvocationValue = Extract<
@@ -109,7 +118,7 @@ export interface SelectActionHandlerContext<
 
 export interface ModalActionHandlerContext<
   Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
-  Fields extends ReadonlyArray<string> = readonly [],
+  Fields extends ModalFieldsInput = readonly [],
 > {
   readonly interaction: ModalSubmitInteraction;
   readonly invocation: ModalInvocationValue;
@@ -148,7 +157,7 @@ export interface ModalActionRouteDefinition<
   R = never,
   Params = never,
   AckR = never,
-  Fields extends ReadonlyArray<string> = readonly [],
+  Fields extends ModalFieldsInput = readonly [],
 > extends ActionRouteDefinition<E, R, Params, AckR, ModalCustomId> {
   readonly fields: ModalFieldHandles<Fields>;
 }
@@ -275,48 +284,6 @@ const extractSelectValues = <Kind extends SelectKind>(
 ): Effect.Effect<SelectValuesFor<Kind>, StaleInteractionError> =>
   SELECT_VALUE_EXTRACTORS[kind](interaction, routeKey);
 
-function buildModalFieldHandles<const Fields extends ReadonlyArray<string>>(
-  fields: Option.Option<Fields>,
-): ModalFieldHandles<Fields>;
-function buildModalFieldHandles(
-  fields: Option.Option<ReadonlyArray<string>>,
-): Record<string, string> {
-  return Option.match(fields, {
-    onNone: () => EffectRecord.empty<string, string>(),
-    onSome: (keys) => EffectRecord.fromIterableWith(keys, (key) => [key, key]),
-  });
-}
-
-function extractDeclaredModalFields<const Fields extends ReadonlyArray<string>>(
-  declared: Option.Option<Fields>,
-  modalFields: ModalFields,
-  routeKey: string,
-): Effect.Effect<ModalFieldValues<Fields>, StaleInteractionError>;
-function extractDeclaredModalFields(
-  declared: Option.Option<ReadonlyArray<string>>,
-  modalFields: ModalFields,
-  routeKey: string,
-): Effect.Effect<Record<string, string>, StaleInteractionError> {
-  return Option.match(declared, {
-    onNone: () => Effect.succeed(EffectRecord.empty<string, string>()),
-    onSome: (keys) =>
-      Effect.forEach(keys, (key) =>
-        Option.match(modalFields.getText(key), {
-          onNone: () =>
-            Effect.fail(
-              new StaleInteractionError({
-                routeKey,
-                expected: `modal:field:${key}`,
-                actual: "missing_or_non_text_field",
-                reason: `Expected text input field "${key}" in modal submission.`,
-              }),
-            ),
-          onSome: (value) => Effect.succeed([key, value] as const),
-        }),
-      ).pipe(Effect.map(EffectRecord.fromEntries)),
-  });
-}
-
 export interface BaseActionMakeOptions<
   Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
   Policy extends AckPolicy,
@@ -367,7 +334,7 @@ export interface SelectActionMakeOptions<
 
 export interface ModalActionMakeOptions<
   Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
-  Fields extends ReadonlyArray<string>,
+  Fields extends ModalFieldsInput,
   Policy extends AckPolicy,
   AckE,
   AckR,
@@ -382,6 +349,85 @@ export interface ModalActionMakeOptions<
     context: ModalActionHandlerContext<Params, Fields>,
   ) => Effect.Effect<void, E, R>;
 }
+
+interface ActionPathState {
+  current: string;
+  readonly isExplicit: boolean;
+  readonly explicitId: Option.Option<string>;
+}
+
+const actionPathStates = new WeakMap<object, ActionPathState>();
+const explicitActionRouteKeys = new Map<string, string>();
+
+type AnyActionCustomIdBrand = ButtonCustomId &
+  ModalCustomId &
+  SelectCustomId<"string"> &
+  SelectCustomId<"user"> &
+  SelectCustomId<"role"> &
+  SelectCustomId<"channel"> &
+  SelectCustomId<"mentionable">;
+
+const brandAnyActionCustomId = Brand.nominal<AnyActionCustomIdBrand>();
+
+export type ActionLinkFn<T> = T extends {
+  readonly customId: (params: infer Params) => Effect.Effect<infer Id, infer _E>;
+}
+  ? Params extends ReadonlyArray<ActionParamValue>
+    ? (...params: Params) => Id
+    : never
+  : never;
+
+function makeActionLink<T>(normalizedPath: string, hashedKey: string): ActionLinkFn<T>;
+function makeActionLink(
+  normalizedPath: string,
+  hashedKey: string,
+): (...params: ReadonlyArray<ActionParamValue>) => AnyActionCustomIdBrand {
+  return (...params) => {
+    const resolvedKey = explicitActionRouteKeys.get(normalizedPath) ?? hashedKey;
+
+    return brandAnyActionCustomId(
+      Effect.runSync(
+        encodeCustomId(
+          resolvedKey,
+          params.map((param) => String(param)),
+        ),
+      ),
+    );
+  };
+}
+
+const makeActionRouteKey = (
+  id: Option.Option<string>,
+  pathState: ActionPathState,
+): Effect.Effect<string> =>
+  Effect.suspend(() =>
+    Option.match(id, {
+      onNone: () => hashRoutePath(pathState.current),
+      onSome: (explicitId) => Effect.succeed(explicitId),
+    }),
+  );
+
+const bindActionPath = <const T extends { readonly kind: string }>(route: T, path: string): T => {
+  const state = actionPathStates.get(route);
+
+  if (state === undefined) {
+    return route;
+  }
+
+  if (Option.isSome(state.explicitId)) {
+    explicitActionRouteKeys.set(path, state.explicitId.value);
+  }
+
+  if (state.isExplicit) {
+    return route;
+  }
+
+  state.current = path;
+  const bound = { ...route, routePath: path };
+  actionPathStates.set(bound, state);
+
+  return bound;
+};
 
 function makeButtonAction<
   const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
@@ -436,10 +482,13 @@ function makeButtonAction<
   const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
   const partitioned = partitionMiddlewareByPhase(middleware);
 
-  const routeKey: Effect.Effect<string> = Option.match(id, {
-    onNone: () => hashRoutePath(routePath),
-    onSome: (explicitId) => Effect.succeed(explicitId),
-  });
+  const pathState: ActionPathState = {
+    current: routePath,
+    isExplicit: config.routePath !== undefined || config.id !== undefined,
+    explicitId: id,
+  };
+
+  const routeKey = makeActionRouteKey(id, pathState);
 
   const customId = (
     params: InferActionParams<Params>,
@@ -497,7 +546,13 @@ function makeButtonAction<
     );
   };
 
-  return {
+  const route: ActionRouteDefinition<
+    E | AckE | MwE,
+    Exclude<R | MwR, AllResponders>,
+    InferActionParams<Params>,
+    AckR,
+    ButtonCustomId
+  > = {
     kind: "ActionRoute",
     actionKind: ActionKind.Button(),
     id,
@@ -509,6 +564,10 @@ function makeButtonAction<
     customId,
     execute,
   };
+
+  actionPathStates.set(route, pathState);
+
+  return route;
 }
 
 function makeSelectAction<
@@ -566,10 +625,13 @@ function makeSelectAction<
   const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
   const partitioned = partitionMiddlewareByPhase(middleware);
 
-  const routeKey: Effect.Effect<string> = Option.match(id, {
-    onNone: () => hashRoutePath(routePath),
-    onSome: (explicitId) => Effect.succeed(explicitId),
-  });
+  const pathState: ActionPathState = {
+    current: routePath,
+    isExplicit: config.routePath !== undefined || config.id !== undefined,
+    explicitId: id,
+  };
+
+  const routeKey = makeActionRouteKey(id, pathState);
 
   const customId = (
     params: InferActionParams<Params>,
@@ -631,7 +693,13 @@ function makeSelectAction<
     );
   };
 
-  return {
+  const route: ActionRouteDefinition<
+    E | AckE | MwE,
+    Exclude<R | MwR, AllResponders>,
+    InferActionParams<Params>,
+    AckR,
+    SelectCustomId<Kind>
+  > = {
     kind: "ActionRoute",
     actionKind: ActionKind.Select({ kind: config.kind }),
     id,
@@ -643,11 +711,15 @@ function makeSelectAction<
     customId,
     execute,
   };
+
+  actionPathStates.set(route, pathState);
+
+  return route;
 }
 
 function makeModalAction<
   const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
-  const Fields extends ReadonlyArray<string> = readonly [],
+  const Fields extends ModalFieldsInput = readonly [],
   Policy extends AckPolicy = "DeferEphemeral",
   AckE = never,
   AckR = never,
@@ -670,7 +742,7 @@ function makeModalAction<
 >;
 function makeModalAction<
   const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
-  const Fields extends ReadonlyArray<string>,
+  const Fields extends ModalFieldsInput,
   Policy extends AckPolicy,
   AckE,
   AckR,
@@ -702,10 +774,13 @@ function makeModalAction<
   const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
   const partitioned = partitionMiddlewareByPhase(middleware);
 
-  const routeKey: Effect.Effect<string> = Option.match(id, {
-    onNone: () => hashRoutePath(routePath),
-    onSome: (explicitId) => Effect.succeed(explicitId),
-  });
+  const pathState: ActionPathState = {
+    current: routePath,
+    isExplicit: config.routePath !== undefined || config.id !== undefined,
+    explicitId: id,
+  };
+
+  const routeKey = makeActionRouteKey(id, pathState);
 
   const customId = (
     params: InferActionParams<Params>,
@@ -770,7 +845,13 @@ function makeModalAction<
     );
   };
 
-  return {
+  const route: ModalActionRouteDefinition<
+    E | AckE | MwE,
+    Exclude<R | MwR, AllResponders>,
+    InferActionParams<Params>,
+    AckR,
+    Fields
+  > = {
     kind: "ActionRoute",
     actionKind: ActionKind.Modal(),
     id,
@@ -783,10 +864,16 @@ function makeModalAction<
     fields: fieldHandles,
     execute,
   };
+
+  actionPathStates.set(route, pathState);
+
+  return route;
 }
 
 export const Action = {
   button: makeButtonAction,
   select: makeSelectAction,
   modal: makeModalAction,
+  bindPath: bindActionPath,
+  link: makeActionLink,
 } as const;

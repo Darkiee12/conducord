@@ -7,10 +7,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.4.1] - 2026-12-10
 
 ### Added
-- **Invocation Locales & Effectful `onError`**: Exposed `locale` and `guildLocale` on interaction invocations and allowed `onError` handlers to return `Effect`s with service dependencies.
-- **Worker `scheduled` Hook**: Added Cloudflare Workers `scheduled` handler support on `WorkerHandler.make`.
-- **GitHub Release Tarball (`.tgz`) Distribution**: Updated `.github/workflows/release.yml` to run `bun pm pack` and attach `conducord-<version>.tgz` (with prebuilt `dist/*.js`, `dist/*.d.ts`, and `dist/lint/recommended.json`) directly to GitHub Releases so consumers can install without npm or local build steps.
-- **Repository Agent Guide**: Added `AGENTS.md` for contributor and coding-agent workflows.
+- **UI Kit Compiler & Discord Markdown (`conducord/ui`)**:
+  - Added `Ui.make`, `Ui.makeModal`, `Ui.makeComponent`, `Ui.makeEmbed`, `Ui.makePoll`, `Ui.toEditMessageBody`, and `Ui.toEditWebhookMessageBody` (retaining `Ui.serialize` and `Ui.serializeModal` as strictly additive aliases).
+  - Added `<Format>`, `<CodeBlock>` (with triple-backtick escaping), `<Mention>` (typed `MentionTarget`), and `<Timestamp>` JSX components for Discord Markdown, `<Embed>` + `<EmbedTitle>` (inline-only rich formatting) + sub-components, `<Poll>` + sub-components, JSX child options (`<SelectOption>`, `<MediaGalleryItem>`, `<DefaultValue>`), `<File file={upload} />` upload collection/dedup, and boolean-ignoring JSX children.
+- **Modal V2 Controls & `ModalField.*` Round-Trip**:
+  - Added `<Label>` and 11 typed modal controls (`<ShortInput>`, `<ParagraphInput>`, `<ModalStringSelect>`, `<ModalUserSelect>`, `<ModalRoleSelect>`, `<ModalChannelSelect>`, `<ModalMentionableSelect>`, `<FileUpload>`, `<Checkbox>`, `<CheckboxGroup>`, `<RadioGroup>`) paired with `ModalField.*` descriptors in `Action.modal` while keeping v0.4.0 string-array `fields` unchanged.
+- **Direct JSX Responder Helpers (`*Responder.*Ui`)**:
+  - Added symbol-decoupled `InitialResponder.replyUi`, `InitialResponder.modalUi`, `DeferredResponder.editReplyUi`, `UpdateResponder.updateUi`, and `FollowupResponder.followupUi` without breaking v0.4.0 responder interfaces or mocks.
+- **Dual-Format Command Metadata**:
+  - Accepted string literals (`"guild" | "user"` and `"guild" | "bot-dm" | "private-channel"`) alongside numeric Discord enums for `integrationTypes` and `contexts` in `Command.make`, `CommandDefaults`, and `CommandGroup`.
+- **Auto-Hashed Action Routes & Zero-Cycle `ActionLinks` Codegen**:
+  - Added `Action.bindPath` (emitted in `conducord.bot.gen.ts`) so `Action.*` routes derive deterministic 6-char base62 route keys from their file paths when `id` is omitted, while preserving explicit `id` overrides for persistent public cards.
+  - Added `Action.link` (`ActionLinkFn<T>`) and `src/conducord.actions.gen.ts` (`ActionLinks`) emitted via `import type` only, providing synchronous, zero-cycle, branded `ButtonCustomId` / `ModalCustomId` / `SelectCustomId<Kind>` builders without circular runtime imports.
+  - Switched `hashRoutePath` to pure-JS synchronous SHA-256 (byte-for-byte identical digests) so `Effect.runSync(Conducord.make(...))` works synchronously in Cloudflare Workers with auto-hashed actions.
+- **Effect-Native `conducord/lint` via `effect-oxlint`**:
+  - Rewrote `conducord/lint` in Effect using `effect-oxlint` (`Rule.define`, `Plugin.define`, `RuleContext`, `Diagnostic`, `Visitor`, `Ref`) backed by a shared `src/ui/grammar.ts` manifest, keeping all 5 v0.4.0 rule IDs and adding `valid-text-slot`, `valid-modal-label`, `valid-responder-root`, `component-bounds` (error for statically proven Discord underflow/overflow, duplicate option `value`s across `StringSelect`/`ModalStringSelect`/`CheckboxGroup`/`RadioGroup`, and multiple `RadioGroup` defaults), and `dynamic-component-bounds` (warn for unprovable dynamic/conditional bounds) plus `conducordLintPlugin.configs.recommended`.
+  - Added matching runtime validation (`DUPLICATE_OPTION_VALUE` and `RadioGroup` multiple-default checks) in `conducord/ui`.
+- **CLI Route Tree Visibility**:
+  - Added empty-project route directory hints to `formatRouteTree` and printed the updated route tree on watch reloads in `conducord dev` and `conducord generate --watch`.
+- **First-Party `conducord/cache` Plugin (#6)**: Effect v4-native caching plugin with typed `CacheStore` abstraction, in-memory and Redis drivers, and plugin lifecycle integration.
+- **First-Party `conducord/rate-limit` Plugin (#7)**: Effect v4-native command rate-limiting plugin with configurable policies, flexible key scoping, pluggable stores, and middleware enforcement.
+- **First-Party `conducord/tasks` Plugin (#8)**: Effect v4-native scheduled tasks plugin with declarative schedules, pluggable drivers, and runtime integration across Gateway and Cloudflare Workers `scheduled` triggers.
+- **Invocation Locales & Effectful `onError` (#5)**: Exposed `locale` and `guildLocale` on interaction invocations and allowed `onError` handlers to return `Effect`s with service dependencies.
+- **Worker `scheduled` Hook (#5)**: Added Cloudflare Workers `scheduled` handler support on `WorkerHandler.make`.
+- **GitHub Release Tarball (`.tgz`) Distribution (#9)**: Updated `.github/workflows/release.yml` to run `bun pm pack` and attach `conducord-<version>.tgz` (with prebuilt `dist/*.js`, `dist/*.d.ts`, and `dist/lint/recommended.json`) directly to GitHub Releases so consumers can install without npm or local build steps.
+- **Repository Agent Guide (#5)**: Added `AGENTS.md` for contributor and coding-agent workflows.
 
 ## [0.4.0] - 2026-12-09
 

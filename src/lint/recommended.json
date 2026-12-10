@@ -4,6 +4,11 @@
     "conducord/max-action-row-children": "error",
     "conducord/max-top-level-rows": "error",
     "conducord/no-v2-with-content": "error",
-    "conducord/no-duplicate-static-custom-id": "error"
+    "conducord/no-duplicate-static-custom-id": "error",
+    "conducord/valid-text-slot": "error",
+    "conducord/valid-modal-label": "error",
+    "conducord/valid-responder-root": "error",
+    "conducord/component-bounds": "error",
+    "conducord/dynamic-component-bounds": "warn"
   }
 }

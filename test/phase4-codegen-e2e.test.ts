@@ -24,6 +24,7 @@ import {
   InitialResponder,
   InteractionDispatcher,
   Middleware,
+  RouteRegistry,
   GuardError,
   UpdateResponder,
   type FollowupAdapter,
@@ -119,7 +120,17 @@ describe("Phase 4: Tree-Walking Codegen, CLI Sync & E2E Integration", () => {
         const result = yield* RouteCodegen.emit({ routesDir, outDir });
 
         expect(result.botManifestContent).toContain(
-          'import { Command, CommandGroup, SubcommandGroup } from "conducord";',
+          'import { Action, Command, CommandGroup, SubcommandGroup } from "conducord";',
+        );
+        expect(result.botManifestContent).toContain(
+          'Action.bindPath(botRoute0, "actions/confirm"),',
+        );
+        expect(result.actionsManifestContent).toContain('import { Action } from "conducord";');
+        expect(result.actionsManifestContent).toContain(
+          'import type botRoute0 from "./routes/bot/actions/confirm";',
+        );
+        expect(result.actionsManifestContent).toContain(
+          'confirm: Action.link<typeof botRoute0>("actions/confirm",',
         );
         expect(result.botManifestContent).toContain(
           'import botGroupMeta0 from "./routes/bot/commands/admin/_group";',
@@ -796,5 +807,55 @@ export const botRoutes = [
       "post:after",
     ]);
     expect(edits).toEqual(["Words: 3 (ephemeral=true)"]);
+  });
+
+  it("binds action file paths via Action.bindPath for auto-hashed routeKeys while preserving explicit ids", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const modalA = Action.modal({
+          handler: () => Effect.void,
+        });
+
+        const modalB = Action.modal({
+          handler: () => Effect.void,
+        });
+
+        const explicitButton = Action.button({
+          id: "explicit_btn",
+          handler: () => Effect.void,
+        });
+
+        const boundA = Action.bindPath(modalA, "actions/gist/init-setting-modal");
+        const boundB = Action.bindPath(modalB, "actions/gist/edit-modal");
+        const boundExplicit = Action.bindPath(explicitButton, "actions/gist/explicit");
+
+        const keyA = yield* boundA.routeKey;
+        const keyB = yield* boundB.routeKey;
+        const keyExplicit = yield* boundExplicit.routeKey;
+
+        expect(keyA).not.toBe(keyB);
+        expect(keyA).toHaveLength(6);
+        expect(keyB).toHaveLength(6);
+        expect(keyExplicit).toBe("explicit_btn");
+
+        const originalCustomId = yield* modalA.customId([]);
+        const boundCustomId = yield* boundA.customId([]);
+        expect(originalCustomId).toBe(boundCustomId);
+
+        const linkA = Action.link<typeof modalA>("actions/gist/init-setting-modal", keyA);
+        const linkExplicit = Action.link<typeof explicitButton>("actions/gist/explicit", "unused");
+
+        expect(linkA()).toBe(boundCustomId);
+        expect(linkExplicit()).toBe(yield* boundExplicit.customId([]));
+
+        const registry = yield* RouteRegistry.make([boundA, boundB, boundExplicit]);
+        expect(registry.actions.size).toBe(3);
+
+        return [boundA, boundB, boundExplicit] as const;
+      }),
+    ).then((routes) => {
+      const syncApp = Effect.runSync(Conducord.make({ routes, appLayer: Layer.empty }));
+      expect(syncApp.registry.actions.size).toBe(3);
+    });
   });
 });

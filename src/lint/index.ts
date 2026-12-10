@@ -1,10 +1,15 @@
-import type { OxlintPlugin, OxlintRuleSeverity } from "./ast.js";
+import { Plugin } from "effect-oxlint";
+import type { OxlintRuleSeverity } from "./ast.js";
+import { componentBoundsRule, dynamicComponentBoundsRule } from "./bounds.js";
 import {
   maxActionRowChildrenRule,
   maxTopLevelRowsRule,
   noDuplicateStaticCustomIdRule,
   noInvalidChildRule,
   noV2WithContentRule,
+  validModalLabelRule,
+  validResponderRootRule,
+  validTextSlotRule,
 } from "./rules.js";
 
 export type {
@@ -58,6 +63,11 @@ const rules = {
   "max-top-level-rows": maxTopLevelRowsRule,
   "no-v2-with-content": noV2WithContentRule,
   "no-duplicate-static-custom-id": noDuplicateStaticCustomIdRule,
+  "valid-text-slot": validTextSlotRule,
+  "valid-modal-label": validModalLabelRule,
+  "valid-responder-root": validResponderRootRule,
+  "component-bounds": componentBoundsRule,
+  "dynamic-component-bounds": dynamicComponentBoundsRule,
 } as const;
 
 export type RecommendedRulesConfig = Readonly<
@@ -70,13 +80,31 @@ export const recommendedRules: RecommendedRulesConfig = {
   "conducord/max-top-level-rows": "error",
   "conducord/no-v2-with-content": "error",
   "conducord/no-duplicate-static-custom-id": "error",
+  "conducord/valid-text-slot": "error",
+  "conducord/valid-modal-label": "error",
+  "conducord/valid-responder-root": "error",
+  "conducord/component-bounds": "error",
+  "conducord/dynamic-component-bounds": "warn",
 };
 
-export const conducordLintPlugin: OxlintPlugin = {
-  meta: {
-    name: "conducord",
-  },
+const basePlugin = Plugin.define({
+  name: "conducord",
+  specifier: "conducord/lint",
   rules,
+});
+
+export const conducordLintPlugin = {
+  ...basePlugin,
+  configs: {
+    ...basePlugin.configs,
+    recommended: {
+      ...basePlugin.configs.recommended,
+      rules: {
+        ...basePlugin.configs.recommended.rules,
+        "conducord/dynamic-component-bounds": "warn" as const,
+      },
+    },
+  },
 };
 
 export default conducordLintPlugin;

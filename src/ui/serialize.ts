@@ -1,5 +1,5 @@
-import { Array as Arr, Effect, HashSet, Match, Option, Result, Schema, type Types } from "effect";
-import { validateMessageComponents, validateModalComponent } from "effecord/builders";
+import { Effect, HashSet, Match, Option, Predicate, Result, Schema, type Types } from "effect";
+import { validateMessageComponents } from "effecord/builders";
 import type { InteractionResponseMessageOptions } from "effecord/interactions";
 import { EmojiId } from "effecord/model/emoji";
 import {
@@ -7,12 +7,12 @@ import {
   ComponentType,
   MessageBitSet,
   SeparatorSpacing,
-  TextInputStyle,
   type ActionRowComponent,
   type ButtonComponent,
   type ChannelSelectComponent,
   type ContainerChildComponent,
   type ContainerComponent,
+  type Embed,
   type FileComponent,
   type MediaGalleryComponent,
   type MediaGalleryItem,
@@ -20,46 +20,63 @@ import {
   type MessageComponent,
   type MessageFlag,
   type PartialComponentEmoji,
+  type PollCreateRequest,
   type RoleSelectComponent,
   type SectionComponent,
+  type SelectDefaultValue,
   type SelectOption,
   type SeparatorComponent,
   type StringSelectComponent,
   type TextDisplayComponent,
-  type TextInputComponent,
   type UserSelectComponent,
 } from "effecord/model/message";
 import { SkuId } from "effecord/model/user";
-import type { InteractionModalCallbackData } from "effecord/rest";
+import type {
+  EditMessageBody,
+  EditWebhookMessageBody,
+  InteractionModalCallbackData,
+  PartialAttachment,
+  UploadFile,
+} from "effecord/rest";
 import { UiValidationError } from "#errors";
+import { serializeTextChildren, serializeTextContent } from "#ui/format";
 import {
   ButtonKind,
+  OptionPart,
   UiEmoji,
   UiNode,
+  UiPart,
+  UiSerializeSymbol,
   type ActionRowNode,
   type ButtonNode,
   type ChannelSelectNode,
   type ContainerNode,
+  type EmbedNode,
   type FileNode,
   type InteractiveButtonStyle,
+  type MediaGalleryEntry,
   type MediaGalleryNode,
   type MentionableSelectNode,
   type MessageNode,
+  type PollNode,
   type RoleSelectNode,
   type SectionNode,
   type SelectOptionNode,
   type SeparatorNode,
   type SeparatorSize,
+  type SerializedUiPayload,
   type StringSelectNode,
   type TextDisplayNode,
-  type TextInputNode,
-  type TextInputVariant,
   type UserSelectNode,
 } from "#ui/nodes";
+import { serializeEmbedNode, serializeEmbedNodes } from "#ui/serialize-embed";
+import { serializeModalNode } from "#ui/serialize-modal";
+import { serializePollNode } from "#ui/serialize-poll";
 
 const MAX_CLASSIC_ACTION_ROWS = 5;
 const MAX_BUTTONS_PER_ROW = 5;
 const MAX_V2_COMPONENTS = 40;
+const MAX_FILES_PER_MESSAGE = 10;
 
 const INTERACTIVE_BUTTON_STYLES: Readonly<
   Record<
@@ -81,22 +98,32 @@ const SEPARATOR_SPACINGS: Readonly<Record<SeparatorSize, SeparatorSpacing>> = {
   large: SeparatorSpacing.enums.Large,
 };
 
-const TEXT_INPUT_STYLES: Readonly<Record<TextInputVariant, TextInputStyle>> = {
-  short: TextInputStyle.enums.Short,
-  paragraph: TextInputStyle.enums.Paragraph,
-};
-
-export interface SerializedUiMessage extends InteractionResponseMessageOptions {
+export interface SerializedUiMessage extends Omit<InteractionResponseMessageOptions, "embeds"> {
+  readonly embeds?: ReadonlyArray<Embed>;
   readonly components: ReadonlyArray<MessageComponent>;
   readonly componentsV2: boolean;
   readonly flags?: MessageBitSet;
+  readonly files?: ReadonlyArray<UploadFile>;
+  readonly poll?: PollCreateRequest;
+  readonly attachments?: ReadonlyArray<PartialAttachment>;
+}
+
+export interface EditMessageResult {
+  readonly body: EditMessageBody;
+  readonly files: ReadonlyArray<UploadFile>;
+}
+
+export interface EditWebhookMessageResult {
+  readonly body: EditWebhookMessageBody;
+  readonly files: ReadonlyArray<UploadFile>;
 }
 
 const isFragmentNode = UiNode.$is("Fragment");
 const isButtonNode = UiNode.$is("Button");
 const isMessageNode = UiNode.$is("Message");
 const isModalNode = UiNode.$is("Modal");
-const isTextInputNode = UiNode.$is("TextInput");
+const isEmbedNode = UiNode.$is("Embed");
+const isPollNode = UiNode.$is("Poll");
 
 const appendFlattenedFragments = (nodes: ReadonlyArray<UiNode>, out: Array<UiNode>): void => {
   for (const node of nodes) {
@@ -146,6 +173,10 @@ const isV2Node = UiNode.$match({
   Modal: () => false,
   Message: () => false,
   Fragment: () => false,
+  Embed: () => false,
+  Poll: () => false,
+  Label: () => false,
+  SubNode: () => false,
 });
 
 const checkNodeNoNestedMessage = (
@@ -167,6 +198,9 @@ const checkNodeNoNestedMessage = (
     ActionRow: ({ children }) => checkNoNestedMessage(children, nodePath),
     Container: ({ children }) => checkNoNestedMessage(children, nodePath),
     Modal: ({ children }) => checkNoNestedMessage(children, nodePath),
+    Embed: ({ children }) => checkNoNestedMessage(children, nodePath),
+    Poll: ({ children }) => checkNoNestedMessage(children, nodePath),
+    Label: ({ children }) => checkNoNestedMessage(children, nodePath),
     Section: ({ accessory, children }) =>
       isMessageNode(accessory)
         ? Effect.fail(
@@ -192,6 +226,7 @@ const checkNodeNoNestedMessage = (
     MediaGallery: () => Effect.void,
     File: () => Effect.void,
     Fragment: () => Effect.void,
+    SubNode: () => Effect.void,
   });
 
 const checkNoNestedMessage = (
@@ -225,6 +260,10 @@ const countNodeChildren = UiNode.$match({
   MediaGallery: () => 0,
   File: () => 0,
   Fragment: () => 0,
+  Embed: () => 0,
+  Poll: () => 0,
+  Label: () => 0,
+  SubNode: () => 0,
 });
 
 const countComponentsRecursive = (nodes: ReadonlyArray<UiNode>): number => {
@@ -298,6 +337,10 @@ const checkNodeDuplicateCustomIds = (
     MediaGallery: () => Effect.succeed(seen),
     File: () => Effect.succeed(seen),
     Fragment: () => Effect.succeed(seen),
+    Embed: () => Effect.succeed(seen),
+    Poll: () => Effect.succeed(seen),
+    Label: () => Effect.succeed(seen),
+    SubNode: () => Effect.succeed(seen),
   });
 
 const checkDuplicateCustomIds = (
@@ -315,6 +358,69 @@ const checkDuplicateCustomIds = (
     }
 
     return currentSeen;
+  });
+
+const collectUploadsFromNodes = (nodes: ReadonlyArray<UiNode>, out: Array<UploadFile>): void => {
+  for (const node of flattenFragments(nodes)) {
+    if (UiNode.$is("File")(node) && Option.isSome(node.upload)) {
+      out.push(node.upload.value);
+    } else if (UiNode.$is("Container")(node)) {
+      collectUploadsFromNodes(node.children, out);
+    }
+  }
+};
+
+const mergeUploadFiles = (
+  explicitFiles: Option.Option<ReadonlyArray<UploadFile>>,
+  collectedFiles: ReadonlyArray<UploadFile>,
+  path: string,
+): Effect.Effect<ReadonlyArray<UploadFile>, UiValidationError> =>
+  Effect.gen(function* () {
+    const combined: Array<UploadFile> = Option.isSome(explicitFiles)
+      ? [...explicitFiles.value, ...collectedFiles]
+      : [...collectedFiles];
+
+    const byName = new Map<string, UploadFile>();
+    const deduped: Array<UploadFile> = [];
+
+    for (const file of combined) {
+      if (file.filename.length === 0 || /[/\\]/.test(file.filename)) {
+        return yield* new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Invalid upload filename "${file.filename}".`,
+        });
+      }
+
+      const existing = byName.get(file.filename);
+
+      if (existing === undefined) {
+        byName.set(file.filename, file);
+        deduped.push(file);
+      } else if (existing !== file) {
+        return yield* new UiValidationError({
+          code: "DUPLICATE_FILE_NAME",
+          path,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Duplicate upload filename "${file.filename}" with distinct payloads.`,
+        });
+      }
+    }
+
+    if (deduped.length > MAX_FILES_PER_MESSAGE) {
+      return yield* new UiValidationError({
+        code: "MAX_FILES_EXCEEDED",
+        path,
+        limit: Option.some(MAX_FILES_PER_MESSAGE),
+        actual: Option.some(deduped.length),
+        message: `Message can upload at most ${String(MAX_FILES_PER_MESSAGE)} files.`,
+      });
+    }
+
+    return deduped;
   });
 
 const decodeEmoji = (
@@ -463,15 +569,115 @@ const buildSelectOption = (
     return payload;
   });
 
+const resolveSelectOptionNodes = (
+  propOptions: ReadonlyArray<SelectOptionNode>,
+  children: ReadonlyArray<UiNode>,
+  path: string,
+): Effect.Effect<ReadonlyArray<SelectOptionNode>, UiValidationError> =>
+  Effect.gen(function* () {
+    const flat = flattenFragments(children);
+
+    if (flat.length === 0) {
+      return propOptions;
+    }
+
+    const resolved: Array<SelectOptionNode> = [];
+
+    for (const [index, child] of flat.entries()) {
+      const childPath = `${path}.children[${String(index)}]:${child._tag}`;
+
+      if (
+        !UiNode.$is("SubNode")(child) ||
+        !UiPart.$is("Option")(child.part) ||
+        !OptionPart.$is("SelectOption")(child.part.part)
+      ) {
+        return yield* new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `StringSelect only accepts SelectOption children; received ${child._tag}.`,
+        });
+      }
+
+      resolved.push(child.part.part.option);
+    }
+
+    return resolved;
+  });
+
+const resolveDefaultValues = (
+  propDefaults: Option.Option<ReadonlyArray<SelectDefaultValue>>,
+  children: ReadonlyArray<UiNode>,
+  path: string,
+): Effect.Effect<Option.Option<ReadonlyArray<SelectDefaultValue>>, UiValidationError> =>
+  Effect.gen(function* () {
+    const flat = flattenFragments(children);
+
+    if (flat.length === 0) {
+      return propDefaults;
+    }
+
+    const values: Array<SelectDefaultValue> = [];
+
+    for (const [index, child] of flat.entries()) {
+      const childPath = `${path}.children[${String(index)}]:${child._tag}`;
+
+      if (
+        !UiNode.$is("SubNode")(child) ||
+        !UiPart.$is("Option")(child.part) ||
+        !OptionPart.$is("DefaultValue")(child.part.part)
+      ) {
+        return yield* new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Entity select only accepts DefaultValue children; received ${child._tag}.`,
+        });
+      }
+
+      values.push(child.part.part.value);
+    }
+
+    return Option.some(values);
+  });
+
 const buildStringSelectComponent = (
   node: StringSelectNode,
   path: string,
 ): Effect.Effect<StringSelectComponent, UiValidationError> =>
   Effect.gen(function* () {
-    const options: Array<SelectOption> = [];
+    const optionNodes = yield* resolveSelectOptionNodes(node.options, node.children, path);
 
-    for (const [index, option] of node.options.entries()) {
-      options.push(yield* buildSelectOption(option, `${path}.options[${String(index)}]`));
+    if (optionNodes.length === 0 || optionNodes.length > 25) {
+      return yield* new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(optionNodes.length === 0 ? 1 : 25),
+        actual: Option.some(optionNodes.length),
+        message: `StringSelect must contain between 1 and 25 options; received ${String(optionNodes.length)}.`,
+      });
+    }
+
+    const options: Array<SelectOption> = [];
+    const seenValues = new Set<string>();
+
+    for (const [index, option] of optionNodes.entries()) {
+      const optionPath = `${path}.options[${String(index)}]`;
+
+      if (seenValues.has(option.value)) {
+        return yield* new UiValidationError({
+          code: "DUPLICATE_OPTION_VALUE",
+          path: optionPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Duplicate option value "${option.value}" in StringSelect.`,
+        });
+      }
+
+      seenValues.add(option.value);
+      options.push(yield* buildSelectOption(option, optionPath));
     }
 
     const payload: Types.Mutable<StringSelectComponent> = {
@@ -510,13 +716,14 @@ const applyEntitySelectFields = (
     | Types.Mutable<ChannelSelectComponent>
     | Types.Mutable<MentionableSelectComponent>,
   node: UserSelectNode | RoleSelectNode | ChannelSelectNode | MentionableSelectNode,
+  defaultValues: Option.Option<ReadonlyArray<SelectDefaultValue>>,
 ): void => {
   if (Option.isSome(node.placeholder)) {
     payload.placeholder = node.placeholder.value;
   }
 
-  if (Option.isSome(node.defaultValues)) {
-    payload.defaultValues = node.defaultValues.value;
+  if (Option.isSome(defaultValues)) {
+    payload.defaultValues = defaultValues.value;
   }
 
   if (Option.isSome(node.minValues)) {
@@ -536,55 +743,77 @@ const applyEntitySelectFields = (
   }
 };
 
-const buildUserSelectComponent = (node: UserSelectNode): UserSelectComponent => {
-  const payload: Types.Mutable<UserSelectComponent> = {
-    type: ComponentType.enums.UserSelect,
-    customId: node.customId,
-  };
+const buildUserSelectComponent = (
+  node: UserSelectNode,
+  path: string,
+): Effect.Effect<UserSelectComponent, UiValidationError> =>
+  Effect.gen(function* () {
+    const defaultValues = yield* resolveDefaultValues(node.defaultValues, node.children, path);
 
-  applyEntitySelectFields(payload, node);
+    const payload: Types.Mutable<UserSelectComponent> = {
+      type: ComponentType.enums.UserSelect,
+      customId: node.customId,
+    };
 
-  return payload;
-};
+    applyEntitySelectFields(payload, node, defaultValues);
 
-const buildRoleSelectComponent = (node: RoleSelectNode): RoleSelectComponent => {
-  const payload: Types.Mutable<RoleSelectComponent> = {
-    type: ComponentType.enums.RoleSelect,
-    customId: node.customId,
-  };
+    return payload;
+  });
 
-  applyEntitySelectFields(payload, node);
+const buildRoleSelectComponent = (
+  node: RoleSelectNode,
+  path: string,
+): Effect.Effect<RoleSelectComponent, UiValidationError> =>
+  Effect.gen(function* () {
+    const defaultValues = yield* resolveDefaultValues(node.defaultValues, node.children, path);
 
-  return payload;
-};
+    const payload: Types.Mutable<RoleSelectComponent> = {
+      type: ComponentType.enums.RoleSelect,
+      customId: node.customId,
+    };
 
-const buildChannelSelectComponent = (node: ChannelSelectNode): ChannelSelectComponent => {
-  const payload: Types.Mutable<ChannelSelectComponent> = {
-    type: ComponentType.enums.ChannelSelect,
-    customId: node.customId,
-  };
+    applyEntitySelectFields(payload, node, defaultValues);
 
-  if (Option.isSome(node.channelTypes)) {
-    payload.channelTypes = node.channelTypes.value;
-  }
+    return payload;
+  });
 
-  applyEntitySelectFields(payload, node);
+const buildChannelSelectComponent = (
+  node: ChannelSelectNode,
+  path: string,
+): Effect.Effect<ChannelSelectComponent, UiValidationError> =>
+  Effect.gen(function* () {
+    const defaultValues = yield* resolveDefaultValues(node.defaultValues, node.children, path);
 
-  return payload;
-};
+    const payload: Types.Mutable<ChannelSelectComponent> = {
+      type: ComponentType.enums.ChannelSelect,
+      customId: node.customId,
+    };
+
+    if (Option.isSome(node.channelTypes)) {
+      payload.channelTypes = node.channelTypes.value;
+    }
+
+    applyEntitySelectFields(payload, node, defaultValues);
+
+    return payload;
+  });
 
 const buildMentionableSelectComponent = (
   node: MentionableSelectNode,
-): MentionableSelectComponent => {
-  const payload: Types.Mutable<MentionableSelectComponent> = {
-    type: ComponentType.enums.MentionableSelect,
-    customId: node.customId,
-  };
+  path: string,
+): Effect.Effect<MentionableSelectComponent, UiValidationError> =>
+  Effect.gen(function* () {
+    const defaultValues = yield* resolveDefaultValues(node.defaultValues, node.children, path);
 
-  applyEntitySelectFields(payload, node);
+    const payload: Types.Mutable<MentionableSelectComponent> = {
+      type: ComponentType.enums.MentionableSelect,
+      customId: node.customId,
+    };
 
-  return payload;
-};
+    applyEntitySelectFields(payload, node, defaultValues);
+
+    return payload;
+  });
 
 type ActionRowSelectComponent =
   | StringSelectComponent
@@ -613,10 +842,10 @@ const buildActionRowSelectChild = (
 ): Effect.Effect<ActionRowSelectComponent, UiValidationError> =>
   UiNode.$match(child, {
     StringSelect: (node) => buildStringSelectComponent(node, childPath),
-    UserSelect: (node) => Effect.succeed(buildUserSelectComponent(node)),
-    RoleSelect: (node) => Effect.succeed(buildRoleSelectComponent(node)),
-    ChannelSelect: (node) => Effect.succeed(buildChannelSelectComponent(node)),
-    MentionableSelect: (node) => Effect.succeed(buildMentionableSelectComponent(node)),
+    UserSelect: (node) => buildUserSelectComponent(node, childPath),
+    RoleSelect: (node) => buildRoleSelectComponent(node, childPath),
+    ChannelSelect: (node) => buildChannelSelectComponent(node, childPath),
+    MentionableSelect: (node) => buildMentionableSelectComponent(node, childPath),
     Message: () =>
       Effect.fail(
         new UiValidationError({
@@ -638,6 +867,10 @@ const buildActionRowSelectChild = (
     Separator: ({ _tag }) => failInvalidActionRowChild(_tag, childPath),
     TextDisplay: ({ _tag }) => failInvalidActionRowChild(_tag, childPath),
     TextInput: ({ _tag }) => failInvalidActionRowChild(_tag, childPath),
+    Embed: ({ _tag }) => failInvalidActionRowChild(_tag, childPath),
+    Poll: ({ _tag }) => failInvalidActionRowChild(_tag, childPath),
+    Label: ({ _tag }) => failInvalidActionRowChild(_tag, childPath),
+    SubNode: ({ _tag }) => failInvalidActionRowChild(_tag, childPath),
   });
 
 const buildActionRowComponent = (
@@ -646,6 +879,17 @@ const buildActionRowComponent = (
 ): Effect.Effect<ActionRowComponent, UiValidationError> =>
   Effect.gen(function* () {
     const children = flattenFragments(node.children);
+
+    if (children.length === 0) {
+      return yield* new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(1),
+        actual: Option.some(0),
+        message: "ActionRow must contain at least 1 component.",
+      });
+    }
+
     const buttons: Array<ButtonComponent> = [];
     const selects: Array<ActionRowSelectComponent> = [];
 
@@ -698,24 +942,29 @@ const buildActionRowComponent = (
 const buildTextDisplayComponent = (
   node: TextDisplayNode,
   path: string,
-): Effect.Effect<TextDisplayComponent, UiValidationError> => {
-  if (node.invalidChild) {
-    return Effect.fail(
-      new UiValidationError({
+): Effect.Effect<TextDisplayComponent, UiValidationError> =>
+  Effect.gen(function* () {
+    if (node.invalidChild) {
+      return yield* new UiValidationError({
         code: "INVALID_TEXT_CHILD",
         path,
         limit: Option.none(),
         actual: Option.none(),
-        message: "TextDisplay only accepts string, number, false, null, or undefined children.",
-      }),
-    );
-  }
+        message:
+          "TextDisplay only accepts strings, numbers, booleans, null, undefined, and <Format>.",
+      });
+    }
 
-  return Effect.succeed({
-    type: ComponentType.enums.TextDisplay,
-    content: node.content,
+    const content =
+      node.richChildren !== undefined
+        ? yield* serializeTextChildren(node.richChildren, path)
+        : node.content;
+
+    return {
+      type: ComponentType.enums.TextDisplay,
+      content,
+    };
   });
-};
 
 const buildSeparatorComponent = (node: SeparatorNode): SeparatorComponent => {
   const payload: Types.Mutable<SeparatorComponent> = {
@@ -733,30 +982,67 @@ const buildSeparatorComponent = (node: SeparatorNode): SeparatorComponent => {
   return payload;
 };
 
-const buildMediaGalleryComponent = (node: MediaGalleryNode): MediaGalleryComponent => {
-  const items: Array<MediaGalleryItem> = [];
+const buildMediaGalleryComponent = (
+  node: MediaGalleryNode,
+  path: string,
+): Effect.Effect<MediaGalleryComponent, UiValidationError> =>
+  Effect.gen(function* () {
+    const flat = flattenFragments(node.children);
+    const entries: Array<MediaGalleryEntry> = flat.length === 0 ? [...node.items] : [];
 
-  for (const entry of node.items) {
-    const item: Types.Mutable<MediaGalleryItem> = {
-      media: { url: entry.url },
+    for (const [index, child] of flat.entries()) {
+      const childPath = `${path}.children[${String(index)}]:${child._tag}`;
+
+      if (
+        !UiNode.$is("SubNode")(child) ||
+        !UiPart.$is("Option")(child.part) ||
+        !OptionPart.$is("MediaGalleryItem")(child.part.part)
+      ) {
+        return yield* new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `MediaGallery only accepts MediaGalleryItem children; received ${child._tag}.`,
+        });
+      }
+
+      entries.push(child.part.part.entry);
+    }
+
+    if (entries.length === 0 || entries.length > 10) {
+      return yield* new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(entries.length === 0 ? 1 : 10),
+        actual: Option.some(entries.length),
+        message: `MediaGallery must contain between 1 and 10 items; received ${String(entries.length)}.`,
+      });
+    }
+
+    const items: Array<MediaGalleryItem> = [];
+
+    for (const entry of entries) {
+      const item: Types.Mutable<MediaGalleryItem> = {
+        media: { url: entry.url },
+      };
+
+      if (Option.isSome(entry.description)) {
+        item.description = entry.description.value;
+      }
+
+      if (Option.isSome(entry.spoiler)) {
+        item.spoiler = entry.spoiler.value;
+      }
+
+      items.push(item);
+    }
+
+    return {
+      type: ComponentType.enums.MediaGallery,
+      items,
     };
-
-    if (Option.isSome(entry.description)) {
-      item.description = entry.description.value;
-    }
-
-    if (Option.isSome(entry.spoiler)) {
-      item.spoiler = entry.spoiler.value;
-    }
-
-    items.push(item);
-  }
-
-  return {
-    type: ComponentType.enums.MediaGallery,
-    items,
-  };
-};
+  });
 
 const buildFileComponent = (node: FileNode): FileComponent => {
   const payload: Types.Mutable<FileComponent> = {
@@ -860,6 +1146,16 @@ const buildSectionComponent = (
     const texts: Array<TextDisplayComponent> = [];
     const flat = flattenFragments(node.children);
 
+    if (flat.length === 0 || flat.length > 3) {
+      return yield* new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(flat.length === 0 ? 1 : 3),
+        actual: Option.some(flat.length),
+        message: `Section must contain between 1 and 3 TextDisplay children; received ${String(flat.length)}.`,
+      });
+    }
+
     for (const [index, child] of flat.entries()) {
       texts.push(yield* buildSectionChild(child, `${path}.children[${String(index)}]`));
     }
@@ -895,7 +1191,7 @@ const buildContainerChild = (
     ActionRow: (node) => buildActionRowComponent(node, childPath),
     TextDisplay: (node) => buildTextDisplayComponent(node, childPath),
     Section: (node) => buildSectionComponent(node, childPath),
-    MediaGallery: (node) => Effect.succeed(buildMediaGalleryComponent(node)),
+    MediaGallery: (node) => buildMediaGalleryComponent(node, childPath),
     Separator: (node) => Effect.succeed(buildSeparatorComponent(node)),
     File: (node) => Effect.succeed(buildFileComponent(node)),
     Message: () =>
@@ -918,6 +1214,10 @@ const buildContainerChild = (
     StringSelect: ({ _tag }) => failInvalidContainerChild(_tag, childPath),
     TextInput: ({ _tag }) => failInvalidContainerChild(_tag, childPath),
     UserSelect: ({ _tag }) => failInvalidContainerChild(_tag, childPath),
+    Embed: ({ _tag }) => failInvalidContainerChild(_tag, childPath),
+    Poll: ({ _tag }) => failInvalidContainerChild(_tag, childPath),
+    Label: ({ _tag }) => failInvalidContainerChild(_tag, childPath),
+    SubNode: ({ _tag }) => failInvalidContainerChild(_tag, childPath),
   });
 
 const buildContainerComponent = (
@@ -927,6 +1227,16 @@ const buildContainerComponent = (
   Effect.gen(function* () {
     const children: Array<ContainerChildComponent> = [];
     const flat = flattenFragments(node.children);
+
+    if (flat.length === 0 || flat.length > 10) {
+      return yield* new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(flat.length === 0 ? 1 : 10),
+        actual: Option.some(flat.length),
+        message: `Container must contain between 1 and 10 children; received ${String(flat.length)}.`,
+      });
+    }
 
     for (const [index, child] of flat.entries()) {
       children.push(yield* buildContainerChild(child, `${path}.children[${String(index)}]`));
@@ -970,7 +1280,7 @@ const buildTopLevelComponent = (
     ActionRow: (actionRow) => buildActionRowComponent(actionRow, path),
     TextDisplay: (textDisplay) => buildTextDisplayComponent(textDisplay, path),
     Separator: (separator) => Effect.succeed(buildSeparatorComponent(separator)),
-    MediaGallery: (mediaGallery) => Effect.succeed(buildMediaGalleryComponent(mediaGallery)),
+    MediaGallery: (mediaGallery) => buildMediaGalleryComponent(mediaGallery, path),
     File: (file) => Effect.succeed(buildFileComponent(file)),
     Section: (section) => buildSectionComponent(section, path),
     Container: (container) => buildContainerComponent(container, path),
@@ -994,6 +1304,10 @@ const buildTopLevelComponent = (
     StringSelect: ({ _tag }) => failInvalidTopLevelComponent(_tag, path),
     TextInput: ({ _tag }) => failInvalidTopLevelComponent(_tag, path),
     UserSelect: ({ _tag }) => failInvalidTopLevelComponent(_tag, path),
+    Embed: ({ _tag }) => failInvalidTopLevelComponent(_tag, path),
+    Poll: ({ _tag }) => failInvalidTopLevelComponent(_tag, path),
+    Label: ({ _tag }) => failInvalidTopLevelComponent(_tag, path),
+    SubNode: ({ _tag }) => failInvalidTopLevelComponent(_tag, path),
   });
 
 const addMessageFlag = (
@@ -1009,6 +1323,10 @@ const addMessageFlag = (
 
 const finalizeSerializedMessage = (
   rootMessage: MessageNode | undefined,
+  content: Option.Option<string>,
+  embeds: Option.Option<ReadonlyArray<Embed>>,
+  poll: Option.Option<PollCreateRequest>,
+  files: ReadonlyArray<UploadFile>,
   components: ReadonlyArray<MessageComponent>,
   hasV2: boolean,
 ): SerializedUiMessage => {
@@ -1030,15 +1348,23 @@ const finalizeSerializedMessage = (
     componentsV2: hasV2,
   };
 
+  if (Option.isSome(content)) {
+    result.content = content.value;
+  }
+
+  if (Option.isSome(embeds)) {
+    result.embeds = embeds.value;
+  }
+
+  if (Option.isSome(poll)) {
+    result.poll = poll.value;
+  }
+
+  if (files.length > 0) {
+    result.files = files;
+  }
+
   if (rootMessage !== undefined) {
-    if (Option.isSome(rootMessage.content)) {
-      result.content = rootMessage.content.value;
-    }
-
-    if (Option.isSome(rootMessage.embeds)) {
-      result.embeds = rootMessage.embeds.value;
-    }
-
     if (Option.isSome(rootMessage.ephemeral)) {
       result.ephemeral = rootMessage.ephemeral.value;
     }
@@ -1050,6 +1376,10 @@ const finalizeSerializedMessage = (
     if (Option.isSome(rootMessage.allowedMentions)) {
       result.allowedMentions = rootMessage.allowedMentions.value;
     }
+
+    if (Option.isSome(rootMessage.attachments)) {
+      result.attachments = rootMessage.attachments.value;
+    }
   }
 
   if (Option.isSome(flags)) {
@@ -1057,6 +1387,103 @@ const finalizeSerializedMessage = (
   }
 
   return result;
+};
+
+const partitionTopLevelNodes = (topLevel: ReadonlyArray<UiNode>) => {
+  const embedNodes: Array<EmbedNode> = [];
+  const pollNodes: Array<PollNode> = [];
+  const componentNodes: Array<UiNode> = [];
+
+  for (const item of topLevel) {
+    if (isEmbedNode(item)) {
+      embedNodes.push(item);
+    } else if (isPollNode(item)) {
+      pollNodes.push(item);
+    } else {
+      componentNodes.push(item);
+    }
+  }
+
+  return { embedNodes, pollNodes, componentNodes };
+};
+
+const validateMessageEnvelope = (
+  rootMessage: MessageNode | undefined,
+  embedNodes: ReadonlyArray<EmbedNode>,
+  pollNodes: ReadonlyArray<PollNode>,
+  componentNodes: ReadonlyArray<UiNode>,
+  hasV2: boolean,
+): Effect.Effect<void, UiValidationError> => {
+  const hasLegacyRootFields =
+    rootMessage !== undefined &&
+    (Option.isSome(rootMessage.content) || Option.isSome(rootMessage.embeds));
+
+  if (hasV2 && (embedNodes.length > 0 || pollNodes.length > 0 || hasLegacyRootFields)) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "V2_INCOMPATIBLE_FIELDS",
+        path: "root",
+        limit: Option.none(),
+        actual: Option.none(),
+        message:
+          "Components v2 messages cannot combine content, embeds, or polls with v2 components.",
+      }),
+    );
+  }
+
+  if (rootMessage !== undefined && Option.isSome(rootMessage.embeds) && embedNodes.length > 0) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path: "root",
+        limit: Option.none(),
+        actual: Option.none(),
+        message: "Message cannot specify both the embeds prop and <Embed> children.",
+      }),
+    );
+  }
+
+  if (pollNodes.length > 1) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path: "root",
+        limit: Option.some(1),
+        actual: Option.some(pollNodes.length),
+        message: "Message can contain at most 1 <Poll>.",
+      }),
+    );
+  }
+
+  if (!hasV2 && componentNodes.length > MAX_CLASSIC_ACTION_ROWS) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "MAX_ACTION_ROWS",
+        path: "root",
+        limit: Option.some(MAX_CLASSIC_ACTION_ROWS),
+        actual: Option.some(componentNodes.length),
+        message: `Message can contain at most ${String(MAX_CLASSIC_ACTION_ROWS)} classic ActionRows.`,
+      }),
+    );
+  }
+
+  if (hasV2) {
+    const totalCount = countComponentsRecursive(componentNodes);
+
+    if (totalCount > MAX_V2_COMPONENTS) {
+      return Effect.fail(
+        new UiValidationError({
+          code: "MAX_V2_COMPONENTS",
+          path: "root",
+          limit: Option.some(MAX_V2_COMPONENTS),
+          actual: Option.some(totalCount),
+          message: `Components v2 message exceeds ${String(MAX_V2_COMPONENTS)} total components (${String(totalCount)}).`,
+        }),
+      );
+    }
+  }
+
+  return Effect.void;
 };
 
 export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, UiValidationError> =>
@@ -1067,51 +1494,16 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
     yield* checkNoNestedMessage(rawChildren, "root");
 
     const topLevel = flattenFragments(rawChildren);
-    const hasV2 = topLevel.some(isV2Node);
+    const { embedNodes, pollNodes, componentNodes } = partitionTopLevelNodes(topLevel);
+    const hasV2 = componentNodes.some(isV2Node);
 
-    if (
-      rootMessage !== undefined &&
-      hasV2 &&
-      (Option.isSome(rootMessage.content) || Option.isSome(rootMessage.embeds))
-    ) {
-      return yield* new UiValidationError({
-        code: "V2_INCOMPATIBLE_FIELDS",
-        path: "root",
-        limit: Option.none(),
-        actual: Option.none(),
-        message: "Components v2 messages cannot combine content or embeds with v2 components.",
-      });
-    }
+    yield* validateMessageEnvelope(rootMessage, embedNodes, pollNodes, componentNodes, hasV2);
 
-    if (!hasV2 && topLevel.length > MAX_CLASSIC_ACTION_ROWS) {
-      return yield* new UiValidationError({
-        code: "MAX_ACTION_ROWS",
-        path: "root",
-        limit: Option.some(MAX_CLASSIC_ACTION_ROWS),
-        actual: Option.some(topLevel.length),
-        message: `Message can contain at most ${String(MAX_CLASSIC_ACTION_ROWS)} classic ActionRows.`,
-      });
-    }
-
-    if (hasV2) {
-      const totalCount = countComponentsRecursive(topLevel);
-
-      if (totalCount > MAX_V2_COMPONENTS) {
-        return yield* new UiValidationError({
-          code: "MAX_V2_COMPONENTS",
-          path: "root",
-          limit: Option.some(MAX_V2_COMPONENTS),
-          actual: Option.some(totalCount),
-          message: `Components v2 message exceeds ${String(MAX_V2_COMPONENTS)} total components (${String(totalCount)}).`,
-        });
-      }
-    }
-
-    yield* checkDuplicateCustomIds(topLevel, HashSet.empty(), "root");
+    yield* checkDuplicateCustomIds(componentNodes, HashSet.empty(), "root");
 
     const components: Array<MessageComponent> = [];
 
-    for (const [index, item] of topLevel.entries()) {
+    for (const [index, item] of componentNodes.entries()) {
       components.push(yield* buildTopLevelComponent(item, `root[${String(index)}]`));
     }
 
@@ -1129,154 +1521,196 @@ export const serializeUi = (node: UiNode): Effect.Effect<SerializedUiMessage, Ui
       }
     }
 
-    return finalizeSerializedMessage(rootMessage, components, hasV2);
-  });
+    const content =
+      rootMessage !== undefined && Option.isSome(rootMessage.content)
+        ? Option.some(yield* serializeTextContent(rootMessage.content.value, "Message.content"))
+        : Option.none<string>();
 
-const buildTextInputComponent = (node: TextInputNode): TextInputComponent => {
-  const payload: Types.Mutable<TextInputComponent> & { label: string } = {
-    type: ComponentType.enums.TextInput,
-    customId: node.customId,
-    label: node.label,
-    style: TEXT_INPUT_STYLES[node.style],
-  };
+    const embeds =
+      embedNodes.length > 0
+        ? Option.some(yield* serializeEmbedNodes(embedNodes, "root"))
+        : rootMessage !== undefined
+          ? rootMessage.embeds
+          : Option.none<ReadonlyArray<Embed>>();
 
-  if (Option.isSome(node.placeholder)) {
-    payload.placeholder = node.placeholder.value;
-  }
+    const firstPoll = pollNodes[0];
 
-  if (Option.isSome(node.value)) {
-    payload.value = node.value.value;
-  }
+    const poll =
+      firstPoll !== undefined
+        ? Option.some(yield* serializePollNode(firstPoll, "root.Poll"))
+        : Option.none<PollCreateRequest>();
 
-  if (Option.isSome(node.minLength)) {
-    payload.minLength = node.minLength.value;
-  }
+    const collectedUploads: Array<UploadFile> = [];
+    collectUploadsFromNodes(componentNodes, collectedUploads);
 
-  if (Option.isSome(node.maxLength)) {
-    payload.maxLength = node.maxLength.value;
-  }
-
-  if (Option.isSome(node.required)) {
-    payload.required = node.required.value;
-  }
-
-  return payload;
-};
-
-const buildModalRow = (
-  inputNode: TextInputNode,
-  rowPath: string,
-): Effect.Effect<InteractionModalCallbackData["components"][number], UiValidationError> => {
-  const input = buildTextInputComponent(inputNode);
-  const validation = validateModalComponent(input);
-
-  if (Result.isFailure(validation)) {
-    return Effect.fail(
-      new UiValidationError({
-        code: "BUILDER_VALIDATION",
-        path: rowPath,
-        limit: Option.none(),
-        actual: Option.none(),
-        message: validation.failure.reason,
-      }),
+    const files = yield* mergeUploadFiles(
+      rootMessage !== undefined ? rootMessage.files : Option.none(),
+      collectedUploads,
+      "root.files",
     );
-  }
 
-  return Effect.succeed({
-    type: ComponentType.enums.ActionRow,
-    components: [input],
+    return finalizeSerializedMessage(rootMessage, content, embeds, poll, files, components, hasV2);
   });
-};
-
-const buildModalChildRow = (
-  child: UiNode,
-  rowPath: string,
-): Effect.Effect<InteractionModalCallbackData["components"][number], UiValidationError> =>
-  Match.value(child).pipe(
-    Match.tag("TextInput", (input) => buildModalRow(input, rowPath)),
-    Match.tag("ActionRow", (row) => {
-      const inputs = flattenFragments(row.children);
-      const first = Arr.get(inputs, 0);
-
-      if (inputs.length !== 1 || Option.isNone(first) || !isTextInputNode(first.value)) {
-        return Effect.fail(
-          new UiValidationError({
-            code: "BUILDER_VALIDATION",
-            path: rowPath,
-            limit: Option.none(),
-            actual: Option.none(),
-            message: "Modal ActionRow must contain exactly one TextInput.",
-          }),
-        );
-      }
-
-      return buildModalRow(first.value, rowPath);
-    }),
-    Match.orElse(({ _tag }) =>
-      Effect.fail(
-        new UiValidationError({
-          code: "BUILDER_VALIDATION",
-          path: rowPath,
-          limit: Option.none(),
-          actual: Option.none(),
-          message: `Modal does not accept child component kind "${_tag}".`,
-        }),
-      ),
-    ),
-  );
 
 export const serializeModal = (
   node: UiNode,
-): Effect.Effect<InteractionModalCallbackData, UiValidationError> =>
-  Effect.gen(function* () {
-    if (!isModalNode(node)) {
-      return yield* new UiValidationError({
+): Effect.Effect<InteractionModalCallbackData, UiValidationError> => {
+  if (!isModalNode(node)) {
+    return Effect.fail(
+      new UiValidationError({
         code: "BUILDER_VALIDATION",
         path: "root",
         limit: Option.none(),
         actual: Option.none(),
-        message: `serializeModal expects a Modal root node, received "${node._tag}".`,
-      });
-    }
+        message: `makeModal expects a Modal root node, received "${node._tag}".`,
+      }),
+    );
+  }
 
-    const flatChildren = flattenFragments(node.children);
+  return serializeModalNode(node);
+};
 
-    if (flatChildren.length === 0) {
+export const makeComponent = (node: UiNode): Effect.Effect<MessageComponent, UiValidationError> =>
+  Effect.gen(function* () {
+    yield* checkNoNestedMessage([node], "root");
+    yield* checkDuplicateCustomIds([node], HashSet.empty(), "root");
+    const component = yield* buildTopLevelComponent(node, "root");
+    const validation = validateMessageComponents([component]);
+
+    if (Result.isFailure(validation)) {
       return yield* new UiValidationError({
         code: "BUILDER_VALIDATION",
-        path: "modal",
-        limit: Option.some(1),
-        actual: Option.some(0),
-        message: "Modal must contain at least 1 row.",
+        path: "component",
+        limit: Option.none(),
+        actual: Option.none(),
+        message: validation.failure.reason,
       });
     }
 
-    if (flatChildren.length > MAX_CLASSIC_ACTION_ROWS) {
-      return yield* new UiValidationError({
-        code: "MAX_ACTION_ROWS",
-        path: "modal",
-        limit: Option.some(MAX_CLASSIC_ACTION_ROWS),
-        actual: Option.some(flatChildren.length),
-        message: `Modal can contain at most ${String(MAX_CLASSIC_ACTION_ROWS)} rows.`,
-      });
-    }
-
-    yield* checkDuplicateCustomIds(flatChildren, HashSet.empty(), "modal");
-
-    const modalComponents: Array<InteractionModalCallbackData["components"][number]> = [];
-
-    for (const [index, child] of flatChildren.entries()) {
-      modalComponents.push(yield* buildModalChildRow(child, `modal[${String(index)}]`));
-    }
-
-    return {
-      customId: node.customId,
-      title: node.title,
-      components: modalComponents,
-    };
+    return component;
   });
 
+export const makeEmbed = (node: UiNode): Effect.Effect<Embed, UiValidationError> => {
+  if (!isEmbedNode(node)) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path: "root",
+        limit: Option.none(),
+        actual: Option.none(),
+        message: `makeEmbed expects an Embed root node, received "${node._tag}".`,
+      }),
+    );
+  }
+
+  return serializeEmbedNode(node, "Embed");
+};
+
+export const makePoll = (node: UiNode): Effect.Effect<PollCreateRequest, UiValidationError> => {
+  if (!isPollNode(node)) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path: "root",
+        limit: Option.none(),
+        actual: Option.none(),
+        message: `makePoll expects a Poll root node, received "${node._tag}".`,
+      }),
+    );
+  }
+
+  return serializePollNode(node, "Poll");
+};
+
+const buildEditBody = (
+  serialized: SerializedUiMessage,
+): Effect.Effect<
+  {
+    readonly body: EditMessageBody & EditWebhookMessageBody;
+    readonly files: ReadonlyArray<UploadFile>;
+  },
+  UiValidationError
+> => {
+  if (serialized.poll !== undefined) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "POLL_NOT_ALLOWED_ON_EDIT",
+        path: "root.Poll",
+        limit: Option.none(),
+        actual: Option.none(),
+        message: "Discord does not allow adding or modifying polls when editing a message.",
+      }),
+    );
+  }
+
+  const body: Types.Mutable<EditMessageBody & EditWebhookMessageBody> = {
+    components: serialized.components,
+  };
+
+  if (serialized.content !== undefined) {
+    body.content = serialized.content;
+  }
+
+  if (serialized.embeds !== undefined) {
+    body.embeds = serialized.embeds;
+  }
+
+  if (serialized.allowedMentions !== undefined) {
+    body.allowedMentions = serialized.allowedMentions;
+  }
+
+  if (serialized.flags !== undefined) {
+    body.flags = serialized.flags;
+  }
+
+  if (serialized.attachments !== undefined) {
+    body.attachments = serialized.attachments;
+  }
+
+  return Effect.succeed({
+    body,
+    files: serialized.files ?? [],
+  });
+};
+
+export const toEditMessageBody = (
+  node: UiNode,
+): Effect.Effect<EditMessageResult, UiValidationError> =>
+  serializeUi(node).pipe(Effect.flatMap(buildEditBody));
+
+export const toEditWebhookMessageBody = (
+  node: UiNode,
+): Effect.Effect<EditWebhookMessageResult, UiValidationError> =>
+  serializeUi(node).pipe(Effect.flatMap(buildEditBody));
+
+export const attachUiSerializer = <N extends UiNode>(node: N): N => {
+  if (Predicate.isObject(node)) {
+    Object.defineProperty(node, UiSerializeSymbol, {
+      enumerable: false,
+      configurable: false,
+      value: {
+        toMessage: Effect.suspend((): Effect.Effect<SerializedUiPayload, UiValidationError> =>
+          serializeUi(node),
+        ),
+        toModal: Effect.suspend(
+          (): Effect.Effect<InteractionModalCallbackData, UiValidationError> =>
+            serializeModal(node),
+        ),
+      },
+    });
+  }
+
+  return node;
+};
+
 export const Ui = {
+  make: serializeUi,
+  makeModal: serializeModal,
+  makeComponent,
+  makeEmbed,
+  makePoll,
+  toEditMessageBody,
+  toEditWebhookMessageBody,
   serialize: serializeUi,
   serializeModal,
 } as const;

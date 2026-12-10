@@ -19,6 +19,7 @@ import { DevRunner } from "./dev";
 import { RouteCodegen } from "./generate";
 import { runInit } from "./init";
 import { CommandSyncCli, CommandSyncCliError } from "./sync";
+import { formatRouteTree } from "./tree";
 
 const dirArgument = Argument.String("dir").pipe(
   Argument.withDescription("Target directory for the new Conducord project (default: .)"),
@@ -94,6 +95,8 @@ const generateCommand = Command.make(
         `Generated ${String(result.apiRoutes.length)} api route(s) -> ${result.apiManifestPath}`,
       );
 
+      yield* Console.log(formatRouteTree(result));
+
       if (shouldWatch) {
         yield* Console.log(`Watching ${resolve(routes)} for route changes...`);
 
@@ -105,7 +108,7 @@ const generateCommand = Command.make(
               updated.botChanged || updated.apiChanged
                 ? Console.log(
                     `Regenerated ${String(updated.botRoutes.length)} bot / ${String(updated.apiRoutes.length)} api route(s)`,
-                  )
+                  ).pipe(Effect.andThen(Console.log(formatRouteTree(updated))))
                 : Effect.void,
             onError: (cause) => Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
           }).pipe(Effect.andThen(Effect.never)),

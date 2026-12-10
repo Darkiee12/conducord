@@ -1,4 +1,43 @@
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
+import { ApplicationIntegrationType } from "effecord/model/application";
+import { InteractionContextType } from "effecord/model/interaction";
+
+export const IntegrationTypeName = Schema.Literals(["guild", "user"]);
+
+export type IntegrationTypeName = typeof IntegrationTypeName.Type;
+
+export const InteractionContextName = Schema.Literals(["guild", "bot-dm", "private-channel"]);
+
+export type InteractionContextName = typeof InteractionContextName.Type;
+
+export type IntegrationTypeInput = ApplicationIntegrationType | IntegrationTypeName;
+
+export type InteractionContextInput = InteractionContextType | InteractionContextName;
+
+const INTEGRATION_TYPE_MAP: Readonly<Record<IntegrationTypeName, ApplicationIntegrationType>> = {
+  guild: ApplicationIntegrationType.enums.GuildInstall,
+  user: ApplicationIntegrationType.enums.UserInstall,
+};
+
+const INTERACTION_CONTEXT_MAP: Readonly<Record<InteractionContextName, InteractionContextType>> = {
+  guild: InteractionContextType.enums.Guild,
+  "bot-dm": InteractionContextType.enums.BotDm,
+  "private-channel": InteractionContextType.enums.PrivateChannel,
+};
+
+export const encodeIntegrationType = (input: IntegrationTypeInput): ApplicationIntegrationType =>
+  Predicate.isString(input) ? INTEGRATION_TYPE_MAP[input] : input;
+
+export const encodeIntegrationTypes = (
+  inputs: ReadonlyArray<IntegrationTypeInput>,
+): ReadonlyArray<ApplicationIntegrationType> => inputs.map(encodeIntegrationType);
+
+export const encodeInteractionContext = (input: InteractionContextInput): InteractionContextType =>
+  Predicate.isString(input) ? INTERACTION_CONTEXT_MAP[input] : input;
+
+export const encodeInteractionContexts = (
+  inputs: ReadonlyArray<InteractionContextInput>,
+): ReadonlyArray<InteractionContextType> => inputs.map(encodeInteractionContext);
 
 const SLASH_NAME_PATTERN = /^[-_\p{L}\p{N}\p{sc=Deva}\p{sc=Thai}]{1,32}$/u;
 

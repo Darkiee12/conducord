@@ -6,6 +6,7 @@
       "name": "conducord",
       "dependencies": {
         "effecord": "github:Darkiee12/effecord#main",
+        "effect-oxlint": "^0.5.1",
       },
       "devDependencies": {
         "@effect/tsgo": "^0.76.0",
@@ -21,8 +22,16 @@
       },
       "peerDependencies": {
         "effect": "^4.2.0",
+        "vite": "^7.0.0 || ^8.0.0",
       },
+      "optionalPeers": [
+        "vite",
+      ],
     },
+  },
+  "overrides": {
+    "@oxlint/plugins": "1.96.0",
+    "oxlint": "1.96.0",
   },
   "packages": {
     "@effect/tsgo": ["@effect/tsgo@0.76.0", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.76.0", "@effect/tsgo-darwin-x64": "0.76.0", "@effect/tsgo-linux-arm": "0.76.0", "@effect/tsgo-linux-arm64": "0.76.0", "@effect/tsgo-linux-x64": "0.76.0", "@effect/tsgo-win32-arm64": "0.76.0", "@effect/tsgo-win32-x64": "0.76.0" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-dzW2mlKg5vFAzOCrR4nFraBbXuzkz8Nhxj8PJsEcBcVNFdZKbUTILUNK6vl9XH7HnNxEDCJdrkw74ps1GoSuvQ=="],
@@ -215,9 +224,11 @@
 
     "detect-libc": ["detect-libc@2.1.2", "", {}, "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="],
 
-    "effecord": ["effecord@github:Darkiee12/effecord#bab392d", { "peerDependencies": { "effect": "^4.1.7" }, "hasInstallScript": true }, "Darkiee12-effecord-bab392d", "sha512-pIg+LkUgPADOqnIkmZDjP1nSIyCTXNG4vcgG+aagoDb/67aiz5UwYHxPRuzWhoH7sBD1VsF6ZJPtbSCUnjbo3A=="],
+    "effecord": ["effecord@github:Darkiee12/effecord#34f6867", { "peerDependencies": { "effect": "^4.1.7" }, "hasInstallScript": true }, "Darkiee12-effecord-34f6867", "sha512-i3fZD7MejO4ZM5GXevV+jJpuBt4T9q/bXyjFBZaviOdcu+bJwBJpWCfE8iLk53l4LjF1pSeNnM2yeNMJO1ngzg=="],
 
     "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
+
+    "effect-oxlint": ["effect-oxlint@0.5.1", "", { "dependencies": { "@oxlint/plugins": "^1.92.0" }, "peerDependencies": { "effect": "^4.1.0" } }, "sha512-c7ugoMbQhgadXx8ZdQBZlGXqk9BSF2hIMMHCvwBrT+p+yDGl+L92ZonZlPytXMLCpmID2d+2LUg6ceVLwCMOsQ=="],
 
     "fdir": ["fdir@6.5.0", "", { "peerDependencies": { "picomatch": "^3 || ^4" }, "optionalPeers": ["picomatch"] }, "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg=="],
 
