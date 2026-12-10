@@ -781,6 +781,11 @@ const renderBotManifest = (
     metaByPath.set(meta.absolutePath, meta);
   }
 
+  const usesAction = allBotRoutes.some(
+    (route) =>
+      nonCommandPaths.has(route.absolutePath) && route.normalizedPath.startsWith("actions/"),
+  );
+
   const usesCommand = commandEntries.length > 0;
   const usesCommandGroup = commandEntries.some((entry) => entry.kind === "CommandGroup");
 
@@ -791,6 +796,10 @@ const renderBotManifest = (
   );
 
   const helperImports: Array<string> = [];
+
+  if (usesAction) {
+    helperImports.push("Action");
+  }
 
   if (usesCommand) {
     helperImports.push("Command");
@@ -822,7 +831,11 @@ const renderBotManifest = (
 
   for (const route of allBotRoutes) {
     if (nonCommandPaths.has(route.absolutePath)) {
-      manifestEntries.push(`  ${route.identifier},`);
+      manifestEntries.push(
+        route.normalizedPath.startsWith("actions/")
+          ? `  Action.bindPath(${route.identifier}, ${JSON.stringify(route.normalizedPath)}),`
+          : `  ${route.identifier},`,
+      );
     }
   }
 

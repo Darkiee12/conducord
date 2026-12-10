@@ -350,6 +350,38 @@ export interface ModalActionMakeOptions<
   ) => Effect.Effect<void, E, R>;
 }
 
+interface ActionPathState {
+  current: string;
+  readonly isExplicit: boolean;
+}
+
+const actionPathStates = new WeakMap<object, ActionPathState>();
+
+const makeActionRouteKey = (
+  id: Option.Option<string>,
+  pathState: ActionPathState,
+): Effect.Effect<string> =>
+  Effect.suspend(() =>
+    Option.match(id, {
+      onNone: () => hashRoutePath(pathState.current),
+      onSome: (explicitId) => Effect.succeed(explicitId),
+    }),
+  );
+
+const bindActionPath = <const T extends { readonly kind: string }>(route: T, path: string): T => {
+  const state = actionPathStates.get(route);
+
+  if (state === undefined || state.isExplicit) {
+    return route;
+  }
+
+  state.current = path;
+  const bound = { ...route, routePath: path };
+  actionPathStates.set(bound, state);
+
+  return bound;
+};
+
 function makeButtonAction<
   const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
   Policy extends AckPolicy = "DeferUpdate",
@@ -403,10 +435,12 @@ function makeButtonAction<
   const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
   const partitioned = partitionMiddlewareByPhase(middleware);
 
-  const routeKey: Effect.Effect<string> = Option.match(id, {
-    onNone: () => hashRoutePath(routePath),
-    onSome: (explicitId) => Effect.succeed(explicitId),
-  });
+  const pathState: ActionPathState = {
+    current: routePath,
+    isExplicit: config.routePath !== undefined || config.id !== undefined,
+  };
+
+  const routeKey = makeActionRouteKey(id, pathState);
 
   const customId = (
     params: InferActionParams<Params>,
@@ -464,7 +498,13 @@ function makeButtonAction<
     );
   };
 
-  return {
+  const route: ActionRouteDefinition<
+    E | AckE | MwE,
+    Exclude<R | MwR, AllResponders>,
+    InferActionParams<Params>,
+    AckR,
+    ButtonCustomId
+  > = {
     kind: "ActionRoute",
     actionKind: ActionKind.Button(),
     id,
@@ -476,6 +516,10 @@ function makeButtonAction<
     customId,
     execute,
   };
+
+  actionPathStates.set(route, pathState);
+
+  return route;
 }
 
 function makeSelectAction<
@@ -533,10 +577,12 @@ function makeSelectAction<
   const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
   const partitioned = partitionMiddlewareByPhase(middleware);
 
-  const routeKey: Effect.Effect<string> = Option.match(id, {
-    onNone: () => hashRoutePath(routePath),
-    onSome: (explicitId) => Effect.succeed(explicitId),
-  });
+  const pathState: ActionPathState = {
+    current: routePath,
+    isExplicit: config.routePath !== undefined || config.id !== undefined,
+  };
+
+  const routeKey = makeActionRouteKey(id, pathState);
 
   const customId = (
     params: InferActionParams<Params>,
@@ -598,7 +644,13 @@ function makeSelectAction<
     );
   };
 
-  return {
+  const route: ActionRouteDefinition<
+    E | AckE | MwE,
+    Exclude<R | MwR, AllResponders>,
+    InferActionParams<Params>,
+    AckR,
+    SelectCustomId<Kind>
+  > = {
     kind: "ActionRoute",
     actionKind: ActionKind.Select({ kind: config.kind }),
     id,
@@ -610,6 +662,10 @@ function makeSelectAction<
     customId,
     execute,
   };
+
+  actionPathStates.set(route, pathState);
+
+  return route;
 }
 
 function makeModalAction<
@@ -669,10 +725,12 @@ function makeModalAction<
   const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
   const partitioned = partitionMiddlewareByPhase(middleware);
 
-  const routeKey: Effect.Effect<string> = Option.match(id, {
-    onNone: () => hashRoutePath(routePath),
-    onSome: (explicitId) => Effect.succeed(explicitId),
-  });
+  const pathState: ActionPathState = {
+    current: routePath,
+    isExplicit: config.routePath !== undefined || config.id !== undefined,
+  };
+
+  const routeKey = makeActionRouteKey(id, pathState);
 
   const customId = (
     params: InferActionParams<Params>,
@@ -737,7 +795,13 @@ function makeModalAction<
     );
   };
 
-  return {
+  const route: ModalActionRouteDefinition<
+    E | AckE | MwE,
+    Exclude<R | MwR, AllResponders>,
+    InferActionParams<Params>,
+    AckR,
+    Fields
+  > = {
     kind: "ActionRoute",
     actionKind: ActionKind.Modal(),
     id,
@@ -750,10 +814,15 @@ function makeModalAction<
     fields: fieldHandles,
     execute,
   };
+
+  actionPathStates.set(route, pathState);
+
+  return route;
 }
 
 export const Action = {
   button: makeButtonAction,
   select: makeSelectAction,
   modal: makeModalAction,
+  bindPath: bindActionPath,
 } as const;
