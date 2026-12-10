@@ -67,6 +67,7 @@ import {
   normalizeFollowupEditPayload,
   normalizeFollowupSendPayload,
   normalizeResponsePayload,
+  normalizeUpdatePayload,
   type DeferredResponderService,
   type FollowupResponderService,
   type InitialResponderService,
@@ -605,7 +606,7 @@ const makeInitialResponders = (
         allowUpdate
           ? setOnce(
               InteractionResponse.update(
-                normalizeResponsePayload(payload, defaultAllowedMentions, true),
+                normalizeUpdatePayload(payload, defaultAllowedMentions, true),
               ),
             )
           : Effect.fail(

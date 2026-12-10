@@ -7,6 +7,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.4.1] - 2026-12-10
 
 ### Added
+- **UI Kit Compiler & `<Format />` Markdown (`conducord/ui`)**:
+  - Added `Ui.make`, `Ui.makeModal`, `Ui.makeComponent`, `Ui.makeEmbed`, `Ui.makePoll`, `Ui.toEditMessageBody`, and `Ui.toEditWebhookMessageBody` (retaining `Ui.serialize` and `Ui.serializeModal` as strictly additive aliases).
+  - Added `<Format />` discriminated-union JSX component for Discord Markdown (inline formatting, headings, quotes, links, fenced code blocks with triple-backtick escaping, typed mentions, and Discord timestamps), `<Embed>` + sub-components, `<Poll>` + sub-components, JSX child options (`<SelectOption>`, `<MediaGalleryItem>`, `<DefaultValue>`), `<File file={upload} />` upload collection/dedup, and boolean-ignoring JSX children.
+- **Modal V2 Controls & `ModalField.*` Round-Trip**:
+  - Added `<Label>` and 11 typed modal controls (`<ShortInput>`, `<ParagraphInput>`, `<ModalStringSelect>`, `<ModalUserSelect>`, `<ModalRoleSelect>`, `<ModalChannelSelect>`, `<ModalMentionableSelect>`, `<FileUpload>`, `<Checkbox>`, `<CheckboxGroup>`, `<RadioGroup>`) paired with `ModalField.*` descriptors in `Action.modal` while keeping v0.4.0 string-array `fields` unchanged.
+- **Direct JSX Responder Helpers (`*Responder.*Ui`)**:
+  - Added symbol-decoupled `InitialResponder.replyUi`, `InitialResponder.modalUi`, `DeferredResponder.editReplyUi`, `UpdateResponder.updateUi`, and `FollowupResponder.followupUi` without breaking v0.4.0 responder interfaces or mocks.
+- **Dual-Format Command Metadata**:
+  - Accepted string literals (`"guild" | "user"` and `"guild" | "bot-dm" | "private-channel"`) alongside numeric Discord enums for `integrationTypes` and `contexts` in `Command.make`, `CommandDefaults`, and `CommandGroup`.
+- **Effect-Native `conducord/lint` via `effect-oxlint`**:
+  - Rewrote `conducord/lint` in Effect using `effect-oxlint` (`Rule.define`, `Plugin.define`, `RuleContext`, `Diagnostic`, `Visitor`, `Ref`) backed by a shared `src/ui/grammar.ts` manifest, keeping all 5 v0.4.0 rule IDs and adding `valid-text-slot`, `valid-modal-label`, `valid-responder-root`, `component-bounds` (error for statically proven Discord underflow/overflow), and `dynamic-component-bounds` (warn for unprovable dynamic/conditional bounds) plus `conducordLintPlugin.configs.recommended`.
+- **CLI Route Tree Visibility**:
+  - Added empty-project route directory hints to `formatRouteTree` and printed the updated route tree on watch reloads in `conducord dev` and `conducord generate --watch`.
 - **First-Party `conducord/cache` Plugin (#6)**: Effect v4-native caching plugin with typed `CacheStore` abstraction, in-memory and Redis drivers, and plugin lifecycle integration.
 - **First-Party `conducord/rate-limit` Plugin (#7)**: Effect v4-native command rate-limiting plugin with configurable policies, flexible key scoping, pluggable stores, and middleware enforcement.
 - **First-Party `conducord/tasks` Plugin (#8)**: Effect v4-native scheduled tasks plugin with declarative schedules, pluggable drivers, and runtime integration across Gateway and Cloudflare Workers `scheduled` triggers.

@@ -105,6 +105,14 @@ export const formatRouteTree = (input: RouteTreeInput): string => {
   const nonEmptySections = sections.filter((entry) => entry.count > 0);
   const lines: Array<string> = [root.label];
 
+  if (nonEmptySections.length === 0) {
+    lines.push(
+      "└── No routes found. Add files under src/routes/bot/{commands,actions,events} or src/routes/api.",
+    );
+
+    return lines.join("\n");
+  }
+
   for (const [index, entry] of nonEmptySections.entries()) {
     const isLast = index === nonEmptySections.length - 1;
     const branch = isLast ? "└── " : "├── ";

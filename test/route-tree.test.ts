@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { formatRouteTree } from "../src/cli/tree";
 
 describe("formatRouteTree", () => {
-  test("renders empty summary when no routes exist", () => {
+  test("renders empty summary with directory hint when no routes exist", () => {
     expect(formatRouteTree({ botRoutes: [], apiRoutes: [] })).toBe(
-      "Conducord Routes (0 bot, 0 api)",
+      [
+        "Conducord Routes (0 bot, 0 api)",
+        "└── No routes found. Add files under src/routes/bot/{commands,actions,events} or src/routes/api.",
+      ].join("\n"),
     );
   });
 

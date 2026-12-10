@@ -1,11 +1,12 @@
 import {
   Context,
   Data,
+  Effect,
   Match,
   Option,
   Predicate,
   Record as EffectRecord,
-  type Effect,
+  type Types,
 } from "effect";
 import { isMessageBuilder, type MessageBuilder } from "effecord/builders";
 import type {
@@ -15,11 +16,14 @@ import type {
   FollowupSendOptions,
   InteractionResponseInput,
   InteractionResponseMessageOptions,
+  InteractionResponseUpdateInput,
+  InteractionResponseUpdateOptions,
   ModalInput,
 } from "effecord/interactions";
 import type { AllowedMentions } from "effecord/model/message";
-import type { UploadFile } from "effecord/rest";
-import type { AckPolicyViolationError, ResponderError } from "#errors";
+import type { InteractionModalCallbackData, UploadFile } from "effecord/rest";
+import { UiValidationError, type AckPolicyViolationError, type ResponderError } from "#errors";
+import { UiSerializeSymbol, type SerializedUiPayload, type UiSerializable } from "#bot/ui-protocol";
 
 export const DEFAULT_ALLOWED_MENTIONS: AllowedMentions = { parse: [] };
 
@@ -93,6 +97,30 @@ export const normalizeResponsePayload = (
   skipEmpty = false,
 ): InteractionResponseInput => normalizePayload(payload, policy, skipEmpty);
 
+const stripPollForUpdate = (
+  options: InteractionResponseMessageOptions,
+): InteractionResponseUpdateOptions => {
+  const { poll: _poll, ...rest } = options;
+
+  return rest;
+};
+
+export const normalizeUpdatePayload = (
+  payload: InteractionResponseInput,
+  policy: AllowedMentionsPolicy,
+  skipEmpty = false,
+): InteractionResponseUpdateInput => {
+  if (Predicate.isString(payload) || isMessageBuilder(payload)) {
+    return normalizePayload<InteractionResponseUpdateOptions>(payload, policy, skipEmpty);
+  }
+
+  return normalizePayload<InteractionResponseUpdateOptions>(
+    stripPollForUpdate(payload),
+    policy,
+    skipEmpty,
+  );
+};
+
 export const normalizeFollowupEditPayload = (
   payload: FollowupEditInput,
   policy: AllowedMentionsPolicy,
@@ -102,6 +130,148 @@ export const normalizeFollowupSendPayload = (
   payload: FollowupSendInput,
   policy: AllowedMentionsPolicy,
 ): FollowupSendInput => normalizePayload(payload, policy);
+
+const serializeUiMessageForResponder = (
+  node: UiSerializable,
+  operation: string,
+): Effect.Effect<SerializedUiPayload, UiValidationError> => {
+  const serializer = node[UiSerializeSymbol];
+
+  if (serializer === undefined) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path: "root",
+        limit: Option.none(),
+        actual: Option.none(),
+        message: "Expected a Conducord UI element created with conducord/ui.",
+      }),
+    );
+  }
+
+  return serializer.toMessage.pipe(
+    Effect.withSpan("conducord.ui.serialize", {
+      attributes: {
+        "conducord.ui.operation": operation,
+      },
+    }),
+  );
+};
+
+const serializeUiModalForResponder = (
+  node: UiSerializable,
+): Effect.Effect<InteractionModalCallbackData, UiValidationError> => {
+  const serializer = node[UiSerializeSymbol];
+
+  if (serializer === undefined) {
+    return Effect.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path: "root",
+        limit: Option.none(),
+        actual: Option.none(),
+        message: "Expected a Conducord Modal element created with conducord/ui.",
+      }),
+    );
+  }
+
+  return serializer.toModal.pipe(
+    Effect.withSpan("conducord.ui.serialize", {
+      attributes: {
+        "conducord.ui.operation": "modal",
+      },
+    }),
+  );
+};
+
+const rejectPollOnEdit = (
+  serialized: SerializedUiPayload,
+): Effect.Effect<SerializedUiPayload, UiValidationError> =>
+  serialized.poll !== undefined
+    ? Effect.fail(
+        new UiValidationError({
+          code: "POLL_NOT_ALLOWED_ON_EDIT",
+          path: "root.Poll",
+          limit: Option.none(),
+          actual: Option.none(),
+          message:
+            "Discord does not allow adding or modifying polls when editing or updating a message.",
+        }),
+      )
+    : Effect.succeed(serialized);
+
+const isUploadFileArray = (
+  value: ReadonlyArray<UploadFile> | FollowupEditOptions,
+): value is ReadonlyArray<UploadFile> => Array.isArray(value);
+
+const mergeFollowupFiles = (
+  autoFiles: ReadonlyArray<UploadFile> | undefined,
+  callerFiles: ReadonlyArray<UploadFile> | undefined,
+): ReadonlyArray<UploadFile> | undefined => {
+  const combined = [...(autoFiles ?? []), ...(callerFiles ?? [])];
+
+  return combined.length > 0 ? combined : undefined;
+};
+
+const toFollowupEditPayload = (serialized: SerializedUiPayload): FollowupEditInput => {
+  const body: Types.Mutable<Exclude<FollowupEditInput, string | MessageBuilder>> = {
+    components: serialized.components,
+  };
+
+  if (serialized.content !== undefined) {
+    body.content = serialized.content;
+  }
+
+  if (serialized.embeds !== undefined) {
+    body.embeds = serialized.embeds;
+  }
+
+  if (serialized.allowedMentions !== undefined) {
+    body.allowedMentions = serialized.allowedMentions;
+  }
+
+  if (serialized.flags !== undefined) {
+    body.flags = serialized.flags;
+  }
+
+  if (serialized.attachments !== undefined) {
+    body.attachments = serialized.attachments;
+  }
+
+  return body;
+};
+
+const toFollowupSendPayload = (serialized: SerializedUiPayload): FollowupSendInput => {
+  const body: Types.Mutable<Exclude<FollowupSendInput, string | MessageBuilder>> = {
+    components: serialized.components,
+  };
+
+  if (serialized.content !== undefined) {
+    body.content = serialized.content;
+  }
+
+  if (serialized.embeds !== undefined) {
+    body.embeds = serialized.embeds;
+  }
+
+  if (serialized.tts !== undefined) {
+    body.tts = serialized.tts;
+  }
+
+  if (serialized.allowedMentions !== undefined) {
+    body.allowedMentions = serialized.allowedMentions;
+  }
+
+  if (serialized.flags !== undefined) {
+    body.flags = serialized.flags;
+  }
+
+  if (serialized.poll !== undefined) {
+    body.poll = serialized.poll;
+  }
+
+  return body;
+};
 
 export interface InitialResponderService {
   readonly reply: (
@@ -132,18 +302,113 @@ export interface FollowupResponderService {
 
 export class InitialResponder extends Context.Service<InitialResponder, InitialResponderService>()(
   "conducord/InitialResponder",
-) {}
+) {
+  static readonly replyUi = (
+    node: UiSerializable,
+  ): Effect.Effect<void, AckPolicyViolationError | UiValidationError, InitialResponder> =>
+    Effect.gen(function* () {
+      const responder = yield* InitialResponder;
+      const serialized = yield* serializeUiMessageForResponder(node, "reply");
+
+      return yield* responder.reply(serialized);
+    });
+
+  static readonly modalUi = (
+    node: UiSerializable,
+  ): Effect.Effect<void, AckPolicyViolationError | UiValidationError, InitialResponder> =>
+    Effect.gen(function* () {
+      const responder = yield* InitialResponder;
+      const modal = yield* serializeUiModalForResponder(node);
+
+      return yield* responder.modal(modal);
+    });
+}
 
 export class DeferredResponder extends Context.Service<
   DeferredResponder,
   DeferredResponderService
->()("conducord/DeferredResponder") {}
+>()("conducord/DeferredResponder") {
+  static readonly editReplyUi = (
+    node: UiSerializable,
+    options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
+  ): Effect.Effect<void, ResponderError | UiValidationError, DeferredResponder> =>
+    Effect.gen(function* () {
+      const responder = yield* DeferredResponder;
+
+      const serialized = yield* serializeUiMessageForResponder(node, "editReply").pipe(
+        Effect.flatMap(rejectPollOnEdit),
+      );
+
+      const body = toFollowupEditPayload(serialized);
+
+      if (options === undefined) {
+        return yield* serialized.files !== undefined
+          ? responder.editReply(body, serialized.files)
+          : responder.editReply(body);
+      }
+
+      if (isUploadFileArray(options)) {
+        const merged = mergeFollowupFiles(serialized.files, options);
+
+        return yield* merged !== undefined
+          ? responder.editReply(body, merged)
+          : responder.editReply(body);
+      }
+
+      const merged = mergeFollowupFiles(serialized.files, options.files);
+
+      return yield* responder.editReply(
+        body,
+        merged !== undefined ? { ...options, files: merged } : options,
+      );
+    });
+}
 
 export class UpdateResponder extends Context.Service<UpdateResponder, UpdateResponderService>()(
   "conducord/UpdateResponder",
-) {}
+) {
+  static readonly updateUi = (
+    node: UiSerializable,
+  ): Effect.Effect<void, AckPolicyViolationError | UiValidationError, UpdateResponder> =>
+    Effect.gen(function* () {
+      const responder = yield* UpdateResponder;
+
+      const serialized = yield* serializeUiMessageForResponder(node, "update").pipe(
+        Effect.flatMap(rejectPollOnEdit),
+      );
+
+      return yield* responder.update(serialized);
+    });
+}
 
 export class FollowupResponder extends Context.Service<
   FollowupResponder,
   FollowupResponderService
->()("conducord/FollowupResponder") {}
+>()("conducord/FollowupResponder") {
+  static readonly followupUi = (
+    node: UiSerializable,
+    options?: FollowupSendOptions,
+  ): Effect.Effect<void, ResponderError | UiValidationError, FollowupResponder> =>
+    Effect.gen(function* () {
+      const responder = yield* FollowupResponder;
+      const serialized = yield* serializeUiMessageForResponder(node, "followup");
+      const body = toFollowupSendPayload(serialized);
+      const mergedFiles = mergeFollowupFiles(serialized.files, options?.files);
+      const mergedEphemeral = options?.ephemeral ?? serialized.ephemeral;
+
+      const mergedOptions: Types.Mutable<FollowupSendOptions> =
+        options !== undefined ? { ...options } : {};
+
+      if (mergedFiles !== undefined) {
+        mergedOptions.files = mergedFiles;
+      }
+
+      if (mergedEphemeral !== undefined) {
+        mergedOptions.ephemeral = mergedEphemeral;
+      }
+
+      const hasOptions = Object.keys(mergedOptions).length > 0;
+
+      return yield* hasOptions ? responder.followup(body, mergedOptions) : responder.followup(body);
+    });
+}

@@ -7,12 +7,16 @@ import type {
   MessageBitSet,
   SelectDefaultValue,
 } from "effecord/model/message";
+import type { PartialAttachment, UploadFile } from "effecord/rest";
 import {
   ButtonKind,
+  OptionPart,
   ThumbnailAccessory,
   UiNode,
+  UiPart,
   normalizeChildren,
   normalizeEmoji,
+  normalizeTextChildren,
   type ActionRowNode,
   type ButtonNode,
   type ChannelSelectNode,
@@ -33,7 +37,9 @@ import {
   type SeparatorNode,
   type SeparatorSize,
   type StringSelectNode,
-  type TextDisplayChild,
+  type SubNode,
+  type TextChild,
+  type TextContent,
   type TextDisplayNode,
   type TextInputNode,
   type TextInputVariant,
@@ -41,15 +47,18 @@ import {
   type UiEmojiInput,
   type UserSelectNode,
 } from "#ui/nodes";
+import { attachUiSerializer } from "#ui/serialize";
 
 export interface ActionRowProps {
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }
 
 export const ActionRow = (props: ActionRowProps): ActionRowNode =>
-  UiNode.ActionRow({
-    children: normalizeChildren(props.children),
-  });
+  attachUiSerializer(
+    UiNode.ActionRow({
+      children: normalizeChildren(props.children),
+    }),
+  );
 
 type LabelOrEmoji =
   | {
@@ -120,15 +129,7 @@ export const Button = (props: ButtonProps): ButtonNode =>
     disabled: Option.fromUndefinedOr(props.disabled),
   });
 
-export interface StringSelectProps {
-  readonly customId: SelectCustomId<"string">;
-  readonly options: ReadonlyArray<SelectOptionInput>;
-  readonly placeholder?: string;
-  readonly minValues?: number;
-  readonly maxValues?: number;
-  readonly required?: boolean;
-  readonly disabled?: boolean;
-}
+export interface SelectOptionProps extends SelectOptionInput {}
 
 const normalizeSelectOption = (option: SelectOptionInput): SelectOptionNode => ({
   label: option.label,
@@ -138,10 +139,52 @@ const normalizeSelectOption = (option: SelectOptionInput): SelectOptionNode => (
   default: Option.fromUndefinedOr(option.default),
 });
 
+export const SelectOption = (props: SelectOptionProps): SubNode =>
+  UiNode.SubNode({
+    part: UiPart.Option({
+      part: OptionPart.SelectOption({
+        option: normalizeSelectOption(props),
+      }),
+    }),
+  });
+
+export type DefaultValueProps = SelectDefaultValue;
+
+export const DefaultValue = (props: DefaultValueProps): SubNode =>
+  UiNode.SubNode({
+    part: UiPart.Option({
+      part: OptionPart.DefaultValue({
+        value: props,
+      }),
+    }),
+  });
+
+interface StringSelectCommonProps {
+  readonly customId: SelectCustomId<"string">;
+  readonly placeholder?: string;
+  readonly minValues?: number;
+  readonly maxValues?: number;
+  readonly required?: boolean;
+  readonly disabled?: boolean;
+}
+
+export type StringSelectProps = StringSelectCommonProps &
+  (
+    | {
+        readonly options: ReadonlyArray<SelectOptionInput>;
+        readonly children?: never;
+      }
+    | {
+        readonly options?: never;
+        readonly children: UiChild | ReadonlyArray<UiChild>;
+      }
+  );
+
 export const StringSelect = (props: StringSelectProps): StringSelectNode =>
   UiNode.StringSelect({
     customId: props.customId,
-    options: props.options.map(normalizeSelectOption),
+    options: props.options !== undefined ? props.options.map(normalizeSelectOption) : [],
+    children: normalizeChildren(props.children),
     placeholder: Option.fromUndefinedOr(props.placeholder),
     minValues: Option.fromUndefinedOr(props.minValues),
     maxValues: Option.fromUndefinedOr(props.maxValues),
@@ -149,27 +192,38 @@ export const StringSelect = (props: StringSelectProps): StringSelectNode =>
     disabled: Option.fromUndefinedOr(props.disabled),
   });
 
+export type EntitySelectDefaultsProps =
+  | {
+      readonly defaultValues: ReadonlyArray<SelectDefaultValue>;
+      readonly children?: never;
+    }
+  | {
+      readonly defaultValues?: never;
+      readonly children?: UiChild | ReadonlyArray<UiChild>;
+    };
+
 export interface EntitySelectBaseProps {
   readonly placeholder?: string;
-  readonly defaultValues?: ReadonlyArray<SelectDefaultValue>;
   readonly minValues?: number;
   readonly maxValues?: number;
   readonly required?: boolean;
   readonly disabled?: boolean;
 }
 
-const normalizeEntitySelectFields = (props: EntitySelectBaseProps) => ({
+const normalizeEntitySelectFields = (props: EntitySelectBaseProps & EntitySelectDefaultsProps) => ({
   placeholder: Option.fromUndefinedOr(props.placeholder),
   defaultValues: Option.fromUndefinedOr(props.defaultValues),
+  children: normalizeChildren(props.children),
   minValues: Option.fromUndefinedOr(props.minValues),
   maxValues: Option.fromUndefinedOr(props.maxValues),
   required: Option.fromUndefinedOr(props.required),
   disabled: Option.fromUndefinedOr(props.disabled),
 });
 
-export interface UserSelectProps extends EntitySelectBaseProps {
-  readonly customId: SelectCustomId<"user">;
-}
+export type UserSelectProps = EntitySelectBaseProps &
+  EntitySelectDefaultsProps & {
+    readonly customId: SelectCustomId<"user">;
+  };
 
 export const UserSelect = (props: UserSelectProps): UserSelectNode =>
   UiNode.UserSelect({
@@ -177,9 +231,10 @@ export const UserSelect = (props: UserSelectProps): UserSelectNode =>
     ...normalizeEntitySelectFields(props),
   });
 
-export interface RoleSelectProps extends EntitySelectBaseProps {
-  readonly customId: SelectCustomId<"role">;
-}
+export type RoleSelectProps = EntitySelectBaseProps &
+  EntitySelectDefaultsProps & {
+    readonly customId: SelectCustomId<"role">;
+  };
 
 export const RoleSelect = (props: RoleSelectProps): RoleSelectNode =>
   UiNode.RoleSelect({
@@ -187,10 +242,11 @@ export const RoleSelect = (props: RoleSelectProps): RoleSelectNode =>
     ...normalizeEntitySelectFields(props),
   });
 
-export interface ChannelSelectProps extends EntitySelectBaseProps {
-  readonly customId: SelectCustomId<"channel">;
-  readonly channelTypes?: ReadonlyArray<KnownChannelType>;
-}
+export type ChannelSelectProps = EntitySelectBaseProps &
+  EntitySelectDefaultsProps & {
+    readonly customId: SelectCustomId<"channel">;
+    readonly channelTypes?: ReadonlyArray<KnownChannelType>;
+  };
 
 export const ChannelSelect = (props: ChannelSelectProps): ChannelSelectNode =>
   UiNode.ChannelSelect({
@@ -199,9 +255,10 @@ export const ChannelSelect = (props: ChannelSelectProps): ChannelSelectNode =>
     ...normalizeEntitySelectFields(props),
   });
 
-export interface MentionableSelectProps extends EntitySelectBaseProps {
-  readonly customId: SelectCustomId<"mentionable">;
-}
+export type MentionableSelectProps = EntitySelectBaseProps &
+  EntitySelectDefaultsProps & {
+    readonly customId: SelectCustomId<"mentionable">;
+  };
 
 export const MentionableSelect = (props: MentionableSelectProps): MentionableSelectNode =>
   UiNode.MentionableSelect({
@@ -239,11 +296,13 @@ export interface ModalProps {
 }
 
 export const Modal = (props: ModalProps): ModalNode =>
-  UiNode.Modal({
-    customId: props.customId,
-    title: props.title,
-    children: normalizeChildren(props.children),
-  });
+  attachUiSerializer(
+    UiNode.Modal({
+      customId: props.customId,
+      title: props.title,
+      children: normalizeChildren(props.children),
+    }),
+  );
 
 export type TextDisplayProps =
   | {
@@ -252,58 +311,26 @@ export type TextDisplayProps =
     }
   | {
       readonly content?: never;
-      readonly children?: TextDisplayChild;
+      readonly children?: TextChild;
     };
-
-const isTextDisplayChildArray = (
-  value: Exclude<TextDisplayChild, null | undefined>,
-): value is ReadonlyArray<TextDisplayChild> => Array.isArray(value);
-
-const flattenTextDisplayChild = (child: TextDisplayChild, parts: Array<string>): boolean => {
-  if (Predicate.isNullish(child) || child === false) {
-    return false;
-  }
-
-  if (Predicate.isString(child)) {
-    parts.push(child);
-
-    return false;
-  }
-
-  if (Predicate.isNumber(child)) {
-    parts.push(String(child));
-
-    return false;
-  }
-
-  if (isTextDisplayChildArray(child)) {
-    let invalidChild = false;
-
-    for (const item of child) {
-      invalidChild = flattenTextDisplayChild(item, parts) || invalidChild;
-    }
-
-    return invalidChild;
-  }
-
-  return true;
-};
 
 export const TextDisplay = (props: TextDisplayProps): TextDisplayNode => {
   if (Predicate.isString(props.content)) {
-    return UiNode.TextDisplay({
-      content: props.content,
-      invalidChild: false,
-    });
+    return attachUiSerializer(
+      UiNode.TextDisplay({
+        content: props.content,
+        invalidChild: false,
+      }),
+    );
   }
 
-  const parts: Array<string> = [];
-  const invalidChild = flattenTextDisplayChild(props.children, parts);
-
-  return UiNode.TextDisplay({
-    content: parts.join(""),
-    invalidChild,
-  });
+  return attachUiSerializer(
+    UiNode.TextDisplay({
+      content: "",
+      richChildren: normalizeTextChildren(props.children),
+      invalidChild: false,
+    }),
+  );
 };
 
 export interface SeparatorProps {
@@ -312,19 +339,17 @@ export interface SeparatorProps {
 }
 
 export const Separator = (props: SeparatorProps = {}): SeparatorNode =>
-  UiNode.Separator({
-    divider: Option.fromUndefinedOr(props.divider),
-    spacing: Option.fromUndefinedOr(props.spacing),
-  });
+  attachUiSerializer(
+    UiNode.Separator({
+      divider: Option.fromUndefinedOr(props.divider),
+      spacing: Option.fromUndefinedOr(props.spacing),
+    }),
+  );
 
 export interface MediaGalleryItemProps {
   readonly url: string;
   readonly description?: string;
   readonly spoiler?: boolean;
-}
-
-export interface MediaGalleryProps {
-  readonly items: ReadonlyArray<MediaGalleryItemProps>;
 }
 
 const normalizeMediaGalleryItem = (item: MediaGalleryItemProps): MediaGalleryEntry => ({
@@ -333,21 +358,59 @@ const normalizeMediaGalleryItem = (item: MediaGalleryItemProps): MediaGalleryEnt
   spoiler: Option.fromUndefinedOr(item.spoiler),
 });
 
-export const MediaGallery = (props: MediaGalleryProps): MediaGalleryNode =>
-  UiNode.MediaGallery({
-    items: props.items.map(normalizeMediaGalleryItem),
+export const MediaGalleryItem = (props: MediaGalleryItemProps): SubNode =>
+  UiNode.SubNode({
+    part: UiPart.Option({
+      part: OptionPart.MediaGalleryItem({
+        entry: normalizeMediaGalleryItem(props),
+      }),
+    }),
   });
 
-export interface FileProps {
-  readonly url: `attachment://${string}`;
-  readonly spoiler?: boolean;
-}
+export type MediaGalleryProps =
+  | {
+      readonly items: ReadonlyArray<MediaGalleryItemProps>;
+      readonly children?: never;
+    }
+  | {
+      readonly items?: never;
+      readonly children: UiChild | ReadonlyArray<UiChild>;
+    };
+
+export const MediaGallery = (props: MediaGalleryProps): MediaGalleryNode =>
+  attachUiSerializer(
+    UiNode.MediaGallery({
+      items: props.items !== undefined ? props.items.map(normalizeMediaGalleryItem) : [],
+      children: normalizeChildren(props.children),
+    }),
+  );
+
+export type FileProps =
+  | {
+      readonly url: `attachment://${string}`;
+      readonly file?: never;
+      readonly spoiler?: boolean;
+    }
+  | {
+      readonly url?: never;
+      readonly file: UploadFile;
+      readonly spoiler?: boolean;
+    };
 
 export const File = (props: FileProps): FileNode =>
-  UiNode.File({
-    url: props.url,
-    spoiler: Option.fromUndefinedOr(props.spoiler),
-  });
+  attachUiSerializer(
+    props.file !== undefined
+      ? UiNode.File({
+          url: `attachment://${props.file.filename}`,
+          upload: Option.some(props.file),
+          spoiler: Option.fromUndefinedOr(props.spoiler),
+        })
+      : UiNode.File({
+          url: props.url,
+          upload: Option.none(),
+          spoiler: Option.fromUndefinedOr(props.spoiler),
+        }),
+  );
 
 export interface ThumbnailProps {
   readonly url: string;
@@ -368,10 +431,12 @@ export interface SectionProps {
 }
 
 export const Section = (props: SectionProps): SectionNode =>
-  UiNode.Section({
-    accessory: props.accessory,
-    children: normalizeChildren(props.children),
-  });
+  attachUiSerializer(
+    UiNode.Section({
+      accessory: props.accessory,
+      children: normalizeChildren(props.children),
+    }),
+  );
 
 export interface ContainerProps {
   readonly accentColor?: number | null;
@@ -380,29 +445,37 @@ export interface ContainerProps {
 }
 
 export const Container = (props: ContainerProps): ContainerNode =>
-  UiNode.Container({
-    accentColor: Option.fromNullishOr(props.accentColor),
-    spoiler: Option.fromUndefinedOr(props.spoiler),
-    children: normalizeChildren(props.children),
-  });
+  attachUiSerializer(
+    UiNode.Container({
+      accentColor: Option.fromNullishOr(props.accentColor),
+      spoiler: Option.fromUndefinedOr(props.spoiler),
+      children: normalizeChildren(props.children),
+    }),
+  );
 
 export interface MessageProps {
-  readonly content?: string;
+  readonly content?: TextContent;
   readonly embeds?: ReadonlyArray<Embed>;
   readonly ephemeral?: boolean;
   readonly tts?: boolean;
   readonly allowedMentions?: AllowedMentions;
   readonly flags?: MessageBitSet;
+  readonly files?: ReadonlyArray<UploadFile>;
+  readonly attachments?: ReadonlyArray<PartialAttachment>;
   readonly children?: UiChild | ReadonlyArray<UiChild>;
 }
 
 export const Message = (props: MessageProps): MessageNode =>
-  UiNode.Message({
-    content: Option.fromUndefinedOr(props.content),
-    embeds: Option.fromUndefinedOr(props.embeds),
-    ephemeral: Option.fromUndefinedOr(props.ephemeral),
-    tts: Option.fromUndefinedOr(props.tts),
-    allowedMentions: Option.fromUndefinedOr(props.allowedMentions),
-    flags: Option.fromUndefinedOr(props.flags),
-    children: normalizeChildren(props.children),
-  });
+  attachUiSerializer(
+    UiNode.Message({
+      content: Option.fromUndefinedOr(props.content),
+      embeds: Option.fromUndefinedOr(props.embeds),
+      ephemeral: Option.fromUndefinedOr(props.ephemeral),
+      tts: Option.fromUndefinedOr(props.tts),
+      allowedMentions: Option.fromUndefinedOr(props.allowedMentions),
+      flags: Option.fromUndefinedOr(props.flags),
+      files: Option.fromUndefinedOr(props.files),
+      attachments: Option.fromUndefinedOr(props.attachments),
+      children: normalizeChildren(props.children),
+    }),
+  );

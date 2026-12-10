@@ -10,6 +10,9 @@ export const UiValidationErrorCode = Schema.Literals([
   "V2_INCOMPATIBLE_FIELDS",
   "INVALID_NESTING",
   "INVALID_TEXT_CHILD",
+  "POLL_NOT_ALLOWED_ON_EDIT",
+  "DUPLICATE_FILE_NAME",
+  "MAX_FILES_EXCEEDED",
 ]);
 
 export type UiValidationErrorCode = typeof UiValidationErrorCode.Type;

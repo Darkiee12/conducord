@@ -11,8 +11,8 @@ Effect v4-native, full-stack Discord framework built on [`effecord`](https://git
 | Subpath | Contents | Runtime Notes |
 | --- | --- | --- |
 | `conducord` | `Conducord`, `Plugin`, `WorkerHandler`, `BotRunner`, `Command`, `CommandGroup`, `SubcommandGroup`, `CommandSync`, `Action` (`button`/`select`/`modal`), `Guards`, `Page`, `Event`, `Middleware`, `CommandOption`, `Invocation`, `CustomId`, `SnowflakeBase62`, `RuntimeBindings`, `GatewayCapability`, responders, typed errors (`GuardError`, `StaleInteractionError`, `CommandSyncEmptyError`, `RouteCollisionError`, `PluginCollisionError`, `CommandHierarchyError`, ...) | Edge Workers, Bun, Node (`BotRunner` tree-shakes out of Worker bundles) |
-| `conducord/ui` | `jsxImportSource` TSX runtime, `<Message>` root, discriminated `<Button>`, entity selects (`UserSelect`, `RoleSelect`, `ChannelSelect`, `MentionableSelect`), Components v2 (`Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File`), `<Modal>`, `Ui.serialize` / `Ui.serializeModal`, `UiValidationError` | Edge Workers, Bun, Node |
-| `conducord/lint` | Zero-dependency `oxlint` JS plugin (`conducordLintPlugin`, `recommendedRules`) with 5 import-aware Discord JSX rules | Dev / CI (`oxlint`) |
+| `conducord/ui` | `jsxImportSource` TSX runtime, `<Message>` root, `<Format />` Discord Markdown, `<Embed>` & `<Poll>` trees, discriminated `<Button>`, entity selects & JSX child options (`<SelectOption>`, `<MediaGalleryItem>`, `<DefaultValue>`), Components v2 (`Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File` uploads), Modal V2 (`<Modal>`, `<Label>`, 11 typed modal controls), `Ui.make` / `Ui.makeModal` / `Ui.makeComponent` / `Ui.makeEmbed` / `Ui.makePoll` (`Ui.serialize` aliases), `UiValidationError` | Edge Workers, Bun, Node |
+| `conducord/lint` | Effect-native `oxlint` JS plugin via `effect-oxlint` (`conducordLintPlugin`, `conducordLintPlugin.configs.recommended`, `recommendedRules`) with 10 import-aware Discord JSX rules (9 error rules incl. `component-bounds` + `dynamic-component-bounds` warn) | Dev / CI (`oxlint`) |
 | `conducord/lint/recommended.json` | Static `oxlint` preset for `.oxlintrc.json` `"extends"` | Dev / CI (`oxlint`) |
 | `conducord/http` | `HttpEdge.fromApp`, `HttpEdge.layer`, `HttpEdge.toWebHandler`, `CloudflareEnv`, `CloudflareExecutionContext`, `RpcContractEntry`, re-exports of `effect/http` & `effect/rpc` | Edge Workers, Bun, Node |
 | `conducord/client` | `Client.make<RpcContract>` typed JSON-RPC 2.0 `fetch` proxy | **Zero runtime dependencies** (browser, SSR, Bun, Node) |
@@ -188,7 +188,7 @@ const app = Conducord.make({
 
 ### 3. Static Discord JSX Linting (`conducord/lint`)
 
-Enable the zero-dependency `oxlint` plugin in `.oxlintrc.json`:
+Enable the Effect-native `oxlint` plugin in `.oxlintrc.json`:
 
 ```json
 {

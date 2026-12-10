@@ -349,7 +349,7 @@ export const runDev = (
             updated.botChanged || updated.apiChanged
               ? Console.log(
                   `Regenerated ${String(updated.botRoutes.length)} bot / ${String(updated.apiRoutes.length)} api route(s)`,
-                )
+                ).pipe(Effect.andThen(Console.log(formatRouteTree(updated))))
               : Effect.void,
           onError: (cause) => Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
         };

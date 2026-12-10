@@ -22,11 +22,15 @@ import {
 import type { PermissionFlags } from "effecord/model/permission";
 import type { CreateApplicationCommandBody } from "effecord/rest";
 import type { Invocation } from "#bot/invocation";
-import type {
-  ValidCommandDescription,
-  ValidContextMenuName,
-  ValidOptionsMap,
-  ValidSlashName,
+import {
+  encodeIntegrationTypes,
+  encodeInteractionContexts,
+  type IntegrationTypeInput,
+  type InteractionContextInput,
+  type ValidCommandDescription,
+  type ValidContextMenuName,
+  type ValidOptionsMap,
+  type ValidSlashName,
 } from "#bot/metadata";
 import {
   filterAutocompleteMiddleware,
@@ -181,8 +185,8 @@ const toDefaultMemberPermissionsPolicy = (
 };
 
 export interface CommandDefaults {
-  readonly integrationTypes?: ReadonlyArray<ApplicationIntegrationType>;
-  readonly contexts?: ReadonlyArray<InteractionContextType>;
+  readonly integrationTypes?: ReadonlyArray<IntegrationTypeInput>;
+  readonly contexts?: ReadonlyArray<InteractionContextInput>;
   readonly defaultMemberPermissions?: PermissionFlags | null;
   readonly nsfw?: boolean;
 }
@@ -213,8 +217,11 @@ export type CommandMetadataInput = {
 export const normalizeCommandMetadata = (
   metadata: CommandMetadataInput,
 ): NormalizedCommandMetadata => ({
-  integrationTypes: Option.fromUndefinedOr(metadata.integrationTypes),
-  contexts: Option.fromUndefinedOr(metadata.contexts),
+  integrationTypes: Option.map(
+    Option.fromUndefinedOr(metadata.integrationTypes),
+    encodeIntegrationTypes,
+  ),
+  contexts: Option.map(Option.fromUndefinedOr(metadata.contexts), encodeInteractionContexts),
   defaultMemberPermissions: toDefaultMemberPermissionsPolicy(metadata.defaultMemberPermissions),
   nsfw: Option.fromUndefinedOr(metadata.nsfw),
   registration: Option.fromUndefinedOr(metadata.registration),
@@ -408,11 +415,11 @@ type IsTopLevelOnlyMetadata<IntegrationTypes, Contexts, Perms, Nsfw, Registratio
   : true;
 
 type ValidRegistrationForIntegrationTypes<
-  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
+  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined,
   Registration extends CommandRegistration | undefined,
 > = [Registration] extends ["guild"]
   ? [IntegrationTypes] extends [ReadonlyArray<infer Item>]
-    ? Extract<Item, typeof ApplicationIntegrationType.enums.UserInstall> extends never
+    ? Extract<Item, typeof ApplicationIntegrationType.enums.UserInstall | "user"> extends never
       ? Registration
       : never
     : Registration
@@ -455,17 +462,17 @@ const applyCommandMetadata = (
   defaults: Option.Option<CommandDefaults>,
   includeDescriptionLocalizations: boolean,
 ): void => {
-  const effectiveIntegrationTypes = resolveDefault(
-    metadata.integrationTypes,
-    defaults,
-    (d) => d.integrationTypes,
+  const effectiveIntegrationTypes = resolveDefault(metadata.integrationTypes, defaults, (d) =>
+    d.integrationTypes !== undefined ? encodeIntegrationTypes(d.integrationTypes) : undefined,
   );
 
   if (Option.isSome(effectiveIntegrationTypes)) {
     target.integrationTypes = effectiveIntegrationTypes.value;
   }
 
-  const effectiveContexts = resolveDefault(metadata.contexts, defaults, (d) => d.contexts);
+  const effectiveContexts = resolveDefault(metadata.contexts, defaults, (d) =>
+    d.contexts !== undefined ? encodeInteractionContexts(d.contexts) : undefined,
+  );
 
   if (Option.isSome(effectiveContexts)) {
     target.contexts = effectiveContexts.value;
@@ -630,8 +637,8 @@ interface CommandMakeCommonOptions<
   E,
   R,
   AutoMap,
-  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
-  Contexts extends ReadonlyArray<InteractionContextType> | undefined,
+  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined,
+  Contexts extends ReadonlyArray<InteractionContextInput> | undefined,
   Perms extends PermissionFlags | null | undefined,
   Nsfw extends boolean | undefined,
   Registration extends CommandRegistration | undefined,
@@ -664,8 +671,8 @@ interface CommandMakeNamedOptions<
   E,
   R,
   AutoMap,
-  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
-  Contexts extends ReadonlyArray<InteractionContextType> | undefined,
+  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined,
+  Contexts extends ReadonlyArray<InteractionContextInput> | undefined,
   Perms extends PermissionFlags | null | undefined,
   Nsfw extends boolean | undefined,
   Registration extends CommandRegistration | undefined,
@@ -704,8 +711,8 @@ interface CommandMakeUnnamedOptions<
   E,
   R,
   AutoMap,
-  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
-  Contexts extends ReadonlyArray<InteractionContextType> | undefined,
+  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined,
+  Contexts extends ReadonlyArray<InteractionContextInput> | undefined,
   Perms extends PermissionFlags | null | undefined,
   Nsfw extends boolean | undefined,
   Registration extends CommandRegistration | undefined,
@@ -910,8 +917,8 @@ function makeCommand<
     never,
     never
   >,
-  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined = undefined,
-  Contexts extends ReadonlyArray<InteractionContextType> | undefined = undefined,
+  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined = undefined,
+  Contexts extends ReadonlyArray<InteractionContextInput> | undefined = undefined,
   Perms extends PermissionFlags | null | undefined = undefined,
   Nsfw extends boolean | undefined = undefined,
   Registration extends CommandRegistration | undefined = undefined,
@@ -972,8 +979,8 @@ function makeCommand<
     never,
     never
   >,
-  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined = undefined,
-  Contexts extends ReadonlyArray<InteractionContextType> | undefined = undefined,
+  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined = undefined,
+  Contexts extends ReadonlyArray<InteractionContextInput> | undefined = undefined,
   Perms extends PermissionFlags | null | undefined = undefined,
   Nsfw extends boolean | undefined = undefined,
   Registration extends CommandRegistration | undefined = undefined,
@@ -1022,8 +1029,8 @@ function makeCommand<
   R,
   AutoE,
   AutoR,
-  IntegrationTypes extends ReadonlyArray<ApplicationIntegrationType> | undefined,
-  Contexts extends ReadonlyArray<InteractionContextType> | undefined,
+  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined,
+  Contexts extends ReadonlyArray<InteractionContextInput> | undefined,
   Perms extends PermissionFlags | null | undefined,
   Nsfw extends boolean | undefined,
   Registration extends CommandRegistration | undefined,

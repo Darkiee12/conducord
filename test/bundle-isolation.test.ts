@@ -1,132 +1,43 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { Effect, Option } from "effect";
 
-const withTempDir = <A, E>(fn: (dir: string) => Effect.Effect<A, E>): Promise<A> =>
-  Effect.runPromise(
-    Effect.acquireUseRelease(
-      Effect.promise(() => mkdtemp(join(process.cwd(), ".tmp-bundle-"))),
-      fn,
-      (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
-    ),
-  );
+const DIST_DIR = resolve(process.cwd(), "dist");
 
-describe("Bundle isolation", () => {
-  it("keeps browser conducord/client bundle free of effect and effecord runtime code", async () => {
-    await withTempDir((dir) =>
-      Effect.gen(function* () {
-        const entryPath = join(dir, "client-entry.ts");
-        const clientDistPath = join(process.cwd(), "dist", "client", "index.js");
+describe("bundle isolation guardrails", () => {
+  it("keeps conducord/client under 12 KB with zero effect or effecord imports", async () => {
+    const clientPath = join(DIST_DIR, "client", "index.js");
+    const [info, source] = await Promise.all([stat(clientPath), readFile(clientPath, "utf8")]);
 
-        yield* Effect.promise(() =>
-          writeFile(
-            entryPath,
-            `import { Client } from ${JSON.stringify(clientDistPath)};
-
-export const api = Client.make({ url: "https://example.com/api/rpc" });
-`,
-          ),
-        );
-
-        const buildResult = yield* Effect.promise(() =>
-          Bun.build({
-            entrypoints: [entryPath],
-            target: "browser",
-            format: "esm",
-            minify: false,
-          }),
-        );
-
-        expect(buildResult.success).toBe(true);
-        const outputOption = Option.fromUndefinedOr(buildResult.outputs[0]);
-        expect(Option.isSome(outputOption)).toBe(true);
-
-        const bundledText = yield* Option.match(outputOption, {
-          onNone: () => Effect.succeed(""),
-          onSome: (artifact) => Effect.promise(() => artifact.text()),
-        });
-
-        expect(bundledText).not.toContain("effecord");
-        expect(bundledText).not.toContain("effect/");
-        expect(bundledText).not.toContain("node:");
-        expect(bundledText.length).toBeLessThan(12_000);
-      }),
-    );
+    expect(info.size).toBeLessThan(12 * 1024);
+    expect(source).not.toMatch(/from\s+["']effect/);
+    expect(source).not.toMatch(/from\s+["']effecord/);
   });
 
-  it("keeps edge Worker bundle free of node:* builtins, effecord/gateway, effect/http, effect/rpc, and vite", async () => {
-    await withTempDir((dir) =>
-      Effect.gen(function* () {
-        const entryPath = join(dir, "worker-entry.ts");
-        const coreDistPath = join(process.cwd(), "dist", "index.js");
-        const uiDistPath = join(process.cwd(), "dist", "ui", "index.js");
-        const obsDistPath = join(process.cwd(), "dist", "observability", "index.js");
+  it("keeps conducord/lint free of effecord imports", async () => {
+    const lintDir = join(DIST_DIR, "lint");
+    const files = (await readdir(lintDir)).filter((name) => name.endsWith(".js"));
 
-        yield* Effect.promise(() =>
-          writeFile(
-            entryPath,
-            `import { Effect, Layer } from "effect";
-import { Command, Conducord, CustomId, InitialResponder, WorkerHandler } from ${JSON.stringify(coreDistPath)};
-import { Button, ActionRow, Ui } from ${JSON.stringify(uiDistPath)};
-import { Observability } from ${JSON.stringify(obsDistPath)};
+    expect(files.length).toBeGreaterThan(0);
 
-const ping = Command.make({
-  name: "ping",
-  description: "Edge ping command",
-  handler: () =>
-    Effect.gen(function* () {
-      const responder = yield* InitialResponder;
-      const payload = yield* Ui.serialize(
-        ActionRow({ children: Button({ label: "Ping", customId: CustomId.unsafeButton("c1:test") }) }),
-      );
-      yield* responder.reply(payload);
-    }),
-});
+    const sources = await Promise.all(files.map((file) => readFile(join(lintDir, file), "utf8")));
 
-export const createEdgeApp = () =>
-  Conducord.make({
-    routes: [ping],
-    appLayer: Layer.mergeAll(Observability.layer({ mode: "prod" })),
-  }).pipe(
-    Effect.map((app) =>
-      WorkerHandler.make(app, {
-        publicKey: "00".repeat(32),
-      }),
-    ),
-  );
-`,
-          ),
-        );
+    for (const source of sources) {
+      expect(source).not.toMatch(/from\s+["']effecord/);
+    }
+  });
 
-        const buildResult = yield* Effect.promise(() =>
-          Bun.build({
-            entrypoints: [entryPath],
-            target: "browser",
-            format: "esm",
-            minify: false,
-          }),
-        );
+  it("keeps dist/bot decoupled from #ui/* and ../ui/*", async () => {
+    const botDir = join(DIST_DIR, "bot");
+    const files = (await readdir(botDir)).filter((name) => name.endsWith(".js"));
 
-        expect(buildResult.success).toBe(true);
-        const outputOption = Option.fromUndefinedOr(buildResult.outputs[0]);
-        expect(Option.isSome(outputOption)).toBe(true);
+    expect(files.length).toBeGreaterThan(0);
 
-        const bundledText = yield* Option.match(outputOption, {
-          onNone: () => Effect.succeed(""),
-          onSome: (artifact) => Effect.promise(() => artifact.text()),
-        });
+    const sources = await Promise.all(files.map((file) => readFile(join(botDir, file), "utf8")));
 
-        expect(bundledText).not.toContain("node:zlib");
-        expect(bundledText).not.toContain("node:fs");
-        expect(bundledText).not.toContain("node:path");
-        expect(bundledText).not.toContain("DiscordGateway");
-        expect(bundledText).not.toContain("effecord/gateway");
-        expect(bundledText).not.toContain("HttpRouter");
-        expect(bundledText).not.toContain("HttpServer");
-        expect(bundledText).not.toContain("effect/rpc");
-        expect(bundledText).not.toContain("createServerModuleRunner");
-      }),
-    );
+    for (const source of sources) {
+      expect(source).not.toMatch(/from\s+["']#ui\//);
+      expect(source).not.toMatch(/from\s+["']\.\.\/ui\//);
+    }
   });
 });

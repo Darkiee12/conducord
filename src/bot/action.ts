@@ -1,13 +1,4 @@
-import {
-  Array as Arr,
-  Data,
-  Effect,
-  type Layer,
-  Match,
-  Option,
-  Record as EffectRecord,
-  Schema,
-} from "effect";
+import { Array as Arr, Data, Effect, type Layer, Match, Option, Schema } from "effect";
 import { ModalFields } from "effecord/interactions";
 import type { ChannelId } from "effecord/model/channel";
 import type {
@@ -44,6 +35,19 @@ import {
   type SelectCustomId,
   type SelectKind,
 } from "#custom-id/codec";
+import {
+  ModalField,
+  buildModalFieldHandles,
+  extractDeclaredModalFields,
+  type ModalFieldDescriptor,
+  type ModalFieldHandles,
+  type ModalFieldOptions,
+  type ModalFieldValueFor,
+  type ModalFieldValues,
+  type ModalFieldsInput,
+  type ModalFieldsRecord,
+} from "#bot/modal-field";
+import type { ModalFieldHandle, ModalFieldKind } from "#bot/ui-protocol";
 import { CustomIdDecodeError, StaleInteractionError, type CustomIdOverflowError } from "#errors";
 
 export type ActionParamValue = string | number | boolean;
@@ -74,12 +78,17 @@ export type SelectValuesFor<Kind extends SelectKind> = Kind extends "string"
           ? ReadonlyArray<typeof SnowflakeSchema.Type>
           : never;
 
-export type ModalFieldHandles<Fields extends ReadonlyArray<string>> = {
-  readonly [K in Fields[number]]: K;
-};
-
-export type ModalFieldValues<Fields extends ReadonlyArray<string>> = {
-  readonly [K in Fields[number]]: string;
+export {
+  ModalField,
+  type ModalFieldDescriptor,
+  type ModalFieldHandle,
+  type ModalFieldHandles,
+  type ModalFieldKind,
+  type ModalFieldOptions,
+  type ModalFieldValueFor,
+  type ModalFieldValues,
+  type ModalFieldsInput,
+  type ModalFieldsRecord,
 };
 
 export type ComponentInvocationValue = Extract<
@@ -109,7 +118,7 @@ export interface SelectActionHandlerContext<
 
 export interface ModalActionHandlerContext<
   Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
-  Fields extends ReadonlyArray<string> = readonly [],
+  Fields extends ModalFieldsInput = readonly [],
 > {
   readonly interaction: ModalSubmitInteraction;
   readonly invocation: ModalInvocationValue;
@@ -148,7 +157,7 @@ export interface ModalActionRouteDefinition<
   R = never,
   Params = never,
   AckR = never,
-  Fields extends ReadonlyArray<string> = readonly [],
+  Fields extends ModalFieldsInput = readonly [],
 > extends ActionRouteDefinition<E, R, Params, AckR, ModalCustomId> {
   readonly fields: ModalFieldHandles<Fields>;
 }
@@ -275,48 +284,6 @@ const extractSelectValues = <Kind extends SelectKind>(
 ): Effect.Effect<SelectValuesFor<Kind>, StaleInteractionError> =>
   SELECT_VALUE_EXTRACTORS[kind](interaction, routeKey);
 
-function buildModalFieldHandles<const Fields extends ReadonlyArray<string>>(
-  fields: Option.Option<Fields>,
-): ModalFieldHandles<Fields>;
-function buildModalFieldHandles(
-  fields: Option.Option<ReadonlyArray<string>>,
-): Record<string, string> {
-  return Option.match(fields, {
-    onNone: () => EffectRecord.empty<string, string>(),
-    onSome: (keys) => EffectRecord.fromIterableWith(keys, (key) => [key, key]),
-  });
-}
-
-function extractDeclaredModalFields<const Fields extends ReadonlyArray<string>>(
-  declared: Option.Option<Fields>,
-  modalFields: ModalFields,
-  routeKey: string,
-): Effect.Effect<ModalFieldValues<Fields>, StaleInteractionError>;
-function extractDeclaredModalFields(
-  declared: Option.Option<ReadonlyArray<string>>,
-  modalFields: ModalFields,
-  routeKey: string,
-): Effect.Effect<Record<string, string>, StaleInteractionError> {
-  return Option.match(declared, {
-    onNone: () => Effect.succeed(EffectRecord.empty<string, string>()),
-    onSome: (keys) =>
-      Effect.forEach(keys, (key) =>
-        Option.match(modalFields.getText(key), {
-          onNone: () =>
-            Effect.fail(
-              new StaleInteractionError({
-                routeKey,
-                expected: `modal:field:${key}`,
-                actual: "missing_or_non_text_field",
-                reason: `Expected text input field "${key}" in modal submission.`,
-              }),
-            ),
-          onSome: (value) => Effect.succeed([key, value] as const),
-        }),
-      ).pipe(Effect.map(EffectRecord.fromEntries)),
-  });
-}
-
 export interface BaseActionMakeOptions<
   Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
   Policy extends AckPolicy,
@@ -367,7 +334,7 @@ export interface SelectActionMakeOptions<
 
 export interface ModalActionMakeOptions<
   Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
-  Fields extends ReadonlyArray<string>,
+  Fields extends ModalFieldsInput,
   Policy extends AckPolicy,
   AckE,
   AckR,
@@ -647,7 +614,7 @@ function makeSelectAction<
 
 function makeModalAction<
   const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
-  const Fields extends ReadonlyArray<string> = readonly [],
+  const Fields extends ModalFieldsInput = readonly [],
   Policy extends AckPolicy = "DeferEphemeral",
   AckE = never,
   AckR = never,
@@ -670,7 +637,7 @@ function makeModalAction<
 >;
 function makeModalAction<
   const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
-  const Fields extends ReadonlyArray<string>,
+  const Fields extends ModalFieldsInput,
   Policy extends AckPolicy,
   AckE,
   AckR,

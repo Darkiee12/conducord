@@ -248,4 +248,37 @@ describe("Phase 1 command metadata, commandDefaults, app middleware, and Invocat
     expect(formattedHasInvocation).toBe(true);
     expect(result.body.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
   });
+
+  it("encodes string-literal integrationTypes and contexts in Command.make and commandDefaults", async () => {
+    const cmd = Command.make({
+      name: "hybrid",
+      description: "Hybrid string metadata",
+      integrationTypes: ["guild", "user"],
+      contexts: ["guild", "bot-dm", "private-channel"],
+      handler: () => Effect.void,
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [cmd],
+        appLayer: Layer.empty,
+        commandDefaults: {
+          integrationTypes: ["guild"],
+          contexts: ["guild"],
+        },
+      }),
+    );
+
+    const body = app.registry.toApplicationCommands().find((entry) => entry.name === "hybrid");
+
+    expect(body?.integrationTypes).toEqual([
+      ApplicationIntegrationType.enums.GuildInstall,
+      ApplicationIntegrationType.enums.UserInstall,
+    ]);
+    expect(body?.contexts).toEqual([
+      InteractionContextType.enums.Guild,
+      InteractionContextType.enums.BotDm,
+      InteractionContextType.enums.PrivateChannel,
+    ]);
+  });
 });

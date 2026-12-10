@@ -132,7 +132,8 @@
     "prepublishOnly": "bun run validate"
   },
   "dependencies": {
-    "effecord": "github:Darkiee12/effecord#main"
+    "effecord": "github:Darkiee12/effecord#main",
+    "effect-oxlint": "^0.5.1"
   },
   "devDependencies": {
     "@effect/tsgo": "^0.76.0",
@@ -154,5 +155,9 @@
     "vite": {
       "optional": true
     }
+  },
+  "overrides": {
+    "oxlint": "1.96.0",
+    "@oxlint/plugins": "1.96.0"
   }
 }

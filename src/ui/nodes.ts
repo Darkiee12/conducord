@@ -1,10 +1,26 @@
-import { Data, Option, Predicate, Schema } from "effect";
+import { Data, Option, Predicate, Schema, type DateTime } from "effect";
+import type { ResolvedMentionableOption } from "effecord/interactions";
+import type { ChannelId, KnownChannelType } from "effecord/model/channel";
 import type {
   AllowedMentions,
   Embed,
   MessageBitSet,
   SelectDefaultValue,
 } from "effecord/model/message";
+import type { RoleId } from "effecord/model/role";
+import type { UserId } from "effecord/model/user";
+import type { PartialAttachment, UploadFile } from "effecord/rest";
+import type { TimestampStyle } from "effecord/util";
+
+export {
+  UiSerializeSymbol,
+  type ModalFieldHandle,
+  type ModalFieldKind,
+  type ModalFieldKindBrand,
+  type SerializedUiPayload,
+  type UiSerializable,
+  type UiSerializerHandle,
+} from "#bot/ui-protocol";
 
 export const InteractiveButtonStyle = Schema.Literals([
   "primary",
@@ -105,13 +121,40 @@ export interface SelectOptionNode {
   readonly default: Option.Option<boolean>;
 }
 
-export type TextDisplayChild =
+export interface CheckboxGroupOptionNode {
+  readonly label: string;
+  readonly value: string;
+  readonly description: Option.Option<string>;
+  readonly default: Option.Option<boolean>;
+}
+
+export interface RadioGroupOptionNode {
+  readonly label: string;
+  readonly value: string;
+  readonly description: Option.Option<string>;
+  readonly default: Option.Option<boolean>;
+}
+
+export type TextChild =
   | string
   | number
-  | false
+  | UiNode
+  | boolean
   | null
   | undefined
-  | ReadonlyArray<TextDisplayChild>;
+  | ReadonlyArray<TextChild>;
+
+export type TextContent = string | UiNode;
+
+export type TextDisplayChild = TextChild;
+
+export type MentionTarget =
+  | { readonly user: UserId | { readonly id: UserId } }
+  | { readonly role: RoleId | { readonly id: RoleId } }
+  | { readonly channel: ChannelId | { readonly id: ChannelId } }
+  | { readonly mentionable: ResolvedMentionableOption }
+  | "everyone"
+  | "here";
 
 export interface MediaGalleryEntry {
   readonly url: string;
@@ -129,6 +172,197 @@ export type ThumbnailAccessory = Data.TaggedEnum<{
 
 export const ThumbnailAccessory = Data.taggedEnum<ThumbnailAccessory>();
 
+export type EmbedPart = Data.TaggedEnum<{
+  readonly Author: {
+    readonly name: string;
+    readonly url: Option.Option<string>;
+    readonly iconUrl: Option.Option<string>;
+  };
+  readonly Description: {
+    readonly children: ReadonlyArray<TextChild>;
+  };
+  readonly Footer: {
+    readonly text: string;
+    readonly iconUrl: Option.Option<string>;
+  };
+  readonly Field: {
+    readonly name: string;
+    readonly value: ReadonlyArray<TextChild>;
+    readonly inline: Option.Option<boolean>;
+  };
+  readonly Image: {
+    readonly url: string;
+  };
+  readonly Thumbnail: {
+    readonly url: string;
+  };
+}>;
+
+export const EmbedPart = Data.taggedEnum<EmbedPart>();
+
+export type PollPart = Data.TaggedEnum<{
+  readonly Question: {
+    readonly text: string;
+  };
+  readonly Answer: {
+    readonly text: string;
+    readonly emoji: Option.Option<UiEmoji>;
+  };
+}>;
+
+export const PollPart = Data.taggedEnum<PollPart>();
+
+export type OptionPart = Data.TaggedEnum<{
+  readonly SelectOption: {
+    readonly option: SelectOptionNode;
+  };
+  readonly MediaGalleryItem: {
+    readonly entry: MediaGalleryEntry;
+  };
+  readonly DefaultValue: {
+    readonly value: SelectDefaultValue;
+  };
+  readonly CheckboxGroupOption: {
+    readonly option: CheckboxGroupOptionNode;
+  };
+  readonly RadioGroupOption: {
+    readonly option: RadioGroupOptionNode;
+  };
+}>;
+
+export const OptionPart = Data.taggedEnum<OptionPart>();
+
+export type ModalControlPart = Data.TaggedEnum<{
+  readonly ShortInput: {
+    readonly field: string;
+    readonly placeholder: Option.Option<string>;
+    readonly value: Option.Option<string>;
+    readonly minLength: Option.Option<number>;
+    readonly maxLength: Option.Option<number>;
+    readonly required: Option.Option<boolean>;
+  };
+  readonly ParagraphInput: {
+    readonly field: string;
+    readonly placeholder: Option.Option<string>;
+    readonly value: Option.Option<string>;
+    readonly minLength: Option.Option<number>;
+    readonly maxLength: Option.Option<number>;
+    readonly required: Option.Option<boolean>;
+  };
+  readonly StringSelect: {
+    readonly field: string;
+    readonly options: ReadonlyArray<SelectOptionNode>;
+    readonly children: ReadonlyArray<UiNode>;
+    readonly placeholder: Option.Option<string>;
+    readonly minValues: Option.Option<number>;
+    readonly maxValues: Option.Option<number>;
+    readonly required: Option.Option<boolean>;
+  };
+  readonly UserSelect: {
+    readonly field: string;
+    readonly defaultValues: Option.Option<ReadonlyArray<SelectDefaultValue>>;
+    readonly children: ReadonlyArray<UiNode>;
+    readonly placeholder: Option.Option<string>;
+    readonly minValues: Option.Option<number>;
+    readonly maxValues: Option.Option<number>;
+    readonly required: Option.Option<boolean>;
+  };
+  readonly RoleSelect: {
+    readonly field: string;
+    readonly defaultValues: Option.Option<ReadonlyArray<SelectDefaultValue>>;
+    readonly children: ReadonlyArray<UiNode>;
+    readonly placeholder: Option.Option<string>;
+    readonly minValues: Option.Option<number>;
+    readonly maxValues: Option.Option<number>;
+    readonly required: Option.Option<boolean>;
+  };
+  readonly ChannelSelect: {
+    readonly field: string;
+    readonly channelTypes: Option.Option<ReadonlyArray<KnownChannelType>>;
+    readonly defaultValues: Option.Option<ReadonlyArray<SelectDefaultValue>>;
+    readonly children: ReadonlyArray<UiNode>;
+    readonly placeholder: Option.Option<string>;
+    readonly minValues: Option.Option<number>;
+    readonly maxValues: Option.Option<number>;
+    readonly required: Option.Option<boolean>;
+  };
+  readonly MentionableSelect: {
+    readonly field: string;
+    readonly defaultValues: Option.Option<ReadonlyArray<SelectDefaultValue>>;
+    readonly children: ReadonlyArray<UiNode>;
+    readonly placeholder: Option.Option<string>;
+    readonly minValues: Option.Option<number>;
+    readonly maxValues: Option.Option<number>;
+    readonly required: Option.Option<boolean>;
+  };
+  readonly FileUpload: {
+    readonly field: string;
+    readonly minValues: Option.Option<number>;
+    readonly maxValues: Option.Option<number>;
+    readonly required: Option.Option<boolean>;
+  };
+  readonly Checkbox: {
+    readonly field: string;
+    readonly default: Option.Option<boolean>;
+  };
+  readonly CheckboxGroup: {
+    readonly field: string;
+    readonly options: ReadonlyArray<CheckboxGroupOptionNode>;
+    readonly children: ReadonlyArray<UiNode>;
+    readonly minValues: Option.Option<number>;
+    readonly maxValues: Option.Option<number>;
+    readonly required: Option.Option<boolean>;
+  };
+  readonly RadioGroup: {
+    readonly field: string;
+    readonly options: ReadonlyArray<RadioGroupOptionNode>;
+    readonly children: ReadonlyArray<UiNode>;
+    readonly required: Option.Option<boolean>;
+  };
+}>;
+
+export const ModalControlPart = Data.taggedEnum<ModalControlPart>();
+
+export type TextPart = Data.TaggedEnum<{
+  readonly Format: {
+    readonly bold: boolean;
+    readonly italic: boolean;
+    readonly underline: boolean;
+    readonly strikethrough: boolean;
+    readonly spoiler: boolean;
+    readonly code: boolean;
+    readonly subtext: boolean;
+    readonly quote: boolean;
+    readonly blockQuote: boolean;
+    readonly heading: Option.Option<1 | 2 | 3>;
+    readonly link: Option.Option<string>;
+    readonly children: ReadonlyArray<TextChild>;
+  };
+  readonly CodeBlock: {
+    readonly language: Option.Option<string>;
+    readonly content: string;
+  };
+  readonly Mention: {
+    readonly target: MentionTarget;
+  };
+  readonly Timestamp: {
+    readonly value: DateTime.DateTime | Date | number;
+    readonly style: Option.Option<TimestampStyle>;
+  };
+}>;
+
+export const TextPart = Data.taggedEnum<TextPart>();
+
+export type UiPart = Data.TaggedEnum<{
+  readonly Embed: { readonly part: EmbedPart };
+  readonly Poll: { readonly part: PollPart };
+  readonly Option: { readonly part: OptionPart };
+  readonly ModalControl: { readonly part: ModalControlPart };
+  readonly Text: { readonly part: TextPart };
+}>;
+
+export const UiPart = Data.taggedEnum<UiPart>();
+
 export type UiNode = Data.TaggedEnum<{
   readonly ActionRow: {
     readonly children: ReadonlyArray<UiNode>;
@@ -140,6 +374,7 @@ export type UiNode = Data.TaggedEnum<{
   readonly StringSelect: {
     readonly customId: string;
     readonly options: ReadonlyArray<SelectOptionNode>;
+    readonly children: ReadonlyArray<UiNode>;
     readonly placeholder: Option.Option<string>;
     readonly minValues: Option.Option<number>;
     readonly maxValues: Option.Option<number>;
@@ -150,6 +385,7 @@ export type UiNode = Data.TaggedEnum<{
     readonly customId: string;
     readonly placeholder: Option.Option<string>;
     readonly defaultValues: Option.Option<ReadonlyArray<SelectDefaultValue>>;
+    readonly children: ReadonlyArray<UiNode>;
     readonly minValues: Option.Option<number>;
     readonly maxValues: Option.Option<number>;
     readonly required: Option.Option<boolean>;
@@ -159,6 +395,7 @@ export type UiNode = Data.TaggedEnum<{
     readonly customId: string;
     readonly placeholder: Option.Option<string>;
     readonly defaultValues: Option.Option<ReadonlyArray<SelectDefaultValue>>;
+    readonly children: ReadonlyArray<UiNode>;
     readonly minValues: Option.Option<number>;
     readonly maxValues: Option.Option<number>;
     readonly required: Option.Option<boolean>;
@@ -169,6 +406,7 @@ export type UiNode = Data.TaggedEnum<{
     readonly channelTypes: Option.Option<ReadonlyArray<number>>;
     readonly placeholder: Option.Option<string>;
     readonly defaultValues: Option.Option<ReadonlyArray<SelectDefaultValue>>;
+    readonly children: ReadonlyArray<UiNode>;
     readonly minValues: Option.Option<number>;
     readonly maxValues: Option.Option<number>;
     readonly required: Option.Option<boolean>;
@@ -178,6 +416,7 @@ export type UiNode = Data.TaggedEnum<{
     readonly customId: string;
     readonly placeholder: Option.Option<string>;
     readonly defaultValues: Option.Option<ReadonlyArray<SelectDefaultValue>>;
+    readonly children: ReadonlyArray<UiNode>;
     readonly minValues: Option.Option<number>;
     readonly maxValues: Option.Option<number>;
     readonly required: Option.Option<boolean>;
@@ -200,6 +439,7 @@ export type UiNode = Data.TaggedEnum<{
   };
   readonly TextDisplay: {
     readonly content: string;
+    readonly richChildren?: ReadonlyArray<TextChild>;
     readonly invalidChild: boolean;
   };
   readonly Separator: {
@@ -208,9 +448,11 @@ export type UiNode = Data.TaggedEnum<{
   };
   readonly MediaGallery: {
     readonly items: ReadonlyArray<MediaGalleryEntry>;
+    readonly children: ReadonlyArray<UiNode>;
   };
   readonly File: {
     readonly url: `attachment://${string}`;
+    readonly upload: Option.Option<UploadFile>;
     readonly spoiler: Option.Option<boolean>;
   };
   readonly Section: {
@@ -223,16 +465,38 @@ export type UiNode = Data.TaggedEnum<{
     readonly children: ReadonlyArray<UiNode>;
   };
   readonly Message: {
-    readonly content: Option.Option<string>;
+    readonly content: Option.Option<TextContent>;
     readonly embeds: Option.Option<ReadonlyArray<Embed>>;
     readonly ephemeral: Option.Option<boolean>;
     readonly tts: Option.Option<boolean>;
     readonly allowedMentions: Option.Option<AllowedMentions>;
     readonly flags: Option.Option<MessageBitSet>;
+    readonly files: Option.Option<ReadonlyArray<UploadFile>>;
+    readonly attachments: Option.Option<ReadonlyArray<PartialAttachment>>;
     readonly children: ReadonlyArray<UiNode>;
   };
   readonly Fragment: {
     readonly children: ReadonlyArray<UiNode>;
+  };
+  readonly Embed: {
+    readonly title: Option.Option<string>;
+    readonly url: Option.Option<string>;
+    readonly color: Option.Option<number>;
+    readonly timestamp: Option.Option<Date | string | number>;
+    readonly children: ReadonlyArray<UiNode>;
+  };
+  readonly Poll: {
+    readonly duration: Option.Option<number>;
+    readonly allowMultiselect: Option.Option<boolean>;
+    readonly children: ReadonlyArray<UiNode>;
+  };
+  readonly Label: {
+    readonly label: string;
+    readonly description: Option.Option<string>;
+    readonly children: ReadonlyArray<UiNode>;
+  };
+  readonly SubNode: {
+    readonly part: UiPart;
   };
 }>;
 
@@ -272,7 +536,15 @@ export type MessageNode = Extract<UiNode, { readonly _tag: "Message" }>;
 
 export type FragmentNode = Extract<UiNode, { readonly _tag: "Fragment" }>;
 
-export type UiChild = UiNode | ReadonlyArray<UiNode> | false | null | undefined;
+export type EmbedNode = Extract<UiNode, { readonly _tag: "Embed" }>;
+
+export type PollNode = Extract<UiNode, { readonly _tag: "Poll" }>;
+
+export type LabelNode = Extract<UiNode, { readonly _tag: "Label" }>;
+
+export type SubNode = Extract<UiNode, { readonly _tag: "SubNode" }>;
+
+export type UiChild = UiNode | ReadonlyArray<UiChild> | boolean | null | undefined;
 
 const EMPTY_UI_NODES: ReadonlyArray<UiNode> = [];
 
@@ -282,7 +554,7 @@ const appendNormalizedChildren = (
   children: UiChild | ReadonlyArray<UiChild>,
   out: Array<UiNode>,
 ): void => {
-  if (Predicate.isNullish(children) || children === false) {
+  if (Predicate.isNullish(children) || Predicate.isBoolean(children)) {
     return;
   }
 
@@ -300,7 +572,7 @@ const appendNormalizedChildren = (
 export const normalizeChildren = (
   children: UiChild | ReadonlyArray<UiChild>,
 ): ReadonlyArray<UiNode> => {
-  if (Predicate.isNullish(children) || children === false) {
+  if (Predicate.isNullish(children) || Predicate.isBoolean(children)) {
     return EMPTY_UI_NODES;
   }
 
@@ -316,4 +588,18 @@ export const normalizeChildren = (
   appendNormalizedChildren(children, flattened);
 
   return flattened;
+};
+
+const isTextChildArray = (
+  value: TextChild | ReadonlyArray<TextChild>,
+): value is ReadonlyArray<TextChild> => Array.isArray(value);
+
+export const normalizeTextChildren = (
+  children: TextChild | ReadonlyArray<TextChild>,
+): ReadonlyArray<TextChild> => {
+  if (Predicate.isNullish(children) || Predicate.isBoolean(children)) {
+    return [];
+  }
+
+  return isTextChildArray(children) ? children : [children];
 };
