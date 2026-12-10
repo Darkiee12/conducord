@@ -14,6 +14,7 @@ import {
   CONTAINER_CHILDREN,
   EMBED_CHILDREN,
   ENTITY_SELECT_CHILDREN,
+  INLINE_TEXT_SLOT_ALLOWED_CHILDREN,
   LABEL_CHILDREN,
   MEDIA_GALLERY_CHILDREN,
   MESSAGE_TOP_LEVEL_CHILDREN,
@@ -64,6 +65,7 @@ const ALLOWED_CHILDREN: Readonly<
   Checkbox: EMPTY_COMPONENT_SET,
   CheckboxGroup: CHECKBOX_GROUP_CHILDREN,
   CheckboxGroupOption: EMPTY_COMPONENT_SET,
+  CodeBlock: EMPTY_COMPONENT_SET,
   Container: CONTAINER_CHILDREN,
   DefaultValue: EMPTY_COMPONENT_SET,
   Embed: EMBED_CHILDREN,
@@ -73,6 +75,7 @@ const ALLOWED_CHILDREN: Readonly<
   EmbedFooter: EMPTY_COMPONENT_SET,
   EmbedImage: EMPTY_COMPONENT_SET,
   EmbedThumbnail: EMPTY_COMPONENT_SET,
+  EmbedTitle: INLINE_TEXT_SLOT_ALLOWED_CHILDREN,
   File: EMPTY_COMPONENT_SET,
   FileUpload: EMPTY_COMPONENT_SET,
   Format: TEXT_SLOT_ALLOWED_CHILDREN,
@@ -80,6 +83,7 @@ const ALLOWED_CHILDREN: Readonly<
   Label: LABEL_CHILDREN,
   MediaGallery: MEDIA_GALLERY_CHILDREN,
   MediaGalleryItem: EMPTY_COMPONENT_SET,
+  Mention: EMPTY_COMPONENT_SET,
   MentionableSelect: ENTITY_SELECT_CHILDREN,
   Message: MESSAGE_TOP_LEVEL_CHILDREN,
   Modal: MODAL_CHILDREN,
@@ -103,6 +107,7 @@ const ALLOWED_CHILDREN: Readonly<
   TextDisplay: TEXT_SLOT_ALLOWED_CHILDREN,
   TextInput: EMPTY_COMPONENT_SET,
   Thumbnail: EMPTY_COMPONENT_SET,
+  Timestamp: EMPTY_COMPONENT_SET,
   UserSelect: ENTITY_SELECT_CHILDREN,
 };
 
@@ -866,6 +871,37 @@ const RICH_TEXT_PROPS: ReadonlyMap<ConducordUiComponentName, ReadonlyArray<strin
   ["EmbedField", ["value"]],
 ]);
 
+const INLINE_TEXT_PROPS: ReadonlyMap<ConducordUiComponentName, ReadonlyArray<string>> = new Map([
+  ["Embed", ["title"]],
+  ["EmbedField", ["name"]],
+]);
+
+const DISALLOWED_INLINE_FORMAT_PROPS: ReadonlyArray<string> = [
+  "link",
+  "heading",
+  "subtext",
+  "quote",
+  "blockQuote",
+];
+
+const collectNestedFormatElements = (
+  tracker: ConducordImportTracker,
+  node: ESTree.JSXElement,
+): ReadonlyArray<ESTree.JSXElement> => {
+  const out: Array<ESTree.JSXElement> = [];
+  const component = resolveJsxElementName(tracker, node);
+
+  if (component === "Format") {
+    out.push(node);
+  }
+
+  for (const child of collectDirectConducordChildren(tracker, node.children)) {
+    out.push(...collectNestedFormatElements(tracker, child.node));
+  }
+
+  return out;
+};
+
 const PLAIN_TEXT_PROPS: ReadonlyMap<ConducordUiComponentName, ReadonlyArray<string>> = new Map([
   ["Button", ["label"]],
   ["Modal", ["title"]],
@@ -884,7 +920,7 @@ export const validTextSlotRule: CreateRule = Rule.define({
   meta: Rule.meta({
     type: "problem",
     description:
-      "Ensure rich text props only accept Format elements and plain-text props never receive conducord/ui JSX elements.",
+      "Ensure rich text props only accept Format, Mention, or Timestamp elements and plain-text props never receive conducord/ui JSX elements.",
   }),
   create: function* () {
     const ctx = yield* RuleContext;
@@ -903,6 +939,23 @@ export const validTextSlotRule: CreateRule = Rule.define({
             return;
           }
 
+          const reportDisallowedInlineFormatProps = (
+            formatNode: ESTree.JSXElement,
+            slotLabel: string,
+          ): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              for (const disallowedProp of DISALLOWED_INLINE_FORMAT_PROPS) {
+                if (hasDefinedProp(formatNode, disallowedProp)) {
+                  yield* ctx.report(
+                    Diagnostic.make({
+                      node: formatNode,
+                      message: `${slotLabel} does not support Format "${disallowedProp}" (inline styles only).`,
+                    }),
+                  );
+                }
+              }
+            });
+
           const richProps = RICH_TEXT_PROPS.get(component) ?? [];
 
           for (const propName of richProps) {
@@ -917,9 +970,42 @@ export const validTextSlotRule: CreateRule = Rule.define({
                 yield* ctx.report(
                   Diagnostic.make({
                     node: entry.node,
-                    message: `${component}.${propName} only accepts Format elements, received ${entry.component}.`,
+                    message: `${component}.${propName} only accepts Format, CodeBlock, Mention, or Timestamp elements, received ${entry.component}.`,
                   }),
                 );
+              }
+            }
+          }
+
+          const inlineProps = INLINE_TEXT_PROPS.get(component) ?? [];
+
+          for (const propName of inlineProps) {
+            const attr = findAttribute(node, propName);
+
+            if (attr === undefined) {
+              continue;
+            }
+
+            for (const entry of collectAttributeConducordElements(tracker, attr)) {
+              if (!INLINE_TEXT_SLOT_ALLOWED_CHILDREN.has(entry.component)) {
+                yield* ctx.report(
+                  Diagnostic.make({
+                    node: entry.node,
+                    message: `${component}.${propName} only accepts inline Format or Timestamp elements, received ${entry.component}.`,
+                  }),
+                );
+              } else {
+                for (const formatNode of collectNestedFormatElements(tracker, entry.node)) {
+                  yield* reportDisallowedInlineFormatProps(formatNode, `${component}.${propName}`);
+                }
+              }
+            }
+          }
+
+          if (component === "EmbedTitle") {
+            for (const child of collectDirectConducordChildren(tracker, node.children)) {
+              for (const formatNode of collectNestedFormatElements(tracker, child.node)) {
+                yield* reportDisallowedInlineFormatProps(formatNode, "EmbedTitle");
               }
             }
           }

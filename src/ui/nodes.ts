@@ -173,6 +173,9 @@ export type ThumbnailAccessory = Data.TaggedEnum<{
 export const ThumbnailAccessory = Data.taggedEnum<ThumbnailAccessory>();
 
 export type EmbedPart = Data.TaggedEnum<{
+  readonly Title: {
+    readonly children: ReadonlyArray<TextChild>;
+  };
   readonly Author: {
     readonly name: string;
     readonly url: Option.Option<string>;
@@ -186,7 +189,7 @@ export type EmbedPart = Data.TaggedEnum<{
     readonly iconUrl: Option.Option<string>;
   };
   readonly Field: {
-    readonly name: string;
+    readonly name: TextContent;
     readonly value: ReadonlyArray<TextChild>;
     readonly inline: Option.Option<boolean>;
   };
@@ -479,7 +482,7 @@ export type UiNode = Data.TaggedEnum<{
     readonly children: ReadonlyArray<UiNode>;
   };
   readonly Embed: {
-    readonly title: Option.Option<string>;
+    readonly title: Option.Option<TextContent>;
     readonly url: Option.Option<string>;
     readonly color: Option.Option<number>;
     readonly timestamp: Option.Option<Date | string | number>;

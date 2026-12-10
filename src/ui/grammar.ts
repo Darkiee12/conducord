@@ -5,6 +5,7 @@ export const CONDUCORD_UI_COMPONENT_NAMES = [
   "Checkbox",
   "CheckboxGroup",
   "CheckboxGroupOption",
+  "CodeBlock",
   "Container",
   "DefaultValue",
   "Embed",
@@ -14,6 +15,7 @@ export const CONDUCORD_UI_COMPONENT_NAMES = [
   "EmbedFooter",
   "EmbedImage",
   "EmbedThumbnail",
+  "EmbedTitle",
   "File",
   "FileUpload",
   "Format",
@@ -21,6 +23,7 @@ export const CONDUCORD_UI_COMPONENT_NAMES = [
   "Label",
   "MediaGallery",
   "MediaGalleryItem",
+  "Mention",
   "MentionableSelect",
   "Message",
   "Modal",
@@ -44,6 +47,7 @@ export const CONDUCORD_UI_COMPONENT_NAMES = [
   "TextDisplay",
   "TextInput",
   "Thumbnail",
+  "Timestamp",
   "UserSelect",
 ] as const;
 
@@ -157,6 +161,7 @@ export const EMBED_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
   "EmbedFooter",
   "EmbedImage",
   "EmbedThumbnail",
+  "EmbedTitle",
 ]);
 
 export const POLL_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
@@ -188,11 +193,20 @@ export const TEXT_SLOT_COMPONENTS: ReadonlySet<ConducordUiComponentName> = new S
   "TextDisplay",
   "EmbedDescription",
   "EmbedField",
+  "EmbedTitle",
   "Format",
 ]);
 
 export const TEXT_SLOT_ALLOWED_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
+  "CodeBlock",
   "Format",
+  "Mention",
+  "Timestamp",
+]);
+
+export const INLINE_TEXT_SLOT_ALLOWED_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
+  "Format",
+  "Timestamp",
 ]);
 
 export const STATIC_CUSTOM_ID_COMPONENTS: ReadonlySet<ConducordUiComponentName> = new Set([

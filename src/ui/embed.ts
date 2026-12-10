@@ -14,7 +14,7 @@ import {
 import { attachUiSerializer } from "#ui/serialize";
 
 export interface EmbedProps {
-  readonly title?: string;
+  readonly title?: TextContent;
   readonly url?: string;
   readonly color?: number;
   readonly timestamp?: Date | string | number;
@@ -31,6 +31,19 @@ export const Embed = (props: EmbedProps): EmbedNode =>
       children: normalizeChildren(props.children),
     }),
   );
+
+export interface EmbedTitleProps {
+  readonly children: TextChild | ReadonlyArray<TextChild>;
+}
+
+export const EmbedTitle = (props: EmbedTitleProps): SubNode =>
+  UiNode.SubNode({
+    part: UiPart.Embed({
+      part: EmbedPart.Title({
+        children: normalizeTextChildren(props.children),
+      }),
+    }),
+  });
 
 export interface EmbedAuthorProps {
   readonly name: string;
@@ -64,13 +77,13 @@ export const EmbedDescription = (props: EmbedDescriptionProps): SubNode =>
 
 export type EmbedFieldProps =
   | {
-      readonly name: string;
+      readonly name: TextContent;
       readonly value: TextContent;
       readonly children?: never;
       readonly inline?: boolean;
     }
   | {
-      readonly name: string;
+      readonly name: TextContent;
       readonly value?: never;
       readonly children: TextChild | ReadonlyArray<TextChild>;
       readonly inline?: boolean;

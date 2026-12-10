@@ -8,6 +8,7 @@ import { CustomId } from "../src/index";
 import {
   ActionRow,
   Button,
+  CodeBlock,
   Container,
   DefaultValue,
   Embed,
@@ -17,10 +18,12 @@ import {
   EmbedFooter,
   EmbedImage,
   EmbedThumbnail,
+  EmbedTitle,
   File,
   Format,
   MediaGallery,
   MediaGalleryItem,
+  Mention,
   Message,
   Poll,
   PollAnswer,
@@ -28,6 +31,7 @@ import {
   SelectOption,
   StringSelect,
   TextDisplay,
+  Timestamp,
   Ui,
   UserSelect,
 } from "../src/ui/index";
@@ -37,7 +41,7 @@ const decodeRoleId = Schema.decodeSync(RoleId);
 const decodeChannelId = Schema.decodeSync(ChannelId);
 
 describe("Conducord v0.4.1 UI (Ui.make, Format, Embed, Poll, JSX options, File uploads)", () => {
-  it("formats inline markdown, headings, quotes, links, code blocks, mentions, and timestamps via <Format />", async () => {
+  it("formats inline markdown, headings, quotes, links, code blocks, mentions, and timestamps via <Format>, <CodeBlock>, <Mention>, and <Timestamp>", async () => {
     const userId = decodeUserId("100000000000000001");
     const roleId = decodeRoleId("200000000000000002");
     const channelId = decodeChannelId("300000000000000003");
@@ -54,10 +58,10 @@ describe("Conducord v0.4.1 UI (Ui.make, Format, Embed, Poll, JSX options, File u
                 Online
               </Format>{" "}
               <Format code>v0.4.1</Format> <Format link="https://example.com/docs">Docs</Format>{" "}
-              <Format mention={{ user: userId }} /> <Format mention={{ role: roleId }} />{" "}
-              <Format mention={{ channel: channelId }} /> <Format timestamp={date} style="R" />
+              <Mention target={{ user: userId }} /> <Mention target={{ role: roleId }} />{" "}
+              <Mention target={{ channel: channelId }} /> <Timestamp value={date} style="R" />
               {"\n"}
-              <Format codeBlock="ts">{"const x = `ok`; ```nope```"}</Format>
+              <CodeBlock language="ts">{"const x = `ok`; ```nope```"}</CodeBlock>
             </>
           }
         />,
@@ -120,6 +124,76 @@ describe("Conducord v0.4.1 UI (Ui.make, Format, Embed, Poll, JSX options, File u
 
     expect(msg.embeds).toHaveLength(1);
     expect(msg.embeds?.[0]?.title).toBe("Notes");
+  });
+
+  it("supports <EmbedTitle> and inline-formatted Embed.title / EmbedField.name while rejecting unsupported title syntax", async () => {
+    const userId = decodeUserId("100000000000000001");
+
+    const embed = await Effect.runPromise(
+      Ui.makeEmbed(
+        <Embed color={0x5865f2}>
+          <EmbedTitle>
+            Release (<Format code>v0.4.1</Format>)
+          </EmbedTitle>
+          <EmbedField
+            name={
+              <>
+                <Format bold>Status</Format> (<Format code>ok</Format>)
+              </>
+            }
+          >
+            Live
+          </EmbedField>
+        </Embed>,
+      ),
+    );
+
+    expect(embed.title).toBe("Release (`v0.4.1`)");
+    expect(embed.fields?.[0]?.name).toBe("**Status** (`ok`)");
+
+    const conflictExit = await Effect.runPromiseExit(
+      Ui.makeEmbed(
+        <Embed title="Prop">
+          <EmbedTitle>Child</EmbedTitle>
+        </Embed>,
+      ),
+    );
+
+    expect(Exit.isFailure(conflictExit)).toBe(true);
+
+    const mentionInTitleExit = await Effect.runPromiseExit(
+      Ui.makeEmbed(
+        <Embed>
+          <EmbedTitle>
+            Hello <Mention target={{ user: userId }} />
+          </EmbedTitle>
+        </Embed>,
+      ),
+    );
+
+    expect(Exit.isFailure(mentionInTitleExit)).toBe(true);
+
+    const linkInTitleExit = await Effect.runPromiseExit(
+      Ui.makeEmbed(
+        <Embed>
+          <EmbedTitle>
+            <Format link="https://example.com">Link</Format>
+          </EmbedTitle>
+        </Embed>,
+      ),
+    );
+
+    expect(Exit.isFailure(linkInTitleExit)).toBe(true);
+
+    const codeBlockInFieldNameExit = await Effect.runPromiseExit(
+      Ui.makeEmbed(
+        <Embed>
+          <EmbedField name={<CodeBlock>x</CodeBlock>}>val</EmbedField>
+        </Embed>,
+      ),
+    );
+
+    expect(Exit.isFailure(codeBlockInFieldNameExit)).toBe(true);
   });
 
   it("compiles <Poll> via Ui.makePoll and rejects Poll in Ui.toEditMessageBody", async () => {

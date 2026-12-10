@@ -54,6 +54,7 @@ export {
   EmbedFooter,
   EmbedImage,
   EmbedThumbnail,
+  EmbedTitle,
   type EmbedAuthorProps,
   type EmbedDescriptionProps,
   type EmbedFieldProps,
@@ -61,17 +62,22 @@ export {
   type EmbedImageProps,
   type EmbedProps,
   type EmbedThumbnailProps,
+  type EmbedTitleProps,
 } from "#ui/embed";
 
 export {
+  CodeBlock,
   Format,
+  Mention,
+  Timestamp,
+  serializeInlineTextChildren,
+  serializeInlineTextContent,
   serializeTextChildren,
   serializeTextContent,
-  type CodeBlockFormatProps,
+  type CodeBlockProps,
   type FormatProps,
-  type InlineFormatProps,
-  type MentionFormatProps,
-  type TimestampFormatProps,
+  type MentionProps,
+  type TimestampProps,
 } from "#ui/format";
 
 export {

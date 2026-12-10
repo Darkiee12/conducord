@@ -647,19 +647,54 @@ describe("conducord/lint", () => {
   });
 
   describe("conducord/valid-text-slot", () => {
-    it("flags non-Format elements in rich text props and any UI element in plain-text props", async () => {
+    it("flags invalid text elements in rich/inline slots and any UI element in plain-text props", async () => {
       const result = await lintFixture(`
-        import { Button, EmbedField, Format, Message } from "conducord/ui";
+        import {
+          Button,
+          CodeBlock,
+          Embed,
+          EmbedField,
+          EmbedTitle,
+          Format,
+          Mention,
+          Message,
+          Timestamp,
+        } from "conducord/ui";
 
         export const badContent = () => <Message content={<Button customId="b1" label="Bad" />} />;
         export const badLabel = () => <Button customId="b2" label={<Format bold>Nope</Format>} />;
         export const badField = () => <EmbedField name="x" value={<Button customId="b3" label="No" />} />;
-        export const okRich = () => <Message content={<Format bold>Good</Format>} />;
+        export const badTitleLink = () => (
+          <Embed>
+            <EmbedTitle>
+              <Format link="https://example.com">Nope</Format>
+            </EmbedTitle>
+          </Embed>
+        );
+        export const badTitlePropMention = () => <Embed title={<Mention target="here" />} />;
+        export const badFieldNameCodeBlock = () => <EmbedField name={<CodeBlock>x</CodeBlock>} value="y" />;
+        export const okRich = () => (
+          <Message
+            content={
+              <>
+                <Format bold>Good</Format> <Mention target="here" /> <Timestamp value={1700000000} />{" "}
+                <CodeBlock language="ts">const x = 1;</CodeBlock>
+              </>
+            }
+          >
+            <Embed>
+              <EmbedTitle>
+                Title <Format code>v1</Format>
+              </EmbedTitle>
+              <EmbedField name={<Format bold>Key</Format>} value="Value" />
+            </Embed>
+          </Message>
+        );
       `);
 
       const codes = diagnosticCodes(result).filter((code) => code === "conducord(valid-text-slot)");
 
-      expect(codes).toHaveLength(3);
+      expect(codes).toHaveLength(6);
     });
   });
 

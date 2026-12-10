@@ -475,6 +475,7 @@ const EMBED_SINGLETON_TAGS: ReadonlyArray<ConducordUiComponentName> = [
   "EmbedFooter",
   "EmbedImage",
   "EmbedThumbnail",
+  "EmbedTitle",
 ];
 
 const checkEmbedBounds = (
@@ -497,6 +498,17 @@ const checkEmbedBounds = (
       out.push({
         kind: "error",
         message: `Embed can contain at most 1 <${tag}> child.`,
+      });
+    }
+  }
+
+  if (hasDefinedProp(node, "title")) {
+    const titleCount = countMatchingChildren(tracker, node.children, (c) => c === "EmbedTitle");
+
+    if (titleCount.max > 0 || titleCount.isDynamic) {
+      out.push({
+        kind: "error",
+        message: 'Embed cannot combine the "title" prop with <EmbedTitle>.',
       });
     }
   }

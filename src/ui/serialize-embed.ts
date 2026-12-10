@@ -2,13 +2,18 @@ import { Effect, Option, type Types } from "effect";
 import { EmbedBuilder, type EmbedBuilderInput } from "effecord/builders";
 import type { Embed, EmbedAuthor, EmbedField, EmbedFooter } from "effecord/model/message";
 import { UiValidationError } from "#errors";
-import { serializeTextChildren } from "#ui/format";
+import {
+  serializeInlineTextChildren,
+  serializeInlineTextContent,
+  serializeTextChildren,
+} from "#ui/format";
 import { EmbedPart, UiNode, UiPart, type EmbedNode } from "#ui/nodes";
 
 const MAX_EMBEDS_PER_MESSAGE = 10;
 const MAX_TOTAL_EMBED_CHARS = 6_000;
 
 interface MutableEmbedAccumulator {
+  title?: string;
   author?: EmbedAuthor;
   description?: string;
   footer?: EmbedFooter;
@@ -37,6 +42,20 @@ const applyEmbedPart = (
   path: string,
 ): Effect.Effect<void, UiValidationError> =>
   EmbedPart.$match(part, {
+    Title: ({ children }) =>
+      Effect.gen(function* () {
+        if (acc.title !== undefined) {
+          return yield* new UiValidationError({
+            code: "BUILDER_VALIDATION",
+            path,
+            limit: Option.some(1),
+            actual: Option.some(2),
+            message: "Embed can contain at most 1 <EmbedTitle> child.",
+          });
+        }
+
+        acc.title = yield* serializeInlineTextChildren(children, `${path}.EmbedTitle`);
+      }),
     Author: ({ name, url, iconUrl }) =>
       Effect.sync(() => {
         const author: Types.Mutable<EmbedAuthor> = { name };
@@ -67,8 +86,9 @@ const applyEmbedPart = (
       }),
     Field: ({ name, value, inline }) =>
       Effect.gen(function* () {
-        const rendered = yield* serializeTextChildren(value, `${path}.EmbedField`);
-        const field: Types.Mutable<EmbedField> = { name, value: rendered };
+        const renderedName = yield* serializeInlineTextContent(name, `${path}.EmbedField.name`);
+        const renderedValue = yield* serializeTextChildren(value, `${path}.EmbedField`);
+        const field: Types.Mutable<EmbedField> = { name: renderedName, value: renderedValue };
 
         if (Option.isSome(inline)) {
           field.inline = inline.value;
@@ -86,11 +106,15 @@ const applyEmbedPart = (
       }),
   });
 
-const toEmbedBuilderInput = (node: EmbedNode, acc: MutableEmbedAccumulator): EmbedBuilderInput => {
+const toEmbedBuilderInput = (
+  node: EmbedNode,
+  acc: MutableEmbedAccumulator,
+  title: string | undefined,
+): EmbedBuilderInput => {
   const input: Types.Mutable<EmbedBuilderInput> = {};
 
-  if (Option.isSome(node.title)) {
-    input.title = node.title.value;
+  if (title !== undefined) {
+    input.title = title;
   }
 
   if (Option.isSome(node.url)) {
@@ -149,14 +173,28 @@ export const serializeEmbedNode = (
           path: childPath,
           limit: Option.none(),
           actual: Option.none(),
-          message: `Embed only accepts EmbedAuthor, EmbedDescription, EmbedField, EmbedFooter, EmbedImage, or EmbedThumbnail children; received ${child._tag}.`,
+          message: `Embed only accepts EmbedAuthor, EmbedDescription, EmbedField, EmbedFooter, EmbedImage, EmbedThumbnail, or EmbedTitle children; received ${child._tag}.`,
         });
       }
 
       yield* applyEmbedPart(child.part.part, acc, childPath);
     }
 
-    const builder = EmbedBuilder.make(toEmbedBuilderInput(node, acc));
+    if (Option.isSome(node.title) && acc.title !== undefined) {
+      return yield* new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.none(),
+        actual: Option.none(),
+        message: 'Embed cannot combine the "title" prop with <EmbedTitle>.',
+      });
+    }
+
+    const title = Option.isSome(node.title)
+      ? yield* serializeInlineTextContent(node.title.value, `${path}.title`)
+      : acc.title;
+
+    const builder = EmbedBuilder.make(toEmbedBuilderInput(node, acc, title));
 
     return yield* builder.buildEffect().pipe(
       Effect.mapError(

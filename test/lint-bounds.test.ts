@@ -508,4 +508,36 @@ describe("conducord/lint Discord bounds (proven errors vs dynamic warnings)", ()
     expect(result.diagnostics).toEqual([]);
     expect(result.exitCode).toBe(0);
   });
+
+  it("flags Embed combining title prop with <EmbedTitle> or duplicate <EmbedTitle>", async () => {
+    const result = await lintFixture(`
+      import { Embed, EmbedTitle } from "conducord/ui";
+
+      export const titleConflict = () => (
+        <Embed title="Prop">
+          <EmbedTitle>Child</EmbedTitle>
+        </Embed>
+      );
+
+      export const duplicateTitle = () => (
+        <Embed>
+          <EmbedTitle>One</EmbedTitle>
+          <EmbedTitle>Two</EmbedTitle>
+        </Embed>
+      );
+
+      export const okTitle = () => (
+        <Embed>
+          <EmbedTitle>Only One</EmbedTitle>
+        </Embed>
+      );
+    `);
+
+    const errors = result.diagnostics.filter(
+      (d) => d.code === "conducord(component-bounds)" && d.severity === "error",
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(errors).toHaveLength(2);
+  });
 });

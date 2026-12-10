@@ -23,7 +23,7 @@ import {
   type TextContent,
 } from "#ui/nodes";
 
-export interface InlineFormatProps {
+export interface FormatProps {
   readonly bold?: boolean;
   readonly italic?: boolean;
   readonly underline?: boolean;
@@ -36,123 +36,26 @@ export interface InlineFormatProps {
   readonly heading?: 1 | 2 | 3;
   readonly link?: string;
   readonly children: TextChild | ReadonlyArray<TextChild>;
-  readonly codeBlock?: never;
-  readonly mention?: never;
-  readonly timestamp?: never;
-  readonly style?: never;
 }
 
-export interface CodeBlockFormatProps {
-  readonly codeBlock: true | string;
+export interface CodeBlockProps {
+  readonly language?: string;
   readonly children: string;
-  readonly bold?: never;
-  readonly italic?: never;
-  readonly underline?: never;
-  readonly strikethrough?: never;
-  readonly spoiler?: never;
-  readonly code?: never;
-  readonly subtext?: never;
-  readonly quote?: never;
-  readonly blockQuote?: never;
-  readonly heading?: never;
-  readonly link?: never;
-  readonly mention?: never;
-  readonly timestamp?: never;
-  readonly style?: never;
 }
 
-export interface MentionFormatProps {
-  readonly mention: MentionTarget;
+export interface MentionProps {
+  readonly target: MentionTarget;
   readonly children?: never;
-  readonly bold?: never;
-  readonly italic?: never;
-  readonly underline?: never;
-  readonly strikethrough?: never;
-  readonly spoiler?: never;
-  readonly code?: never;
-  readonly subtext?: never;
-  readonly quote?: never;
-  readonly blockQuote?: never;
-  readonly heading?: never;
-  readonly link?: never;
-  readonly codeBlock?: never;
-  readonly timestamp?: never;
-  readonly style?: never;
 }
 
-export interface TimestampFormatProps {
-  readonly timestamp: DateTime.DateTime | Date | number;
+export interface TimestampProps {
+  readonly value: DateTime.DateTime | Date | number;
   readonly style?: TimestampStyle;
   readonly children?: never;
-  readonly bold?: never;
-  readonly italic?: never;
-  readonly underline?: never;
-  readonly strikethrough?: never;
-  readonly spoiler?: never;
-  readonly code?: never;
-  readonly subtext?: never;
-  readonly quote?: never;
-  readonly blockQuote?: never;
-  readonly heading?: never;
-  readonly link?: never;
-  readonly codeBlock?: never;
-  readonly mention?: never;
 }
 
-export type FormatProps =
-  | InlineFormatProps
-  | CodeBlockFormatProps
-  | MentionFormatProps
-  | TimestampFormatProps;
-
-const isCodeBlockProps = (props: FormatProps): props is CodeBlockFormatProps =>
-  props.codeBlock !== undefined;
-
-const isMentionProps = (props: FormatProps): props is MentionFormatProps =>
-  props.mention !== undefined;
-
-const isTimestampProps = (props: FormatProps): props is TimestampFormatProps =>
-  props.timestamp !== undefined;
-
-export const Format = (props: FormatProps): SubNode => {
-  if (isCodeBlockProps(props)) {
-    const language =
-      Predicate.isString(props.codeBlock) && props.codeBlock.length > 0
-        ? Option.some(props.codeBlock)
-        : Option.none();
-
-    return UiNode.SubNode({
-      part: UiPart.Text({
-        part: TextPart.CodeBlock({
-          language,
-          content: props.children,
-        }),
-      }),
-    });
-  }
-
-  if (isMentionProps(props)) {
-    return UiNode.SubNode({
-      part: UiPart.Text({
-        part: TextPart.Mention({
-          target: props.mention,
-        }),
-      }),
-    });
-  }
-
-  if (isTimestampProps(props)) {
-    return UiNode.SubNode({
-      part: UiPart.Text({
-        part: TextPart.Timestamp({
-          value: props.timestamp,
-          style: Option.fromUndefinedOr(props.style),
-        }),
-      }),
-    });
-  }
-
-  return UiNode.SubNode({
+export const Format = (props: FormatProps): SubNode =>
+  UiNode.SubNode({
     part: UiPart.Text({
       part: TextPart.Format({
         bold: props.bold === true,
@@ -170,7 +73,40 @@ export const Format = (props: FormatProps): SubNode => {
       }),
     }),
   });
-};
+
+export const CodeBlock = (props: CodeBlockProps): SubNode =>
+  UiNode.SubNode({
+    part: UiPart.Text({
+      part: TextPart.CodeBlock({
+        language:
+          props.language !== undefined && props.language.length > 0
+            ? Option.some(props.language)
+            : Option.none(),
+        content: props.children,
+      }),
+    }),
+  });
+
+export const Mention = (props: MentionProps): SubNode =>
+  UiNode.SubNode({
+    part: UiPart.Text({
+      part: TextPart.Mention({
+        target: props.target,
+      }),
+    }),
+  });
+
+export const Timestamp = (props: TimestampProps): SubNode =>
+  UiNode.SubNode({
+    part: UiPart.Text({
+      part: TextPart.Timestamp({
+        value: props.value,
+        style: Option.fromUndefinedOr(props.style),
+      }),
+    }),
+  });
+
+type TextSlotMode = "full" | "inline-only";
 
 const isValidLinkUrl = (url: string): boolean => {
   if (url.length === 0 || /[\s)]/.test(url)) {
@@ -206,12 +142,33 @@ const formatMentionTarget = (target: MentionTarget): string => {
     : `<@${target.mentionable.id}>`;
 };
 
+const hasDisallowedInlineOnlyModifier = (
+  part: Extract<TextPart, { readonly _tag: "Format" }>,
+): boolean =>
+  Option.isSome(part.link) ||
+  Option.isSome(part.heading) ||
+  part.subtext ||
+  part.quote ||
+  part.blockQuote;
+
 const applyInlineWrappers = (
   base: string,
   part: Extract<TextPart, { readonly _tag: "Format" }>,
   path: string,
+  mode: TextSlotMode,
 ): Effect.Effect<string, UiValidationError> =>
   Effect.gen(function* () {
+    if (mode === "inline-only" && hasDisallowedInlineOnlyModifier(part)) {
+      return yield* new UiValidationError({
+        code: "INVALID_TEXT_CHILD",
+        path,
+        limit: Option.none(),
+        actual: Option.none(),
+        message:
+          "Embed title and field name only support inline Format styles (bold, italic, underline, strikethrough, spoiler, code); link, heading, subtext, quote, and blockQuote are not supported.",
+      });
+    }
+
     let result = part.code ? inlineCode(base) : base;
 
     if (part.bold) {
@@ -266,23 +223,38 @@ const applyInlineWrappers = (
 const serializeTextPart = (
   part: TextPart,
   path: string,
+  mode: TextSlotMode,
 ): Effect.Effect<string, UiValidationError> =>
   TextPart.$match(part, {
     Format: (formatPart) =>
       Effect.gen(function* () {
-        const inner = yield* serializeTextChildren(formatPart.children, `${path}.Format`);
+        const inner = yield* serializeTextChildrenWithMode(
+          formatPart.children,
+          `${path}.Format`,
+          mode,
+        );
 
-        return yield* applyInlineWrappers(inner, formatPart, `${path}.Format`);
+        return yield* applyInlineWrappers(inner, formatPart, `${path}.Format`, mode);
       }),
     CodeBlock: ({ language, content }) =>
       Effect.gen(function* () {
+        if (mode === "inline-only") {
+          return yield* new UiValidationError({
+            code: "INVALID_TEXT_CHILD",
+            path: `${path}.CodeBlock`,
+            limit: Option.none(),
+            actual: Option.none(),
+            message: "CodeBlock is not supported inside embed title or field name.",
+          });
+        }
+
         if (Option.isSome(language) && /[\r\n`]/.test(language.value)) {
           return yield* new UiValidationError({
             code: "INVALID_TEXT_CHILD",
-            path: `${path}.Format`,
+            path: `${path}.CodeBlock`,
             limit: Option.none(),
             actual: Option.none(),
-            message: "Format codeBlock language tag cannot contain newlines or backticks.",
+            message: "CodeBlock language tag cannot contain newlines or backticks.",
           });
         }
 
@@ -293,7 +265,18 @@ const serializeTextPart = (
           onSome: (lang) => codeBlock(safeContent, lang),
         });
       }),
-    Mention: ({ target }) => Effect.succeed(formatMentionTarget(target)),
+    Mention: ({ target }) =>
+      mode === "inline-only"
+        ? Effect.fail(
+            new UiValidationError({
+              code: "INVALID_TEXT_CHILD",
+              path: `${path}.Mention`,
+              limit: Option.none(),
+              actual: Option.none(),
+              message: "Mention is not supported inside embed title or field name.",
+            }),
+          )
+        : Effect.succeed(formatMentionTarget(target)),
     Timestamp: ({ value, style }) =>
       Effect.succeed(
         Option.match(style, {
@@ -306,13 +289,14 @@ const serializeTextPart = (
 const serializeTextNode = (
   node: UiNode,
   path: string,
+  mode: TextSlotMode,
 ): Effect.Effect<string, UiValidationError> => {
   if (UiNode.$is("Fragment")(node)) {
-    return serializeTextChildren(node.children, path);
+    return serializeTextChildrenWithMode(node.children, path, mode);
   }
 
   if (UiNode.$is("SubNode")(node) && UiPart.$is("Text")(node.part)) {
-    return serializeTextPart(node.part.part, path);
+    return serializeTextPart(node.part.part, path, mode);
   }
 
   return Effect.fail(
@@ -321,7 +305,7 @@ const serializeTextNode = (
       path,
       limit: Option.none(),
       actual: Option.none(),
-      message: `Only strings, numbers, and <Format> are valid inside text slots; received ${node._tag}.`,
+      message: `Only strings, numbers, <Format>, <CodeBlock>, <Mention>, and <Timestamp> are valid inside text slots; received ${node._tag}.`,
     }),
   );
 };
@@ -332,6 +316,7 @@ const isTextChildArray = (value: TextChild): value is ReadonlyArray<TextChild> =
 const serializeTextChild = (
   child: TextChild,
   path: string,
+  mode: TextSlotMode,
 ): Effect.Effect<string, UiValidationError> => {
   if (Predicate.isNullish(child) || Predicate.isBoolean(child)) {
     return Effect.succeed("");
@@ -346,21 +331,22 @@ const serializeTextChild = (
   }
 
   if (isTextChildArray(child)) {
-    return serializeTextChildren(child, path);
+    return serializeTextChildrenWithMode(child, path, mode);
   }
 
-  return serializeTextNode(child, path);
+  return serializeTextNode(child, path, mode);
 };
 
-export const serializeTextChildren = (
+const serializeTextChildrenWithMode = (
   children: ReadonlyArray<TextChild>,
   path: string,
+  mode: TextSlotMode,
 ): Effect.Effect<string, UiValidationError> =>
   Effect.gen(function* () {
     const parts: Array<string> = [];
 
     for (const child of children) {
-      const rendered = yield* serializeTextChild(child, path);
+      const rendered = yield* serializeTextChild(child, path, mode);
 
       if (rendered.length > 0) {
         parts.push(rendered);
@@ -370,8 +356,28 @@ export const serializeTextChildren = (
     return parts.join("");
   });
 
+export const serializeTextChildren = (
+  children: ReadonlyArray<TextChild>,
+  path: string,
+): Effect.Effect<string, UiValidationError> =>
+  serializeTextChildrenWithMode(children, path, "full");
+
+export const serializeInlineTextChildren = (
+  children: ReadonlyArray<TextChild>,
+  path: string,
+): Effect.Effect<string, UiValidationError> =>
+  serializeTextChildrenWithMode(children, path, "inline-only");
+
 export const serializeTextContent = (
   content: TextContent,
   path: string,
 ): Effect.Effect<string, UiValidationError> =>
-  Predicate.isString(content) ? Effect.succeed(content) : serializeTextNode(content, path);
+  Predicate.isString(content) ? Effect.succeed(content) : serializeTextNode(content, path, "full");
+
+export const serializeInlineTextContent = (
+  content: TextContent,
+  path: string,
+): Effect.Effect<string, UiValidationError> =>
+  Predicate.isString(content)
+    ? Effect.succeed(content)
+    : serializeTextNode(content, path, "inline-only");

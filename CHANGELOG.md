@@ -7,9 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.4.1] - 2026-12-10
 
 ### Added
-- **UI Kit Compiler & `<Format />` Markdown (`conducord/ui`)**:
+- **UI Kit Compiler & Discord Markdown (`conducord/ui`)**:
   - Added `Ui.make`, `Ui.makeModal`, `Ui.makeComponent`, `Ui.makeEmbed`, `Ui.makePoll`, `Ui.toEditMessageBody`, and `Ui.toEditWebhookMessageBody` (retaining `Ui.serialize` and `Ui.serializeModal` as strictly additive aliases).
-  - Added `<Format />` discriminated-union JSX component for Discord Markdown (inline formatting, headings, quotes, links, fenced code blocks with triple-backtick escaping, typed mentions, and Discord timestamps), `<Embed>` + sub-components, `<Poll>` + sub-components, JSX child options (`<SelectOption>`, `<MediaGalleryItem>`, `<DefaultValue>`), `<File file={upload} />` upload collection/dedup, and boolean-ignoring JSX children.
+  - Added `<Format>`, `<CodeBlock>` (with triple-backtick escaping), `<Mention>` (typed `MentionTarget`), and `<Timestamp>` JSX components for Discord Markdown, `<Embed>` + `<EmbedTitle>` (inline-only rich formatting) + sub-components, `<Poll>` + sub-components, JSX child options (`<SelectOption>`, `<MediaGalleryItem>`, `<DefaultValue>`), `<File file={upload} />` upload collection/dedup, and boolean-ignoring JSX children.
 - **Modal V2 Controls & `ModalField.*` Round-Trip**:
   - Added `<Label>` and 11 typed modal controls (`<ShortInput>`, `<ParagraphInput>`, `<ModalStringSelect>`, `<ModalUserSelect>`, `<ModalRoleSelect>`, `<ModalChannelSelect>`, `<ModalMentionableSelect>`, `<FileUpload>`, `<Checkbox>`, `<CheckboxGroup>`, `<RadioGroup>`) paired with `ModalField.*` descriptors in `Action.modal` while keeping v0.4.0 string-array `fields` unchanged.
 - **Direct JSX Responder Helpers (`*Responder.*Ui`)**:
