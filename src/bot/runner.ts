@@ -110,6 +110,7 @@ export const BotRunner = {
 
     const dispatcherOptions: Struct.Mutable<DispatcherOptions<E, RouteR | ErrR>> = {
       defaultAllowedMentions: options.defaultAllowedMentions ?? app.defaultAllowedMentions,
+      validateUi: options.validateUi ?? app.validateUi,
     };
 
     if (Predicate.isNotUndefined(effectiveOnError)) {

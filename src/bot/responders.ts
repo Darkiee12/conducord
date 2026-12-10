@@ -2,7 +2,6 @@ import {
   Context,
   Data,
   Effect,
-  Match,
   Option,
   Predicate,
   Record as EffectRecord,
@@ -27,6 +26,10 @@ import { UiSerializeSymbol, type SerializedUiPayload, type UiSerializable } from
 
 export const DEFAULT_ALLOWED_MENTIONS: AllowedMentions = { parse: [] };
 
+export const ValidateUi = Context.Reference<boolean>("conducord/ValidateUi", {
+  defaultValue: () => true,
+});
+
 export type AllowedMentionsPolicy = Data.TaggedEnum<{
   readonly None: {};
   readonly Unrestricted: {};
@@ -39,12 +42,14 @@ export type RenderableMessageOptions = InteractionResponseMessageOptions;
 
 export type RenderableMessagePayload = InteractionResponseInput;
 
-const resolveAllowedMentions = (policy: AllowedMentionsPolicy): Option.Option<AllowedMentions> =>
-  Match.valueTags(policy, {
-    None: () => Option.some(DEFAULT_ALLOWED_MENTIONS),
-    Unrestricted: () => Option.none(),
-    Custom: ({ allowedMentions }) => Option.some(allowedMentions),
-  });
+const NONE_ALLOWED_MENTIONS_OPTION: Option.Option<AllowedMentions> =
+  Option.some(DEFAULT_ALLOWED_MENTIONS);
+
+const resolveAllowedMentions = AllowedMentionsPolicy.$match({
+  None: () => NONE_ALLOWED_MENTIONS_OPTION,
+  Unrestricted: () => Option.none<AllowedMentions>(),
+  Custom: ({ allowedMentions }) => Option.some(allowedMentions),
+});
 
 const withFallbackMentions = <T extends { readonly allowedMentions?: AllowedMentions | null }>(
   payload: T,
@@ -67,29 +72,33 @@ const normalizePayload = <T extends { readonly allowedMentions?: AllowedMentions
   | string
   | MessageBuilder
   | T
-  | { readonly content: string; readonly allowedMentions: AllowedMentions } =>
-  Option.match(resolveAllowedMentions(policy), {
-    onNone: () => payload,
-    onSome: (fallback) => {
-      if (Predicate.isString(payload)) {
-        return { content: payload, allowedMentions: fallback };
-      }
+  | { readonly content: string; readonly allowedMentions: AllowedMentions } => {
+  const resolved = resolveAllowedMentions(policy);
 
-      if (isMessageBuilder(payload)) {
-        return normalizeBuilder(payload, fallback);
-      }
+  if (Option.isNone(resolved)) {
+    return payload;
+  }
 
-      if (
-        skipEmpty &&
-        Predicate.isObject(payload) &&
-        EffectRecord.isEmptyRecord<string, unknown>(payload)
-      ) {
-        return payload;
-      }
+  const fallback = resolved.value;
 
-      return withFallbackMentions(payload, fallback);
-    },
-  });
+  if (Predicate.isString(payload)) {
+    return { content: payload, allowedMentions: fallback };
+  }
+
+  if (isMessageBuilder(payload)) {
+    return normalizeBuilder(payload, fallback);
+  }
+
+  if (
+    skipEmpty &&
+    Predicate.isObject(payload) &&
+    EffectRecord.isEmptyRecord<string, unknown>(payload)
+  ) {
+    return payload;
+  }
+
+  return withFallbackMentions(payload, fallback);
+};
 
 export const normalizeResponsePayload = (
   payload: InteractionResponseInput,
@@ -131,6 +140,8 @@ export const normalizeFollowupSendPayload = (
   policy: AllowedMentionsPolicy,
 ): FollowupSendInput => normalizePayload(payload, policy);
 
+const SKIP_VALIDATION_OPTIONS = { skipComponentValidation: true } as const;
+
 const serializeUiMessageForResponder = (
   node: UiSerializable,
   operation: string,
@@ -149,7 +160,18 @@ const serializeUiMessageForResponder = (
     );
   }
 
-  return serializer.toMessage.pipe(
+  const serializeEffect =
+    serializer.toMessageWith !== undefined
+      ? Effect.flatMap(ValidateUi, (validateUi) =>
+          validateUi
+            ? serializer.toMessage
+            : serializer.toMessageWith !== undefined
+              ? serializer.toMessageWith(SKIP_VALIDATION_OPTIONS)
+              : serializer.toMessage,
+        )
+      : serializer.toMessage;
+
+  return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {
       attributes: {
         "conducord.ui.operation": operation,
@@ -208,9 +230,15 @@ const mergeFollowupFiles = (
   autoFiles: ReadonlyArray<UploadFile> | undefined,
   callerFiles: ReadonlyArray<UploadFile> | undefined,
 ): ReadonlyArray<UploadFile> | undefined => {
-  const combined = [...(autoFiles ?? []), ...(callerFiles ?? [])];
+  if (autoFiles === undefined || autoFiles.length === 0) {
+    return callerFiles !== undefined && callerFiles.length > 0 ? callerFiles : undefined;
+  }
 
-  return combined.length > 0 ? combined : undefined;
+  if (callerFiles === undefined || callerFiles.length === 0) {
+    return autoFiles;
+  }
+
+  return [...autoFiles, ...callerFiles];
 };
 
 const toFollowupEditPayload = (serialized: SerializedUiPayload): FollowupEditInput => {

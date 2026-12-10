@@ -1,4 +1,4 @@
-import { Data, Option, Predicate, Schema, type DateTime } from "effect";
+import { Brand, Data, Option, Predicate, Schema, type DateTime } from "effect";
 import type { ResolvedMentionableOption } from "effecord/interactions";
 import type { ChannelId, KnownChannelType } from "effecord/model/channel";
 import type {
@@ -8,7 +8,8 @@ import type {
   SelectDefaultValue,
 } from "effecord/model/message";
 import type { RoleId } from "effecord/model/role";
-import type { UserId } from "effecord/model/user";
+import type { EmojiId } from "effecord/model/emoji";
+import type { SkuId, UserId } from "effecord/model/user";
 import type { PartialAttachment, UploadFile } from "effecord/rest";
 import type { TimestampStyle } from "effecord/util";
 
@@ -605,4 +606,36 @@ export const normalizeTextChildren = (
   }
 
   return isTextChildArray(children) ? children : [children];
+};
+
+const SNOWFLAKE_RE = /^\d{1,20}$/;
+const MAX_SNOWFLAKE = (1n << 64n) - 1n;
+
+const brandEmojiId = Brand.nominal<EmojiId>();
+const brandSkuId = Brand.nominal<SkuId>();
+
+const parseSnowflakeBigInt = (raw: string): bigint | undefined => {
+  if (!SNOWFLAKE_RE.test(raw)) {
+    return undefined;
+  }
+
+  const parsed = BigInt(raw);
+
+  if (parsed < 1n || parsed > MAX_SNOWFLAKE) {
+    return undefined;
+  }
+
+  return parsed;
+};
+
+export const parseEmojiIdSync = (raw: string): EmojiId | undefined => {
+  const parsed = parseSnowflakeBigInt(raw);
+
+  return parsed !== undefined ? brandEmojiId(parsed) : undefined;
+};
+
+export const parseSkuIdSync = (raw: string): SkuId | undefined => {
+  const parsed = parseSnowflakeBigInt(raw);
+
+  return parsed !== undefined ? brandSkuId(parsed) : undefined;
 };

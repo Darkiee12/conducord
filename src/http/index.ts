@@ -10,6 +10,7 @@ import { HttpRouter } from "effect/http";
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import type { WebFetchExecutionContext } from "effecord/interactions";
 import {
+  extractPathname,
   makeDiscordWorkerFetch,
   normalizeHttpPath,
   type ConducordApp,
@@ -256,7 +257,7 @@ function fromApp<
 
   if (!hasHttp) {
     const fetch: HttpEdgeAppHandler<Env>["fetch"] = (request, env, executionCtx) => {
-      const pathname = normalizeHttpPath(new URL(request.url).pathname);
+      const pathname = normalizeHttpPath(extractPathname(request.url));
 
       if (pathname === interactionsPath) {
         return discordWorker.fetch(request, env, executionCtx);
@@ -308,7 +309,7 @@ function fromApp<
   });
 
   const fetch: HttpEdgeAppHandler<Env>["fetch"] = (request, env, executionCtx) => {
-    const pathname = normalizeHttpPath(new URL(request.url).pathname);
+    const pathname = normalizeHttpPath(extractPathname(request.url));
 
     if (pathname === interactionsPath) {
       return discordWorker.fetch(request, env, executionCtx);

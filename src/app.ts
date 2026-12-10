@@ -1,4 +1,4 @@
-import { Effect, HashSet, Layer, ManagedRuntime, Option, Predicate } from "effect";
+import { Effect, Layer, ManagedRuntime, Option, Predicate } from "effect";
 import type { HttpRouter } from "effect/http";
 import {
   WebFetchHandler,
@@ -66,6 +66,7 @@ export interface ConducordMakeOptions<
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
+  readonly validateUi?: boolean;
   readonly onError?: ErrorFormatter<E | MiddlewareError<NoInfer<Mws>[number]>, ErrR>;
 }
 
@@ -94,6 +95,7 @@ export interface ConducordMakeWithPluginsOptions<
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
+  readonly validateUi?: boolean;
   readonly onError?: ErrorFormatter<
     | E
     | PluginRouteE<NoInfer<Plugins>[number]>
@@ -116,12 +118,44 @@ export interface ConducordApp<
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly onError: Option.Option<ErrorFormatter<E, RouteR>>;
   readonly defaultAllowedMentions: AllowedMentionsPolicy;
+  readonly validateUi: boolean;
   readonly rpcGroups: ReadonlyArray<PluginRpcGroup>;
   readonly rawRoutes: ReadonlyArray<HttpRouter.Route<HttpE, HttpR>>;
 }
 
 export const normalizeHttpPath = (path: string): string =>
   path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+
+export const extractPathname = (url: string): string => {
+  const schemeEnd = url.indexOf("://");
+
+  if (schemeEnd === -1) {
+    return new URL(url).pathname;
+  }
+
+  const pathStart = url.indexOf("/", schemeEnd + 3);
+
+  if (pathStart === -1) {
+    return "/";
+  }
+
+  const queryStart = url.indexOf("?", pathStart);
+  const hashStart = url.indexOf("#", pathStart);
+
+  if (queryStart === -1 && hashStart === -1) {
+    return url.slice(pathStart);
+  }
+
+  if (queryStart === -1) {
+    return url.slice(pathStart, hashStart);
+  }
+
+  if (hashStart === -1) {
+    return url.slice(pathStart, queryStart);
+  }
+
+  return url.slice(pathStart, queryStart < hashStart ? queryStart : hashStart);
+};
 
 function pluginLayersOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
   plugins: Plugins,
@@ -342,6 +376,7 @@ function makeConducord<
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
+  readonly validateUi?: boolean;
   readonly onError?: ErrorFormatter<
     | E
     | PluginRouteE<ValidPluginElements<NoInfer<Plugins>>>
@@ -399,6 +434,7 @@ function makeConducord<
   readonly middleware?: Mws;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
+  readonly validateUi?: boolean;
   readonly onError?: ErrorFormatter<
     E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareError<Mws[number]>,
     ErrR
@@ -439,6 +475,7 @@ function makeConducord<
   RouteCollisionError | CommandHierarchyError | PluginCollisionError
 > {
   const defaultAllowedMentions = options.defaultAllowedMentions ?? AllowedMentionsPolicy.None();
+  const validateUi = options.validateUi ?? true;
 
   if (Predicate.isUndefined(options.plugins)) {
     const emptyRpcGroups: ReadonlyArray<PluginRpcGroup> = [];
@@ -466,6 +503,7 @@ function makeConducord<
         appLayer: options.appLayer,
         onError: Option.fromUndefinedOr(options.onError),
         defaultAllowedMentions,
+        validateUi,
         rpcGroups: emptyRpcGroups,
         rawRoutes: emptyRawRoutes,
       })),
@@ -478,33 +516,33 @@ function makeConducord<
   const plugins = options.plugins;
 
   return Effect.gen(function* () {
-    let seenNames = HashSet.empty<string>();
-    let seenRpcTags = HashSet.empty<string>();
-    let seenRawRoutes = HashSet.empty<string>();
+    const seenNames = new Set<string>();
+    const seenRpcTags = new Set<string>();
+    const seenRawRoutes = new Set<string>();
     const rpcGroups: Array<PluginRpcGroup> = [];
 
     for (const plugin of plugins) {
-      if (HashSet.has(seenNames, plugin.name)) {
+      if (seenNames.has(plugin.name)) {
         return yield* new PluginCollisionError({
           pluginName: plugin.name,
           message: `Duplicate plugin name "${plugin.name}". Plugin names must be unique.`,
         });
       }
 
-      seenNames = HashSet.add(seenNames, plugin.name);
+      seenNames.add(plugin.name);
 
       if (Option.isSome(plugin.rpcGroup)) {
         const group = plugin.rpcGroup.value;
 
         for (const tag of group.requests.keys()) {
-          if (HashSet.has(seenRpcTags, tag)) {
+          if (seenRpcTags.has(tag)) {
             return yield* new PluginCollisionError({
               pluginName: plugin.name,
               message: `Duplicate RPC request tag "${tag}" in plugin "${plugin.name}".`,
             });
           }
 
-          seenRpcTags = HashSet.add(seenRpcTags, tag);
+          seenRpcTags.add(tag);
         }
 
         rpcGroups.push(group);
@@ -513,14 +551,14 @@ function makeConducord<
       for (const route of plugin.rawRoutes) {
         const routeKey = `${route.method.toUpperCase()} ${normalizeHttpPath(route.path)}`;
 
-        if (HashSet.has(seenRawRoutes, routeKey)) {
+        if (seenRawRoutes.has(routeKey)) {
           return yield* new PluginCollisionError({
             pluginName: plugin.name,
             message: `Duplicate HTTP route "${routeKey}" in plugin "${plugin.name}".`,
           });
         }
 
-        seenRawRoutes = HashSet.add(seenRawRoutes, routeKey);
+        seenRawRoutes.add(routeKey);
       }
     }
 
@@ -558,6 +596,7 @@ function makeConducord<
       appLayer,
       onError: Option.fromUndefinedOr(options.onError),
       defaultAllowedMentions,
+      validateUi,
       rpcGroups,
       rawRoutes,
     };
@@ -617,10 +656,11 @@ const buildWorkerDispatcherOptions = <E, R>(
   onError: Option.Option<ErrorFormatter<E, R>>,
   autocompleteTimeoutMs: number | undefined,
   defaultAllowedMentions: AllowedMentionsPolicy,
+  validateUi: boolean,
 ): DispatcherOptions<E, R> => {
   const withTimeout: DispatcherOptions<E, R> = Predicate.isNotUndefined(autocompleteTimeoutMs)
-    ? { defaultAllowedMentions, autocompleteTimeoutMs }
-    : { defaultAllowedMentions };
+    ? { defaultAllowedMentions, autocompleteTimeoutMs, validateUi }
+    : { defaultAllowedMentions, validateUi };
 
   return Option.isSome(onError) ? { ...withTimeout, onError: onError.value } : withTimeout;
 };
@@ -676,6 +716,7 @@ export function makeDiscordWorkerFetch<
       app.onError,
       options.autocompleteTimeoutMs,
       app.defaultAllowedMentions,
+      app.validateUi,
     ),
   );
 
@@ -722,9 +763,7 @@ const applyInteractionsPath = <Env>(
   }
 
   const fetch: WorkerFetchExport<Env>["fetch"] = (request, env, executionCtx) => {
-    const url = new URL(request.url);
-
-    if (url.pathname !== interactionsPath) {
+    if (extractPathname(request.url) !== interactionsPath) {
       return Promise.resolve(new Response("Not Found", { status: 404 }));
     }
 
