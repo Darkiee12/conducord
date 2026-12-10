@@ -1,4 +1,4 @@
-import { Array as Arr, Data, Effect, type Layer, Match, Option, Schema } from "effect";
+import { Array as Arr, Brand, Data, Effect, type Layer, Match, Option, Schema } from "effect";
 import { ModalFields } from "effecord/interactions";
 import type { ChannelId } from "effecord/model/channel";
 import type {
@@ -353,9 +353,48 @@ export interface ModalActionMakeOptions<
 interface ActionPathState {
   current: string;
   readonly isExplicit: boolean;
+  readonly explicitId: Option.Option<string>;
 }
 
 const actionPathStates = new WeakMap<object, ActionPathState>();
+const explicitActionRouteKeys = new Map<string, string>();
+
+type AnyActionCustomIdBrand = ButtonCustomId &
+  ModalCustomId &
+  SelectCustomId<"string"> &
+  SelectCustomId<"user"> &
+  SelectCustomId<"role"> &
+  SelectCustomId<"channel"> &
+  SelectCustomId<"mentionable">;
+
+const brandAnyActionCustomId = Brand.nominal<AnyActionCustomIdBrand>();
+
+export type ActionLinkFn<T> = T extends {
+  readonly customId: (params: infer Params) => Effect.Effect<infer Id, infer _E>;
+}
+  ? Params extends ReadonlyArray<ActionParamValue>
+    ? (...params: Params) => Id
+    : never
+  : never;
+
+function makeActionLink<T>(normalizedPath: string, hashedKey: string): ActionLinkFn<T>;
+function makeActionLink(
+  normalizedPath: string,
+  hashedKey: string,
+): (...params: ReadonlyArray<ActionParamValue>) => AnyActionCustomIdBrand {
+  return (...params) => {
+    const resolvedKey = explicitActionRouteKeys.get(normalizedPath) ?? hashedKey;
+
+    return brandAnyActionCustomId(
+      Effect.runSync(
+        encodeCustomId(
+          resolvedKey,
+          params.map((param) => String(param)),
+        ),
+      ),
+    );
+  };
+}
 
 const makeActionRouteKey = (
   id: Option.Option<string>,
@@ -371,7 +410,15 @@ const makeActionRouteKey = (
 const bindActionPath = <const T extends { readonly kind: string }>(route: T, path: string): T => {
   const state = actionPathStates.get(route);
 
-  if (state === undefined || state.isExplicit) {
+  if (state === undefined) {
+    return route;
+  }
+
+  if (Option.isSome(state.explicitId)) {
+    explicitActionRouteKeys.set(path, state.explicitId.value);
+  }
+
+  if (state.isExplicit) {
     return route;
   }
 
@@ -438,6 +485,7 @@ function makeButtonAction<
   const pathState: ActionPathState = {
     current: routePath,
     isExplicit: config.routePath !== undefined || config.id !== undefined,
+    explicitId: id,
   };
 
   const routeKey = makeActionRouteKey(id, pathState);
@@ -580,6 +628,7 @@ function makeSelectAction<
   const pathState: ActionPathState = {
     current: routePath,
     isExplicit: config.routePath !== undefined || config.id !== undefined,
+    explicitId: id,
   };
 
   const routeKey = makeActionRouteKey(id, pathState);
@@ -728,6 +777,7 @@ function makeModalAction<
   const pathState: ActionPathState = {
     current: routePath,
     isExplicit: config.routePath !== undefined || config.id !== undefined,
+    explicitId: id,
   };
 
   const routeKey = makeActionRouteKey(id, pathState);
@@ -825,4 +875,5 @@ export const Action = {
   select: makeSelectAction,
   modal: makeModalAction,
   bindPath: bindActionPath,
+  link: makeActionLink,
 } as const;

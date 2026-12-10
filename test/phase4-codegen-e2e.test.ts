@@ -125,6 +125,13 @@ describe("Phase 4: Tree-Walking Codegen, CLI Sync & E2E Integration", () => {
         expect(result.botManifestContent).toContain(
           'Action.bindPath(botRoute0, "actions/confirm"),',
         );
+        expect(result.actionsManifestContent).toContain('import { Action } from "conducord";');
+        expect(result.actionsManifestContent).toContain(
+          'import type botRoute0 from "./routes/bot/actions/confirm";',
+        );
+        expect(result.actionsManifestContent).toContain(
+          'confirm: Action.link<typeof botRoute0>("actions/confirm",',
+        );
         expect(result.botManifestContent).toContain(
           'import botGroupMeta0 from "./routes/bot/commands/admin/_group";',
         );
@@ -834,6 +841,12 @@ export const botRoutes = [
         const originalCustomId = yield* modalA.customId([]);
         const boundCustomId = yield* boundA.customId([]);
         expect(originalCustomId).toBe(boundCustomId);
+
+        const linkA = Action.link<typeof modalA>("actions/gist/init-setting-modal", keyA);
+        const linkExplicit = Action.link<typeof explicitButton>("actions/gist/explicit", "unused");
+
+        expect(linkA()).toBe(boundCustomId);
+        expect(linkExplicit()).toBe(yield* boundExplicit.customId([]));
 
         const registry = yield* RouteRegistry.make([boundA, boundB, boundExplicit]);
         expect(registry.actions.size).toBe(3);

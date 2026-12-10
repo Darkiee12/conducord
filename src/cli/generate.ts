@@ -36,13 +36,16 @@ export interface RouteCodegenResult {
   readonly apiRoutes: ReadonlyArray<DiscoveredRoute>;
   readonly botManifestPath: string;
   readonly apiManifestPath: string;
+  readonly actionsManifestPath: string;
   readonly botManifestContent: string;
   readonly apiManifestContent: string;
+  readonly actionsManifestContent: string;
 }
 
 export interface RouteCodegenEmitResult extends RouteCodegenResult {
   readonly botChanged: boolean;
   readonly apiChanged: boolean;
+  readonly actionsChanged: boolean;
 }
 
 export interface RouteCodegenWatchOptions extends RouteCodegenOptions {
@@ -848,6 +851,80 @@ const renderBotManifest = (
   return `${header}export const botRoutes = [\n${manifestEntries.join("\n")}${manifestEntries.length > 0 ? "\n" : ""}] as const;\n`;
 };
 
+const buildActionLinksTree = (
+  routes: ReadonlyArray<DiscoveredRoute>,
+): Effect.Effect<ApiContractTree, RouteCollisionError> =>
+  Effect.gen(function* () {
+    const root: ApiContractTree = {
+      children: new Map<string, ApiContractTree>(),
+      identifier: Option.none(),
+      routePath: Option.none(),
+    };
+
+    let seenKeys = HashMap.empty<string, string>();
+
+    for (const route of routes) {
+      const stripped = route.normalizedPath.slice("actions/".length);
+      const segments = stripped.split("/").map(kebabToCamel);
+      const linkKey = segments.join(".");
+      const existing = HashMap.get(seenKeys, linkKey);
+
+      if (Option.isSome(existing)) {
+        return yield* new RouteCollisionError({
+          routeKey: linkKey,
+          paths: [existing.value, route.normalizedPath],
+        });
+      }
+
+      seenKeys = HashMap.set(seenKeys, linkKey, route.normalizedPath);
+      yield* insertApiRoute(root, route, segments, linkKey);
+    }
+
+    return root;
+  });
+
+const renderActionLinksTree = (
+  node: ApiContractTree,
+  hashes: ReadonlyMap<string, string>,
+  indent: string,
+): string => {
+  const lines: Array<string> = [];
+
+  for (const [key, child] of node.children) {
+    if (Option.isSome(child.identifier) && Option.isSome(child.routePath)) {
+      const hash = hashes.get(child.routePath.value) ?? "";
+      lines.push(
+        `${indent}${key}: Action.link<typeof ${child.identifier.value}>(${JSON.stringify(child.routePath.value)}, ${JSON.stringify(hash)}),`,
+      );
+    } else {
+      lines.push(`${indent}${key}: {`);
+      lines.push(renderActionLinksTree(child, hashes, `${indent}  `));
+      lines.push(`${indent}},`);
+    }
+  }
+
+  return lines.join("\n");
+};
+
+const renderActionsManifest = (
+  routes: ReadonlyArray<DiscoveredRoute>,
+  tree: ApiContractTree,
+  hashes: ReadonlyMap<string, string>,
+): string => {
+  if (routes.length === 0) {
+    return "export const ActionLinks = {} as const;\n";
+  }
+
+  const imports = [
+    'import { Action } from "conducord";',
+    ...routes.map((route) => `import type ${route.identifier} from "${route.importSpecifier}";`),
+  ];
+
+  const body = renderActionLinksTree(tree, hashes, "  ");
+
+  return `${imports.join("\n")}\n\nexport const ActionLinks = {\n${body}\n} as const;\n`;
+};
+
 const renderApiManifest = (
   routes: ReadonlyArray<DiscoveredRoute>,
   tree: ApiContractTree,
@@ -960,8 +1037,22 @@ export const RouteCodegen = {
 
       const apiTree = yield* buildApiContractTree(apiRoutes);
 
+      const actionRoutes = botRoutes.filter(
+        (route) =>
+          nonCommandPathSet.has(route.absolutePath) && route.normalizedPath.startsWith("actions/"),
+      );
+
+      const actionHashes = new Map<string, string>();
+
+      for (const route of actionRoutes) {
+        actionHashes.set(route.normalizedPath, yield* CustomId.hashRoutePath(route.normalizedPath));
+      }
+
+      const actionLinksTree = yield* buildActionLinksTree(actionRoutes);
+
       const botManifestPath = resolve(resolvedOutDir, "conducord.bot.gen.ts");
       const apiManifestPath = resolve(resolvedOutDir, "conducord.api.gen.ts");
+      const actionsManifestPath = resolve(resolvedOutDir, "conducord.actions.gen.ts");
 
       const botManifestContent = renderBotManifest(
         botRoutes,
@@ -972,13 +1063,21 @@ export const RouteCodegen = {
 
       const apiManifestContent = renderApiManifest(apiRoutes, apiTree);
 
+      const actionsManifestContent = renderActionsManifest(
+        actionRoutes,
+        actionLinksTree,
+        actionHashes,
+      );
+
       return {
         botRoutes,
         apiRoutes,
         botManifestPath,
         apiManifestPath,
+        actionsManifestPath,
         botManifestContent,
         apiManifestContent,
+        actionsManifestContent,
       };
     }),
 
@@ -997,10 +1096,16 @@ export const RouteCodegen = {
               result.apiManifestContent,
             );
 
+            const actionsChanged = await writeFileIfChanged(
+              result.actionsManifestPath,
+              result.actionsManifestContent,
+            );
+
             return {
               ...result,
               botChanged,
               apiChanged,
+              actionsChanged,
             };
           },
           catch: (err) =>

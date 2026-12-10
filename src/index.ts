@@ -13,6 +13,7 @@ export {
 export {
   Action,
   ActionKind,
+  type ActionLinkFn,
   ModalField,
   type ActionParamCodec,
   type ActionParamValue,
