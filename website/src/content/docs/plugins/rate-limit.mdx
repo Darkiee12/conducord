@@ -1,0 +1,99 @@
+---
+title: Rate Limiting
+description: Enforce scoped interaction cooldowns, per-route rules, role/user overrides, and bypass policies with conducord/rate-limit.
+---
+
+`conducord/rate-limit` provides `"pre-ack"` interaction rate limiting backed by a pluggable `RateLimitStore` (in-memory by default, or any custom/Redis store). Denied requests fail with `GuardError` (`retryAfterMs` included) and default to an ephemeral reply.
+
+## Global Plugin Setup (`RateLimitPlugin`)
+
+Register `RateLimitPlugin.make` in `Conducord.make({ plugins })` to provide `RateLimitStore` and attach global rate-limiting middleware:
+
+```ts
+import { Layer } from "effect";
+import { Conducord } from "conducord";
+import {
+  RateLimitDecision,
+  RateLimitOverride,
+  RateLimitPlugin,
+  RateLimitStore,
+} from "conducord/rate-limit";
+import { botRoutes } from "./conducord.bot.gen";
+
+const rateLimitPlugin = RateLimitPlugin.make({
+  store: RateLimitStore.memory(),
+  targets: "commands",
+  onStoreError: "fail-open",
+  defaultPolicy: {
+    window: "10 seconds",
+    limit: 3,
+    scope: "guild-user",
+    dmFallback: "user",
+    message: ({ retryAfterMs }) =>
+      `Slow down! Try again in ${String(Math.ceil(retryAfterMs / 1000))}s.`,
+  },
+  routes: {
+    "command:ping": RateLimitDecision.Bypass(),
+    "command:search": {
+      window: "1 minute",
+      limit: 5,
+      scope: "user",
+      overrides: [
+        RateLimitOverride.Role({
+          roleId: "123456789012345678" as never,
+          window: "1 minute",
+          limit: 20,
+        }),
+      ],
+    },
+  },
+  bypass: {
+    permissions: ["Administrator"],
+  },
+});
+
+const app = Conducord.make({
+  routes: botRoutes,
+  plugins: [rateLimitPlugin],
+  appLayer: Layer.empty,
+});
+```
+
+### Other `RateLimitPlugin` Constructors
+
+- `RateLimitPlugin.storeOnly({ store? })` — provides `RateLimitStore` without global middleware (for opting in per route with `RateLimit.guard`).
+- `RateLimitPlugin.withExternalStore(options)` — attaches global middleware when `RateLimitStore` is already provided by your `appLayer`.
+
+## Per-Route Rate Limit Guard (`RateLimit.guard`)
+
+Attach rate limits directly to individual commands, groups, or actions:
+
+```ts
+import { Effect } from "effect";
+import { Command, InitialResponder } from "conducord";
+import { RateLimit } from "conducord/rate-limit";
+
+export default Command.make({
+  description: "Run an expensive query",
+  middleware: [
+    RateLimit.guard({
+      window: "30 seconds",
+      limit: 1,
+      scope: "user",
+    }),
+  ],
+  handler: () =>
+    InitialResponder.replyUi(<Message content="Query complete!" ephemeral />),
+});
+```
+
+## Policy Options Reference
+
+| Option | Values | Notes |
+| --- | --- | --- |
+| `scope` | `"guild-user"` \| `"user"` \| `"channel"` \| `"channel-user"` \| `"guild"` \| `"global"` | Controls the bucket key granularity. |
+| `dmFallback` | `"user"` \| `"bypass"` \| `"global"` | Fallback behavior when a guild-scoped rule runs in a DM. |
+| `targets` | `"commands"` \| `"all"` \| `"slash"` \| `"components"` | Which interaction types the middleware inspects. |
+| `onStoreError` | `"fail-open"` \| `"fail-closed"` | Defaults to `"fail-open"` so store hiccups do not lock out users. |
+| `resolvePolicy` | `(invocation) => Effect<RateLimitDecision, E, R>` | Dynamic policy resolution per interaction. |
+| `bypass` | `{ permissions?, roleIds?, userIds?, predicate? }` | Skips rate limiting for matching users/roles/permissions. |

@@ -1,4 +1,4 @@
-# conducord v0.4.1
+# conducord v0.4.2
 
 Effect v4 Discord framework built on Effecord with typed file-based routes (including nested subcommand trees), strict Discord JSX (`conducord/ui`), branded `CustomId`s, stateless `Guards`, static JSX linting (`conducord/lint`), full-stack plugins (`Plugin.make` + `HttpEdge.fromApp`), phased/scoped middleware, typed autocomplete, Vite Gateway HMR (`conducord dev --hmr`), VPS Gateway (`BotRunner`), and Cloudflare Workers HTTP interactions (`WorkerHandler`).
 
@@ -11,7 +11,12 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
 - `conducord/lint/recommended.json`: Static JSON preset for `.oxlintrc.json` `"extends"`.
 - `conducord/http`: `HttpEdge.fromApp`, `HttpEdge.layer`, `HttpEdge.toWebHandler`, `CloudflareEnv`, `CloudflareExecutionContext`, `RpcContractEntry`, and `effect/http` + `effect/rpc` re-exports.
 - `conducord/client`: Zero-Effect browser JSON-RPC proxy `Client.make<RpcContract>({ url })` for non-Effect dashboards (React/TanStack/Svelte). For Effect-based clients, use `effect/rpc`'s `RpcClient.make(group)` directly.
-- `conducord/observability`: `Observability.layer({ mode: "dev" | "prod", verbosity?, colors?, service?, redactKeys? })`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`.
+- `conducord/cache`: `Cache.read`, `Cache.readWrite`, `CacheDriver.memory`, `CacheDriver.redis`, `CachePlugin.make`, `CacheStore`, `CacheStoreError` (edge-safe).
+- `conducord/rate-limit`: `RateLimitPlugin.make`, `RateLimit.guard`, `RateLimitStore.memory`, `RateLimitPolicyEvaluator`, `RateLimitKey`, `RateLimitStoreError` (edge-safe).
+- `conducord/tasks`: `Task.make`, `TaskSchedule` (`Once` / `Cron`), `TaskScheduler`, `TaskDriver`, `MemoryTaskDriver`, `TasksPlugin.make`, `TasksPlugin.gateway`, `TaskRetry` (edge-safe, supports Worker `triggerCron`).
+- `conducord/tasks/bullmq`: `BullMQTaskDriver.layer` (optional `bullmq` peer dependency; Node/Bun only, BullMQ v6 `upsertJobScheduler` + LIFO `Scope` shutdown + `UnrecoverableError` for non-retryable failures).
+- `conducord/prefix`: `PrefixPlugin.make`, `PrefixCommand.make`, `PrefixOption` (`string`, `integer`, `number`, `boolean`, `user`, `channel`, `role`, `rest`), `PrefixMiddleware.make`, `PrefixGuards` (`guildOnly`, `dmOnly`, `ownersOnly`, `deny`), `PrefixResponder` (`reply`, `replyUi`, `send`, `react`), `PrefixInvocation` (Gateway only; `@bot` mention default + per-server `resolvePrefix`, zero `#ui/*` imports).
+- `conducord/observability`: `Observability.layer({ mode: "dev" | "prod", verbosity?, colors?, service?, environment?, version?, minLevel?, redactKeys? })`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`.
 
 ## Core APIs (Effect v4)
 

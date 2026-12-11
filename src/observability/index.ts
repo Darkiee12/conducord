@@ -27,11 +27,14 @@ export interface LoggerMakeOptions {
   readonly verbosity?: ObservabilityVerbosity;
   readonly colors?: boolean;
   readonly service?: string;
+  readonly environment?: string;
+  readonly version?: string;
   readonly redactKeys?: ReadonlyArray<string>;
 }
 
 export interface ObservabilityOptions extends LoggerMakeOptions {
   readonly mode: ObservabilityMode;
+  readonly minLevel?: LogLevel.LogLevel;
 }
 
 export type CorrelationValue = string | number | boolean;
@@ -45,6 +48,8 @@ interface StructuredLogPayload {
   cause?: string;
   fiber_id?: string;
   service?: string;
+  environment?: string;
+  service_version?: string;
   trace_id?: string;
   span_id?: string;
   annotations?: EffectRecord.ReadonlyRecord<string, string>;
@@ -336,6 +341,8 @@ export const StructuredJsonLogger = {
   make: ({
     verbosity = "verbose",
     service,
+    environment,
+    version,
     redactKeys,
   }: Omit<LoggerMakeOptions, "colors"> = {}): Logger.Logger<unknown, string> => {
     const redactedKeys = buildRedactedSet(redactKeys);
@@ -355,6 +362,14 @@ export const StructuredJsonLogger = {
 
       if (Predicate.isNotUndefined(service)) {
         payload.service = service;
+      }
+
+      if (Predicate.isNotUndefined(environment)) {
+        payload.environment = environment;
+      }
+
+      if (Predicate.isNotUndefined(version)) {
+        payload.service_version = version;
       }
 
       if (Option.isSome(parentSpan)) {
@@ -393,14 +408,19 @@ export const withCorrelation =
     EffectRecord.isEmptyRecord(fields) ? effect : Effect.annotateLogs(effect, fields);
 
 export const Observability = {
-  layer: (options: ObservabilityOptions): Layer.Layer<never> =>
-    Match.value(options.mode).pipe(
+  layer: (options: ObservabilityOptions): Layer.Layer<never> => {
+    const loggerLayer = Match.value(options.mode).pipe(
       Match.when("dev", () => Logger.layer([Logger.withConsoleLog(ConsoleLogger.make(options))])),
       Match.when("prod", () =>
         Logger.layer([Logger.withConsoleLog(StructuredJsonLogger.make(options))]),
       ),
       Match.exhaustive,
-    ),
+    );
+
+    return Predicate.isNotUndefined(options.minLevel)
+      ? Layer.merge(loggerLayer, Layer.succeed(References.MinimumLogLevel, options.minLevel))
+      : loggerLayer;
+  },
   currentTraceId,
   withCorrelation,
 } as const;

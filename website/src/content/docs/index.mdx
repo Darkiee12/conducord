@@ -1,0 +1,67 @@
+---
+title: Conducord
+description: Effect v4-native, full-stack Discord framework for Cloudflare Workers and Bun/Node VPS deployments.
+template: splash
+hero:
+  tagline: One typed Effect v4 application model for Cloudflare Workers HTTP bots and long-running Bun/Node Gateway deployments.
+  image:
+    file: ../../assets/conducord-logo.svg
+    alt: Conducord logo
+  actions:
+    - text: Get Started
+      link: /conducord/getting-started/quickstart/
+      icon: right-arrow
+    - text: AI Agents (llms.txt)
+      link: /conducord/operations/ai-agents/
+      icon: document
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/Darkiee12/conducord
+      icon: external
+      variant: minimal
+---
+
+import { Badge, Card, CardGrid, TabItem, Tabs } from "@astrojs/starlight/components";
+
+<Badge text="v0.4.2" variant="tip" /> <Badge text="Effect v4.2+" variant="note" /> <Badge text="Workers + Bun/Node" variant="default" />
+
+## Scaffold in Seconds
+
+<Tabs>
+  <TabItem label="Interactive">
+    ```bash
+    bunx conducord init .
+    ```
+  </TabItem>
+  <TabItem label="Bun / Node VPS">
+    ```bash
+    bunx conducord init my-bot --template vps --yes
+    ```
+  </TabItem>
+  <TabItem label="Cloudflare Worker">
+    ```bash
+    bunx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+</Tabs>
+
+## Why Conducord?
+
+<CardGrid stagger>
+  <Card title="Dual-Runtime Architecture" icon="rocket">
+    Write commands, actions, and middleware once. Deploy to serverless Cloudflare Workers via
+    `WorkerHandler` or long-running Bun/Node VPS via `BotRunner` with Vite Gateway HMR.
+  </Card>
+  <Card title="Strict Discord JSX & Oxlint" icon="laptop">
+    Author classic ActionRows, Embeds, Polls, Components v2, and Modal V2 with `conducord/ui`,
+    validated statically by 10 import-aware `conducord/lint` Oxlint rules.
+  </Card>
+  <Card title="Type-Driven Builders & Errors" icon="approve-check">
+    Single-signature Effect v4 builders enforce ack policies, responder capabilities, and Discord
+    limits at compile time with readable `ConducordTypeError` diagnostics.
+  </Card>
+  <Card title="First-Party Plugin Suite" icon="puzzle">
+    Drop in `conducord/cache` (Memory/Redis), `conducord/rate-limit`, `conducord/tasks`
+    (Memory/BullMQ), `conducord/prefix` Gateway commands, and `HttpEdge` RPC dashboards.
+  </Card>
+</CardGrid>

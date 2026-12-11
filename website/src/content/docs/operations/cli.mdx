@@ -1,0 +1,77 @@
+---
+title: CLI Reference
+description: Reference for conducord init, dev, generate, sync, and route tree inspection.
+---
+
+The `conducord` CLI handles project scaffolding, static route codegen, local development with optional Vite Gateway HMR, and Discord command synchronization.
+
+## `conducord init`
+
+Scaffold a new VPS (Gateway) or Cloudflare Worker project with starter routes, `.oxlintrc.json`, `AGENTS.md`, `.agents/skills/conducord/SKILL.md`, and initial generated manifests (`conducord.bot.gen.ts`, `conducord.api.gen.ts`, and `conducord.actions.gen.ts`):
+
+```bash
+bunx conducord init [dir] [--template vps|worker] [--yes] [--force]
+```
+
+| Flag | Description |
+| --- | --- |
+| `[dir]` | Target directory (default: `.`) |
+| `--template <vps\|worker>` | Project template to scaffold |
+| `--yes` | Skip interactive prompts and accept defaults |
+| `--force` | Allow scaffolding into a non-empty directory |
+
+## `conducord dev`
+
+Run debounced write-if-changed route codegen alongside your local dev server. Automatically detects `wrangler.jsonc`/`json`/`toml` vs VPS entrypoints:
+
+```bash
+bunx conducord dev [--routes ./src/routes] [--out ./src] [--entry ./src/index.ts] [--target vps|worker] [--hmr] [--sync-guild <GUILD_ID>]
+```
+
+| Flag | Description |
+| --- | --- |
+| `--routes <dir>` | Routes directory (default: `./src/routes`) |
+| `--out <dir>` | Manifest output directory (default: `./src`) |
+| `--entry <path>` | Entrypoint file for VPS dev mode (default: `./src/index.ts`) |
+| `--target <vps\|worker>` | Override runtime auto-detection |
+| `--hmr` | Enable Vite module-runner Gateway HMR so route edits hot-reload without disconnecting Discord shards (requires optional peer `vite` `^7 \|\| ^8`) |
+| `--sync-guild <id>` | Automatically diff and sync commands to a dev guild on startup and reload |
+
+## `conducord generate`
+
+Scan `src/routes/` and emit `conducord.bot.gen.ts`, `conducord.api.gen.ts`, and `conducord.actions.gen.ts`, then print the formatted route tree:
+
+```bash
+bunx conducord generate [--routes ./src/routes] [--out ./src] [--watch]
+```
+
+All generated files match `oxfmt` formatting out of the box (empty arrays, `<= 100`-char single-line arrays, and wrapped long `Action.link`/`bindPath`/`bindName` calls).
+
+## `conducord sync`
+
+Compile and synchronize Discord application commands via `CommandSync`. Requires `DISCORD_TOKEN` (or `DISCORD_BOT_TOKEN`) and `DISCORD_APPLICATION_ID`:
+
+```bash
+# Preview changes without calling Discord
+bunx conducord sync --app ./src/app.ts --guild <GUILD_ID> --dry-run
+
+# Sync from full ConducordApp (recommended when using commandDefaults or plugins)
+bunx conducord sync --app ./src/app.ts --guild <GUILD_ID>
+bunx conducord sync --app ./src/app.ts --global
+
+# Sync directly from a generated manifest
+bunx conducord sync --manifest ./src/conducord.bot.gen.ts --guild <GUILD_ID>
+```
+
+| Flag | Description |
+| --- | --- |
+| `--app <path>` | Path to a module exporting `app` or `default` (`ConducordApp` or `Effect<ConducordApp>`) |
+| `--manifest <path>` | Path to `conducord.bot.gen.ts` (mutually exclusive with `--app`) |
+| `--guild <id>` | Target guild ID for instant guild-scoped sync |
+| `--global` | Sync global commands |
+| `--dry-run` | Print the diff summary without calling Discord |
+| `--allow-empty` | Permit syncing 0 commands (clears all registered commands) |
+
+## Route Tree Output (`tree`)
+
+Every `conducord generate` run (and `RouteCodegen.watch` update) prints a visual ASCII route tree via `formatRouteTree`, showing your resolved slash hierarchy (`/mod ban`, `/mod role add`), registered actions (`ActionLinks` paths), Gateway events, and API RPC routes at a glance.

@@ -1,0 +1,28 @@
+---
+title: AI Agents & llms.txt
+description: Use Conducord's built-in llms.txt, llms-full.txt, scaffolded AGENTS.md, and SKILL.md for high-accuracy AI-assisted development.
+---
+
+Conducord is built to be AI-native out of the box so coding agents generate accurate Effect v4 and Discord JSX code without hallucinating outdated APIs.
+
+## Documentation Endpoints (`llms.txt` & `llms-full.txt`)
+
+This Starlight documentation site emits machine-readable Markdown indexes at build time via `starlight-llms-txt`:
+
+- **Compact index**: [`/conducord/llms.txt`](/conducord/llms.txt) — structured table of contents with links and descriptions for every guide.
+- **Full corpus**: [`/conducord/llms-full.txt`](/conducord/llms-full.txt) — complete concatenated documentation in a single Markdown file for direct context loading.
+
+## Package-Bundled `llms.txt`
+
+Every npm release of `conducord` also ships a version-pinned canonical `llms.txt` directly inside `node_modules/conducord/llms.txt`. Coding agents working inside your repository can read it locally without network access and stay aligned with the exact installed version.
+
+## Scaffolded `AGENTS.md` & `SKILL.md`
+
+When you run `bunx conducord init`, Conducord generates two agent guidance files tailored to your chosen template (`vps` or `worker`):
+
+1. **`AGENTS.md`**: Project-level instructions covering:
+   - Your runtime entrypoint (`BotRunner` vs `WorkerHandler`)
+   - File-based routing conventions (`src/routes/bot/`, `_group.ts`, `*.gen.ts` do-not-edit rule)
+   - `ActionLinks` from `src/conducord.actions.gen.ts` and `*Responder.*Ui` helpers
+   - Zero `console.*`, Effect v4 logging, and running `conducord/lint` via Oxlint
+2. **`.agents/skills/conducord/SKILL.md`**: A reusable agent skill pointing directly to `node_modules/conducord/llms.txt` and encoding Conducord's hard invariants (default exports for routes, strict `conducord/ui` JSX rules, `AckPolicy` responder mapping, and `CommandSync` workflows).

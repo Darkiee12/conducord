@@ -1,0 +1,97 @@
+---
+title: Quickstart
+description: Build and run your first Conducord slash command and interactive button action in under 5 minutes.
+---
+
+## 1. Scaffold the Project
+
+```bash
+bunx conducord init my-bot --template vps --yes
+cd my-bot
+bun install
+```
+
+Copy `.env.example` to `.env` and fill in your Discord credentials (`DISCORD_TOKEN` and `DISCORD_APPLICATION_ID` for VPS; `DISCORD_PUBLIC_KEY` for Cloudflare Workers).
+
+## 2. Inspect the Starter Action
+
+`src/routes/bot/actions/hello.tsx` defines a button action. Omitting `id` lets `RouteCodegen` auto-hash its route path via `Action.bindPath`:
+
+```tsx
+import { Effect, Schema } from "effect";
+import { Action, UpdateResponder } from "conducord";
+import { ActionRow, Button, Message } from "conducord/ui";
+import { ActionLinks } from "../../../conducord.actions.gen";
+
+export default Action.button({
+  params: [Schema.FiniteFromString] as const,
+  ackPolicy: "Immediate",
+  handler: ({ params: [count] }) =>
+    Effect.gen(function* () {
+      const nextCount = count + 1;
+      const customId = yield* ActionLinks.hello(nextCount);
+
+      yield* UpdateResponder.updateUi(
+        <Message content={`Clicked ${String(nextCount)} time(s)!`}>
+          <ActionRow>
+            <Button label="Click again" style="primary" customId={customId} />
+          </ActionRow>
+        </Message>,
+      );
+    }),
+});
+```
+
+## 3. Inspect the Starter Command
+
+`src/routes/bot/commands/ping.tsx` uses `ActionLinks` from `src/conducord.actions.gen.ts` to generate a branded `ButtonCustomId` without circular imports:
+
+```tsx
+import { Effect } from "effect";
+import { Command, InitialResponder } from "conducord";
+import { ActionRow, Button, Message } from "conducord/ui";
+import { ActionLinks } from "../../../conducord.actions.gen";
+
+export default Command.make({
+  description: "Replies with Pong and an interactive button",
+  handler: () =>
+    Effect.gen(function* () {
+      const customId = yield* ActionLinks.hello(0);
+
+      yield* InitialResponder.replyUi(
+        <Message content="Pong!" ephemeral>
+          <ActionRow>
+            <Button label="Say Hello" style="primary" customId={customId} />
+          </ActionRow>
+        </Message>,
+      );
+    }),
+});
+```
+
+## 4. Generate Manifests & Start Dev Mode
+
+Run `conducord dev` to watch `src/routes/`, regenerate `conducord.bot.gen.ts`, `conducord.api.gen.ts`, and `conducord.actions.gen.ts`, and start your local runtime:
+
+```bash
+# Standard dev mode (auto-detects VPS vs Wrangler)
+bunx conducord dev
+
+# Gateway HMR without reconnecting shards + automatic guild command sync
+bunx conducord dev --hmr --sync-guild YOUR_DEV_GUILD_ID
+```
+
+## 5. Sync Commands to Discord
+
+Preview or push your compiled slash commands to a guild or globally:
+
+```bash
+# Dry-run preview
+bunx conducord sync --app ./src/app.ts --guild YOUR_DEV_GUILD_ID --dry-run
+
+# Sync to a guild
+bunx conducord sync --app ./src/app.ts --guild YOUR_DEV_GUILD_ID
+
+# Sync globally
+bunx conducord sync --app ./src/app.ts --global
+```

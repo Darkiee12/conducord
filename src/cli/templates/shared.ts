@@ -9,7 +9,7 @@ export interface TemplateFile {
   readonly content: string;
 }
 
-export const CONDUCORD_VERSION = "^0.4.0";
+export const CONDUCORD_VERSION = "^0.4.2";
 export const EFFECT_VERSION = "^4.2.0";
 export const EFFECORD_VERSION = "github:Darkiee12/effecord#main";
 export const OXLINT_VERSION = "1.96.0";
@@ -47,55 +47,40 @@ export const renderGitignore = (): string =>
 
 export const renderHelloAction = (): string =>
   [
-    'import { Effect } from "effect";',
     'import { Action, UpdateResponder } from "conducord";',
-    'import { Message, TextDisplay, Ui } from "conducord/ui";',
+    'import { Message, TextDisplay } from "conducord/ui";',
     "",
     "export default Action.button({",
     '  id: "hello",',
     '  ackPolicy: "Immediate",',
     "  handler: () =>",
-    "    Effect.gen(function* () {",
-    "      const responder = yield* UpdateResponder;",
-    "",
-    "      const payload = yield* Ui.serialize(",
-    "        <Message>",
-    "          <TextDisplay>Hello from Conducord!</TextDisplay>",
-    "        </Message>,",
-    "      );",
-    "",
-    "      yield* responder.update(payload);",
-    "    }),",
+    "    UpdateResponder.updateUi(",
+    "      <Message>",
+    "        <TextDisplay>Hello from Conducord!</TextDisplay>",
+    "      </Message>,",
+    "    ),",
     "});",
     "",
   ].join("\n");
 
 export const renderPingCommand = (): string =>
   [
-    'import { Effect } from "effect";',
     'import { Command, InitialResponder } from "conducord";',
-    'import { ActionRow, Button, Message, TextDisplay, Ui } from "conducord/ui";',
-    'import helloAction from "../actions/hello";',
+    'import { ActionRow, Button, Message, TextDisplay } from "conducord/ui";',
+    'import { ActionLinks } from "../../../conducord.actions.gen";',
     "",
     "export default Command.make({",
     '  name: "ping",',
     '  description: "Check bot responsiveness",',
     "  handler: () =>",
-    "    Effect.gen(function* () {",
-    "      const responder = yield* InitialResponder;",
-    "      const customId = yield* helloAction.customId([]);",
-    "",
-    "      const payload = yield* Ui.serialize(",
-    "        <Message>",
-    "          <TextDisplay>Pong!</TextDisplay>",
-    "          <ActionRow>",
-    '            <Button customId={customId} label="Say Hello" style="primary" />',
-    "          </ActionRow>",
-    "        </Message>,",
-    "      );",
-    "",
-    "      yield* responder.reply(payload);",
-    "    }),",
+    "    InitialResponder.replyUi(",
+    "      <Message>",
+    "        <TextDisplay>Pong!</TextDisplay>",
+    "        <ActionRow>",
+    '          <Button customId={ActionLinks.hello()} label="Say Hello" style="primary" />',
+    "        </ActionRow>",
+    "      </Message>,",
+    "    ),",
     "});",
     "",
   ].join("\n");

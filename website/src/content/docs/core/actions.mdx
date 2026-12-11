@@ -1,0 +1,105 @@
+---
+title: Actions & ActionLinks
+description: Define type-safe button, select menu, and modal handlers with branded CustomIds and generated ActionLinks.
+---
+
+Conducord's `Action` builders encode typed parameter tuples into Discord `custom_id` strings (`<= 100` chars) using Effect `Schema` codecs and return branded `ButtonCustomId`, `SelectCustomId<Kind>`, and `ModalCustomId` values.
+
+## Button Actions
+
+Default `ackPolicy` is `"DeferUpdate"`. Use `SnowflakeBase62` to compact 18–20 digit Discord snowflakes into 11-character base62 segments:
+
+```ts
+import { Effect, Schema } from "effect";
+import { Action, InitialResponder, SnowflakeBase62 } from "conducord";
+
+export default Action.button({
+  id: "confirm",
+  params: [SnowflakeBase62, Schema.FiniteFromString] as const,
+  ackPolicy: "Immediate",
+  handler: ({ params: [guildId, page] }) =>
+    Effect.gen(function* () {
+      const responder = yield* InitialResponder;
+      yield* responder.reply({
+        content: `Confirmed guild ${guildId} page ${String(page)}`,
+        ephemeral: true,
+      });
+    }),
+});
+```
+
+## Select Menu Actions
+
+`Action.select` supports all five Discord select kinds: `"string"`, `"user"`, `"role"`, `"channel"`, and `"mentionable"`. Handlers receive typed `values` (and `resolved` for entity selects):
+
+```ts
+import { Effect } from "effect";
+import { Action, UpdateResponder } from "conducord";
+
+export default Action.select({
+  kind: "role",
+  ackPolicy: "Immediate",
+  handler: ({ values }) =>
+    Effect.gen(function* () {
+      const responder = yield* UpdateResponder;
+      yield* responder.update({
+        content: `Selected ${String(values.length)} role(s).`,
+      });
+    }),
+});
+```
+
+## Modal Actions
+
+Default `ackPolicy` is `"DeferEphemeral"`. Declare `fields` with `as const` to get typed `fields: Record<F, string>` in the handler and `action.fields` constants for JSX controls:
+
+```tsx
+import { Effect } from "effect";
+import { Action, DeferredResponder } from "conducord";
+
+export default Action.modal({
+  fields: ["reason", "duration"] as const,
+  handler: ({ fields }) =>
+    Effect.gen(function* () {
+      const deferred = yield* DeferredResponder;
+      yield* deferred.editReply(`Submitted: ${fields.reason} (${fields.duration})`);
+    }),
+});
+```
+
+## `ActionLinks` & Action IDs
+
+When you place actions under `src/routes/bot/actions/`, `conducord generate` emits `src/conducord.actions.gen.ts` with a typed `ActionLinks` tree matching your folder structure:
+
+```tsx
+import { Effect } from "effect";
+import { Command, InitialResponder } from "conducord";
+import { ActionRow, Button, Message } from "conducord/ui";
+import { ActionLinks } from "../../../conducord.actions.gen";
+
+export default Command.make({
+  description: "Open a confirmation card",
+  handler: () =>
+    Effect.gen(function* () {
+      const confirmId = yield* ActionLinks.confirm("123456789012345678", 1);
+
+      yield* InitialResponder.replyUi(
+        <Message content="Ready to proceed?" ephemeral>
+          <ActionRow>
+            <Button label="Confirm" style="success" customId={confirmId} />
+          </ActionRow>
+        </Message>,
+      );
+    }),
+});
+```
+
+### When to Omit vs Specify `id`
+
+- **Omit `id`** on modal and ephemeral actions: `RouteCodegen` binds them with `Action.bindPath`, auto-hashing their file path so you never invent manual IDs.
+- **Provide an explicit `id`** on persistent public-card actions (such as role menus or ticket panels) whose buttons remain clickable in Discord channels even if you reorganize files.
+- **Prefer `ActionLinks`** over importing action modules directly from commands or other actions to avoid circular ESM imports.
+
+## Manual `CustomId` Escape Hatches
+
+If you need to construct a raw `custom_id` outside `Action.*` (for example, when integrating with an external system), use `CustomId.unsafeButton(raw)`, `CustomId.unsafeSelect<Kind>(raw)`, or `CustomId.unsafeModal(raw)`.

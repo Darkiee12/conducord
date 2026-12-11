@@ -703,6 +703,80 @@ const lookupIdentifier = (
   absolutePath: string,
 ): string => map.get(absolutePath)?.identifier ?? "";
 
+const PRINT_WIDTH = 100;
+
+interface FormattedArrayItem {
+  readonly singleLine: Option.Option<string>;
+  readonly renderMultiline: (itemIndent: string) => string;
+}
+
+const formatTwoArgCall = (
+  indent: string,
+  callee: string,
+  firstArg: string,
+  secondArg: string,
+  suffix: string,
+): string => {
+  const singleLine = `${indent}${callee}(${firstArg}, ${secondArg})${suffix}`;
+
+  if (singleLine.length <= PRINT_WIDTH) {
+    return singleLine;
+  }
+
+  return [
+    `${indent}${callee}(`,
+    `${indent}  ${firstArg},`,
+    `${indent}  ${secondArg},`,
+    `${indent})${suffix}`,
+  ].join("\n");
+};
+
+const formatArray = (
+  prefix: string,
+  suffix: string,
+  indent: string,
+  items: ReadonlyArray<FormattedArrayItem>,
+): string => {
+  if (items.length === 0) {
+    return `${prefix}[]${suffix}`;
+  }
+
+  const singleLineParts: Array<string> = [];
+  let canInline = true;
+
+  for (const item of items) {
+    if (Option.isNone(item.singleLine)) {
+      canInline = false;
+      break;
+    }
+
+    singleLineParts.push(item.singleLine.value);
+  }
+
+  if (canInline) {
+    const inline = `${prefix}[${singleLineParts.join(", ")}]${suffix}`;
+
+    if (inline.length <= PRINT_WIDTH) {
+      return inline;
+    }
+  }
+
+  const itemIndent = `${indent}  `;
+  const body = items.map((item) => item.renderMultiline(itemIndent)).join("\n");
+
+  return `${prefix}[\n${body}\n${indent}]${suffix}`;
+};
+
+const makeBindNameItem = (identifier: string, slug: string): FormattedArrayItem => {
+  const slugLiteral = JSON.stringify(slug);
+
+  return {
+    singleLine: Option.some(`Command.bindName(${identifier}, ${slugLiteral})`),
+    renderMultiline: (itemIndent) =>
+      formatTwoArgCall(itemIndent, "Command.bindName", identifier, slugLiteral, ","),
+  };
+};
+
 const renderSubgroupExpr = (
   subgroup: RawSubgroupNode,
   routeByPath: ReadonlyMap<string, DiscoveredRoute>,
@@ -717,29 +791,31 @@ const renderSubgroupExpr = (
     onSome: (metaPath) => `        meta: ${lookupIdentifier(metaByPath, metaPath)},`,
   });
 
-  const leaves = subgroup.subcommands.map(
-    (leaf) =>
-      `          Command.bindName(${lookupIdentifier(routeByPath, leaf.absolutePath)}, ${JSON.stringify(leaf.slug)}),`,
+  const leaves = subgroup.subcommands.map((leaf) =>
+    makeBindNameItem(lookupIdentifier(routeByPath, leaf.absolutePath), leaf.slug),
   );
+
+  const subcommandsBlock = formatArray("        subcommands: ", ",", "        ", leaves);
 
   return [
     `      ${subgroupCtor}({`,
     `        name: ${JSON.stringify(subgroup.slug)},`,
     metaLine,
-    "        subcommands: [",
-    ...leaves,
-    "        ],",
+    subcommandsBlock,
     "      }),",
   ].join("\n");
 };
 
-const renderCommandEntryExpr = (
+const renderCommandEntryItem = (
   entry: RawCommandTreeEntry,
   routeByPath: ReadonlyMap<string, DiscoveredRoute>,
   metaByPath: ReadonlyMap<string, DiscoveredRoute>,
-): string => {
+): FormattedArrayItem => {
   if (entry.kind === "Leaf") {
-    return `  Command.bindName(${lookupIdentifier(routeByPath, entry.leaf.absolutePath)}, ${JSON.stringify(entry.leaf.slug)}),`;
+    return makeBindNameItem(
+      lookupIdentifier(routeByPath, entry.leaf.absolutePath),
+      entry.leaf.slug,
+    );
   }
 
   const groupCtor = Option.isSome(entry.metaPath) ? "CommandGroup.fromMeta" : "CommandGroup.make";
@@ -749,21 +825,29 @@ const renderCommandEntryExpr = (
     onSome: (metaPath) => `    meta: ${lookupIdentifier(metaByPath, metaPath)},`,
   });
 
-  const children = entry.children.map((child) =>
+  const children: ReadonlyArray<FormattedArrayItem> = entry.children.map((child) =>
     child.kind === "Leaf"
-      ? `      Command.bindName(${lookupIdentifier(routeByPath, child.leaf.absolutePath)}, ${JSON.stringify(child.leaf.slug)}),`
-      : renderSubgroupExpr(child, routeByPath, metaByPath),
+      ? makeBindNameItem(lookupIdentifier(routeByPath, child.leaf.absolutePath), child.leaf.slug)
+      : {
+          singleLine: Option.none(),
+          renderMultiline: () => renderSubgroupExpr(child, routeByPath, metaByPath),
+        },
   );
 
-  return [
+  const subcommandsBlock = formatArray("    subcommands: ", ",", "    ", children);
+
+  const rendered = [
     `  ${groupCtor}({`,
     `    name: ${JSON.stringify(entry.slug)},`,
     metaLine,
-    "    subcommands: [",
-    ...children,
-    "    ],",
+    subcommandsBlock,
     "  }),",
   ].join("\n");
+
+  return {
+    singleLine: Option.none(),
+    renderMultiline: () => rendered,
+  };
 };
 
 const renderBotManifest = (
@@ -830,25 +914,35 @@ const renderBotManifest = (
     importLines.push(`import ${meta.identifier} from "${meta.importSpecifier}";`);
   }
 
-  const manifestEntries: Array<string> = [];
+  const manifestEntries: Array<FormattedArrayItem> = [];
 
   for (const route of allBotRoutes) {
     if (nonCommandPaths.has(route.absolutePath)) {
-      manifestEntries.push(
-        route.normalizedPath.startsWith("actions/")
-          ? `  Action.bindPath(${route.identifier}, ${JSON.stringify(route.normalizedPath)}),`
-          : `  ${route.identifier},`,
-      );
+      if (route.normalizedPath.startsWith("actions/")) {
+        const pathLiteral = JSON.stringify(route.normalizedPath);
+
+        manifestEntries.push({
+          singleLine: Option.some(`Action.bindPath(${route.identifier}, ${pathLiteral})`),
+          renderMultiline: (itemIndent) =>
+            formatTwoArgCall(itemIndent, "Action.bindPath", route.identifier, pathLiteral, ","),
+        });
+      } else {
+        manifestEntries.push({
+          singleLine: Option.some(route.identifier),
+          renderMultiline: (itemIndent) => `${itemIndent}${route.identifier},`,
+        });
+      }
     }
   }
 
   for (const entry of commandEntries) {
-    manifestEntries.push(renderCommandEntryExpr(entry, routeByPath, metaByPath));
+    manifestEntries.push(renderCommandEntryItem(entry, routeByPath, metaByPath));
   }
 
   const header = importLines.length > 0 ? `${importLines.join("\n")}\n\n` : "";
+  const routesBlock = formatArray("export const botRoutes = ", " as const;", "", manifestEntries);
 
-  return `${header}export const botRoutes = [\n${manifestEntries.join("\n")}${manifestEntries.length > 0 ? "\n" : ""}] as const;\n`;
+  return `${header}${routesBlock}\n`;
 };
 
 const buildActionLinksTree = (
@@ -893,8 +987,15 @@ const renderActionLinksTree = (
   for (const [key, child] of node.children) {
     if (Option.isSome(child.identifier) && Option.isSome(child.routePath)) {
       const hash = hashes.get(child.routePath.value) ?? "";
+
       lines.push(
-        `${indent}${key}: Action.link<typeof ${child.identifier.value}>(${JSON.stringify(child.routePath.value)}, ${JSON.stringify(hash)}),`,
+        formatTwoArgCall(
+          indent,
+          `${key}: Action.link<typeof ${child.identifier.value}>`,
+          JSON.stringify(child.routePath.value),
+          JSON.stringify(hash),
+          ",",
+        ),
       );
     } else {
       lines.push(`${indent}${key}: {`);
@@ -936,7 +1037,11 @@ const renderApiManifest = (
     (route) => `import ${route.identifier} from "${route.importSpecifier}";`,
   );
 
-  const entries = routes.map((route) => `  ${route.identifier},`);
+  const apiItems: ReadonlyArray<FormattedArrayItem> = routes.map((route) => ({
+    singleLine: Option.some(route.identifier),
+    renderMultiline: (itemIndent) => `${itemIndent}${route.identifier},`,
+  }));
+
   const contractBody = renderContractTree(tree, "  ");
   const importBlock = imports.length > 0 ? `${imports.join("\n")}\n\n` : "";
 
@@ -945,7 +1050,9 @@ const renderApiManifest = (
       ? `export interface RpcContract {\n${contractBody}\n}\n`
       : `export interface RpcContract {}\n`;
 
-  return `${typeImport}${importBlock}export const apiRoutes = [\n${entries.join("\n")}${entries.length > 0 ? "\n" : ""}] as const;\n\n${contractBlock}`;
+  const routesBlock = formatArray("export const apiRoutes = ", " as const;", "", apiItems);
+
+  return `${typeImport}${importBlock}${routesBlock}\n\n${contractBlock}`;
 };
 
 const writeFileIfChanged = async (filePath: string, content: string): Promise<boolean> => {

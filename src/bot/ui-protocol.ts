@@ -11,6 +11,10 @@ import type { UiValidationError } from "#errors";
 
 export const UiSerializeSymbol: unique symbol = Symbol("conducord/UiSerialize");
 
+export interface UiSerializeRuntimeOptions {
+  readonly skipComponentValidation?: boolean;
+}
+
 export interface SerializedUiPayload extends Omit<InteractionResponseMessageOptions, "embeds"> {
   readonly embeds?: ReadonlyArray<Embed>;
   readonly components: ReadonlyArray<MessageComponent>;
@@ -23,6 +27,9 @@ export interface SerializedUiPayload extends Omit<InteractionResponseMessageOpti
 
 export interface UiSerializerHandle {
   readonly toMessage: Effect.Effect<SerializedUiPayload, UiValidationError>;
+  readonly toMessageWith?: (
+    options?: UiSerializeRuntimeOptions,
+  ) => Effect.Effect<SerializedUiPayload, UiValidationError>;
   readonly toModal: Effect.Effect<InteractionModalCallbackData, UiValidationError>;
 }
 

@@ -1,4 +1,4 @@
-import { Effect, Option, Predicate, type DateTime } from "effect";
+import { Effect, Option, Predicate, Result, type DateTime } from "effect";
 import {
   channelMention,
   codeBlock,
@@ -108,8 +108,15 @@ export const Timestamp = (props: TimestampProps): SubNode =>
 
 type TextSlotMode = "full" | "inline-only";
 
+const INVALID_LINK_CHAR_RE = /[\s)]/;
+const INVALID_CODE_LANG_RE = /[\r\n`]/;
+
+const isFragmentNode = UiNode.$is("Fragment");
+const isSubNode = UiNode.$is("SubNode");
+const isTextPart = UiPart.$is("Text");
+
 const isValidLinkUrl = (url: string): boolean => {
-  if (url.length === 0 || /[\s)]/.test(url)) {
+  if (url.length === 0 || INVALID_LINK_CHAR_RE.test(url)) {
     return false;
   }
 
@@ -151,123 +158,128 @@ const hasDisallowedInlineOnlyModifier = (
   part.quote ||
   part.blockQuote;
 
-const applyInlineWrappers = (
+const applyInlineWrappersSync = (
   base: string,
   part: Extract<TextPart, { readonly _tag: "Format" }>,
   path: string,
   mode: TextSlotMode,
-): Effect.Effect<string, UiValidationError> =>
-  Effect.gen(function* () {
-    if (mode === "inline-only" && hasDisallowedInlineOnlyModifier(part)) {
-      return yield* new UiValidationError({
+): Result.Result<string, UiValidationError> => {
+  if (mode === "inline-only" && hasDisallowedInlineOnlyModifier(part)) {
+    return Result.fail(
+      new UiValidationError({
         code: "INVALID_TEXT_CHILD",
         path,
         limit: Option.none(),
         actual: Option.none(),
         message:
           "Embed title and field name only support inline Format styles (bold, italic, underline, strikethrough, spoiler, code); link, heading, subtext, quote, and blockQuote are not supported.",
-      });
-    }
+      }),
+    );
+  }
 
-    let result = part.code ? inlineCode(base) : base;
+  let result = part.code ? inlineCode(base) : base;
 
-    if (part.bold) {
-      result = `**${result}**`;
-    }
+  if (part.bold) {
+    result = `**${result}**`;
+  }
 
-    if (part.italic) {
-      result = `*${result}*`;
-    }
+  if (part.italic) {
+    result = `*${result}*`;
+  }
 
-    if (part.underline) {
-      result = `__${result}__`;
-    }
+  if (part.underline) {
+    result = `__${result}__`;
+  }
 
-    if (part.strikethrough) {
-      result = `~~${result}~~`;
-    }
+  if (part.strikethrough) {
+    result = `~~${result}~~`;
+  }
 
-    if (part.spoiler) {
-      result = spoiler(result);
-    }
+  if (part.spoiler) {
+    result = spoiler(result);
+  }
 
-    if (Option.isSome(part.link)) {
-      if (!isValidLinkUrl(part.link.value)) {
-        return yield* new UiValidationError({
+  if (Option.isSome(part.link)) {
+    if (!isValidLinkUrl(part.link.value)) {
+      return Result.fail(
+        new UiValidationError({
           code: "INVALID_TEXT_CHILD",
           path,
           limit: Option.none(),
           actual: Option.none(),
           message: "Format link must be a valid http:// or https:// URL without spaces or ')'.",
-        });
-      }
-
-      result = hyperlink(result, part.link.value);
+        }),
+      );
     }
 
-    if (Option.isSome(part.heading)) {
-      result = `${"#".repeat(part.heading.value)} ${result}`;
-    } else if (part.subtext) {
-      result = `-# ${result}`;
-    }
+    result = hyperlink(result, part.link.value);
+  }
 
-    if (part.blockQuote) {
-      result = quote(result, true);
-    } else if (part.quote) {
-      result = quote(result, false);
-    }
+  if (Option.isSome(part.heading)) {
+    result = `${"#".repeat(part.heading.value)} ${result}`;
+  } else if (part.subtext) {
+    result = `-# ${result}`;
+  }
 
-    return result;
-  });
+  if (part.blockQuote) {
+    result = quote(result, true);
+  } else if (part.quote) {
+    result = quote(result, false);
+  }
 
-const serializeTextPart = (
+  return Result.succeed(result);
+};
+
+const serializeTextPartSync = (
   part: TextPart,
   path: string,
   mode: TextSlotMode,
-): Effect.Effect<string, UiValidationError> =>
+): Result.Result<string, UiValidationError> =>
   TextPart.$match(part, {
-    Format: (formatPart) =>
-      Effect.gen(function* () {
-        const inner = yield* serializeTextChildrenWithMode(
-          formatPart.children,
-          `${path}.Format`,
-          mode,
-        );
+    Format: (formatPart) => {
+      const formatPath = `${path}.Format`;
+      const inner = serializeTextChildrenWithModeSync(formatPart.children, formatPath, mode);
 
-        return yield* applyInlineWrappers(inner, formatPart, `${path}.Format`, mode);
-      }),
-    CodeBlock: ({ language, content }) =>
-      Effect.gen(function* () {
-        if (mode === "inline-only") {
-          return yield* new UiValidationError({
+      if (Result.isFailure(inner)) {
+        return inner;
+      }
+
+      return applyInlineWrappersSync(inner.success, formatPart, formatPath, mode);
+    },
+    CodeBlock: ({ language, content }) => {
+      if (mode === "inline-only") {
+        return Result.fail(
+          new UiValidationError({
             code: "INVALID_TEXT_CHILD",
             path: `${path}.CodeBlock`,
             limit: Option.none(),
             actual: Option.none(),
             message: "CodeBlock is not supported inside embed title or field name.",
-          });
-        }
+          }),
+        );
+      }
 
-        if (Option.isSome(language) && /[\r\n`]/.test(language.value)) {
-          return yield* new UiValidationError({
+      if (Option.isSome(language) && INVALID_CODE_LANG_RE.test(language.value)) {
+        return Result.fail(
+          new UiValidationError({
             code: "INVALID_TEXT_CHILD",
             path: `${path}.CodeBlock`,
             limit: Option.none(),
             actual: Option.none(),
             message: "CodeBlock language tag cannot contain newlines or backticks.",
-          });
-        }
+          }),
+        );
+      }
 
-        const safeContent = content.replaceAll("```", "`\u200b``");
+      const safeContent = content.replaceAll("```", "`\u200b``");
 
-        return Option.match(language, {
-          onNone: () => codeBlock(safeContent),
-          onSome: (lang) => codeBlock(safeContent, lang),
-        });
-      }),
+      return Result.succeed(
+        Option.isSome(language) ? codeBlock(safeContent, language.value) : codeBlock(safeContent),
+      );
+    },
     Mention: ({ target }) =>
       mode === "inline-only"
-        ? Effect.fail(
+        ? Result.fail(
             new UiValidationError({
               code: "INVALID_TEXT_CHILD",
               path: `${path}.Mention`,
@@ -276,30 +288,25 @@ const serializeTextPart = (
               message: "Mention is not supported inside embed title or field name.",
             }),
           )
-        : Effect.succeed(formatMentionTarget(target)),
+        : Result.succeed(formatMentionTarget(target)),
     Timestamp: ({ value, style }) =>
-      Effect.succeed(
-        Option.match(style, {
-          onNone: () => timestamp(value),
-          onSome: (resolvedStyle) => timestamp(value, resolvedStyle),
-        }),
-      ),
+      Result.succeed(Option.isSome(style) ? timestamp(value, style.value) : timestamp(value)),
   });
 
-const serializeTextNode = (
+const serializeTextNodeSync = (
   node: UiNode,
   path: string,
   mode: TextSlotMode,
-): Effect.Effect<string, UiValidationError> => {
-  if (UiNode.$is("Fragment")(node)) {
-    return serializeTextChildrenWithMode(node.children, path, mode);
+): Result.Result<string, UiValidationError> => {
+  if (isFragmentNode(node)) {
+    return serializeTextChildrenWithModeSync(node.children, path, mode);
   }
 
-  if (UiNode.$is("SubNode")(node) && UiPart.$is("Text")(node.part)) {
-    return serializeTextPart(node.part.part, path, mode);
+  if (isSubNode(node) && isTextPart(node.part)) {
+    return serializeTextPartSync(node.part.part, path, mode);
   }
 
-  return Effect.fail(
+  return Result.fail(
     new UiValidationError({
       code: "INVALID_TEXT_CHILD",
       path,
@@ -313,71 +320,116 @@ const serializeTextNode = (
 const isTextChildArray = (value: TextChild): value is ReadonlyArray<TextChild> =>
   Array.isArray(value);
 
-const serializeTextChild = (
+const serializeTextChildSync = (
   child: TextChild,
   path: string,
   mode: TextSlotMode,
-): Effect.Effect<string, UiValidationError> => {
+): Result.Result<string, UiValidationError> => {
   if (Predicate.isNullish(child) || Predicate.isBoolean(child)) {
-    return Effect.succeed("");
+    return Result.succeed("");
   }
 
   if (Predicate.isString(child)) {
-    return Effect.succeed(child);
+    return Result.succeed(child);
   }
 
   if (Predicate.isNumber(child)) {
-    return Effect.succeed(String(child));
+    return Result.succeed(String(child));
   }
 
   if (isTextChildArray(child)) {
-    return serializeTextChildrenWithMode(child, path, mode);
+    return serializeTextChildrenWithModeSync(child, path, mode);
   }
 
-  return serializeTextNode(child, path, mode);
+  return serializeTextNodeSync(child, path, mode);
 };
 
-const serializeTextChildrenWithMode = (
+const serializeTextChildrenWithModeSync = (
   children: ReadonlyArray<TextChild>,
   path: string,
   mode: TextSlotMode,
-): Effect.Effect<string, UiValidationError> =>
-  Effect.gen(function* () {
-    const parts: Array<string> = [];
+): Result.Result<string, UiValidationError> => {
+  if (children.length === 1) {
+    const only = children[0];
 
-    for (const child of children) {
-      const rendered = yield* serializeTextChild(child, path, mode);
+    if (only !== undefined) {
+      return serializeTextChildSync(only, path, mode);
+    }
+  }
 
-      if (rendered.length > 0) {
-        parts.push(rendered);
-      }
+  let output = "";
+
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+
+    if (child === undefined) {
+      continue;
     }
 
-    return parts.join("");
-  });
+    const rendered = serializeTextChildSync(child, path, mode);
+
+    if (Result.isFailure(rendered)) {
+      return rendered;
+    }
+
+    if (rendered.success.length > 0) {
+      output += rendered.success;
+    }
+  }
+
+  return Result.succeed(output);
+};
+
+export const serializeTextChildrenSync = (
+  children: ReadonlyArray<TextChild>,
+  path: string,
+): Result.Result<string, UiValidationError> =>
+  serializeTextChildrenWithModeSync(children, path, "full");
+
+export const serializeInlineTextChildrenSync = (
+  children: ReadonlyArray<TextChild>,
+  path: string,
+): Result.Result<string, UiValidationError> =>
+  serializeTextChildrenWithModeSync(children, path, "inline-only");
+
+export const serializeTextContentSync = (
+  content: TextContent,
+  path: string,
+): Result.Result<string, UiValidationError> =>
+  Predicate.isString(content)
+    ? Result.succeed(content)
+    : serializeTextNodeSync(content, path, "full");
+
+export const serializeInlineTextContentSync = (
+  content: TextContent,
+  path: string,
+): Result.Result<string, UiValidationError> =>
+  Predicate.isString(content)
+    ? Result.succeed(content)
+    : serializeTextNodeSync(content, path, "inline-only");
+
+const toEffect = (
+  result: Result.Result<string, UiValidationError>,
+): Effect.Effect<string, UiValidationError> => Effect.fromResult(result);
 
 export const serializeTextChildren = (
   children: ReadonlyArray<TextChild>,
   path: string,
-): Effect.Effect<string, UiValidationError> =>
-  serializeTextChildrenWithMode(children, path, "full");
+): Effect.Effect<string, UiValidationError> => toEffect(serializeTextChildrenSync(children, path));
 
 export const serializeInlineTextChildren = (
   children: ReadonlyArray<TextChild>,
   path: string,
 ): Effect.Effect<string, UiValidationError> =>
-  serializeTextChildrenWithMode(children, path, "inline-only");
+  toEffect(serializeInlineTextChildrenSync(children, path));
 
 export const serializeTextContent = (
   content: TextContent,
   path: string,
-): Effect.Effect<string, UiValidationError> =>
-  Predicate.isString(content) ? Effect.succeed(content) : serializeTextNode(content, path, "full");
+): Effect.Effect<string, UiValidationError> => toEffect(serializeTextContentSync(content, path));
 
 export const serializeInlineTextContent = (
   content: TextContent,
   path: string,
 ): Effect.Effect<string, UiValidationError> =>
-  Predicate.isString(content)
-    ? Effect.succeed(content)
-    : serializeTextNode(content, path, "inline-only");
+  toEffect(serializeInlineTextContentSync(content, path));

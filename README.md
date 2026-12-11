@@ -2,6 +2,9 @@
 
 Effect v4-native, full-stack Discord framework built on [`effecord`](https://github.com/Darkiee12/effecord) and `effect` (`^4.2.0`).
 
+- **Documentation**: [darkiee12.github.io/conducord](https://darkiee12.github.io/conducord)
+- **LLM Reference**: [`llms.txt`](./llms.txt) / [`llms-full.txt`](https://darkiee12.github.io/conducord/llms-full.txt)
+
 `conducord` provides one typed application model for both serverless HTTP-only edge runtimes (Cloudflare Workers, Vercel, Supabase Edge) and long-running Bun/Node VPS deployments (Gateway + HTTP/RPC dashboard edge).
 
 ## Package Subpaths
@@ -16,7 +19,12 @@ Effect v4-native, full-stack Discord framework built on [`effecord`](https://git
 | `conducord/lint/recommended.json` | Static `oxlint` preset for `.oxlintrc.json` `"extends"` | Dev / CI (`oxlint`) |
 | `conducord/http` | `HttpEdge.fromApp`, `HttpEdge.layer`, `HttpEdge.toWebHandler`, `CloudflareEnv`, `CloudflareExecutionContext`, `RpcContractEntry`, re-exports of `effect/http` & `effect/rpc` | Edge Workers, Bun, Node |
 | `conducord/client` | `Client.make<RpcContract>` typed JSON-RPC 2.0 `fetch` proxy | **Zero runtime dependencies** (browser, SSR, Bun, Node) |
-| `conducord/observability` | `Observability.layer`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Edge Workers, Bun, Node |
+| `conducord/cache` | `Cache.read`, `Cache.readWrite`, `CacheDriver.memory`, `CacheDriver.redis`, `CachePlugin`, `CacheStore` | Edge Workers, Bun, Node |
+| `conducord/rate-limit` | `RateLimitPlugin`, `RateLimit.guard`, `RateLimitStore.memory`, dynamic/user/role policies & bypasses | Edge Workers, Bun, Node |
+| `conducord/tasks` | `Task.make`, `TaskSchedule` (`Once` / `Cron`), `TaskScheduler`, `MemoryTaskDriver`, `TasksPlugin.make`, `TasksPlugin.gateway` | Edge Workers (`triggerCron`), Bun, Node |
+| `conducord/tasks/bullmq` | `BullMQTaskDriver.layer` (BullMQ v6 `upsertJobScheduler`, optional `bullmq` peer dep) | Bun, Node (Gateway/VPS) |
+| `conducord/prefix` | `PrefixPlugin.make`, `PrefixCommand.make`, `PrefixOption`, `PrefixMiddleware`, `PrefixGuards`, `PrefixResponder`, `PrefixInvocation` (`@bot` default + per-server `resolvePrefix`) | Bun, Node (Gateway/VPS) |
+| `conducord/observability` | `Observability.layer` (`environment`, `version`, `minLevel` incl. `"Trace"`), `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Edge Workers, Bun, Node |
 | `conducord` (CLI bin) | `conducord init`, `conducord dev` (`--hmr`, `--sync-guild`), `conducord generate`, `conducord sync` | Dev / CI (`bun` / Node) |
 
 ## Quick Start

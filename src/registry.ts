@@ -1,4 +1,4 @@
-import { Effect, HashSet, Match, Option, Predicate, Schema } from "effect";
+import { Effect, Option, Predicate, Schema } from "effect";
 import { ApplicationIntegrationType } from "effecord/model/application";
 import { GatewayEventBitSet, type GatewayEventTag } from "effecord/model/gateway";
 import type { CreateApplicationCommandBody } from "effecord/rest";
@@ -165,102 +165,137 @@ const wrapActionRoute = <E, R, AckR, MwE, MwR>(
 const validateLeafInGroup = <E, R, AckR, AutoR>(
   path: string,
   leaf: LeafCommandRouteDefinition<E, R, AckR, AutoR>,
-): Effect.Effect<void, CommandHierarchyError> => {
+): CommandHierarchyError | undefined => {
   if (!isValidSlashCommandName(leaf.name)) {
-    return Effect.fail(
-      new CommandHierarchyError({
-        path,
-        reason: `Subcommand name "${leaf.name}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
-      }),
-    );
+    return new CommandHierarchyError({
+      path,
+      reason: `Subcommand name "${leaf.name}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
+    });
   }
 
   if (leaf.triggers.length !== 1 || leaf.triggers[0] !== "slash") {
-    return Effect.fail(
-      new CommandHierarchyError({
-        path,
-        reason: `Subcommand "${leaf.name}" must use slash-only triggers.`,
-      }),
-    );
+    return new CommandHierarchyError({
+      path,
+      reason: `Subcommand "${leaf.name}" must use slash-only triggers.`,
+    });
   }
 
   if (leaf.hasTopLevelMetadata) {
-    return Effect.fail(
-      new CommandHierarchyError({
-        path,
-        reason: `Subcommand "${leaf.name}" cannot specify top-level-only metadata (integrationTypes, contexts, defaultMemberPermissions, nsfw).`,
-      }),
-    );
+    return new CommandHierarchyError({
+      path,
+      reason: `Subcommand "${leaf.name}" cannot specify top-level-only metadata (integrationTypes, contexts, defaultMemberPermissions, nsfw).`,
+    });
   }
 
-  return Effect.void;
+  return undefined;
 };
 
 const validateCommandGroup = <E, R, AckR, AutoR>(
   group: CommandGroupRouteDefinition<E, R, AckR, AutoR>,
-): Effect.Effect<void, CommandHierarchyError> =>
-  Effect.gen(function* () {
-    if (!isValidSlashCommandName(group.name)) {
-      return yield* new CommandHierarchyError({
-        path: group.name,
-        reason: `Command group name "${group.name}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
+): CommandHierarchyError | undefined => {
+  if (!isValidSlashCommandName(group.name)) {
+    return new CommandHierarchyError({
+      path: group.name,
+      reason: `Command group name "${group.name}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
+    });
+  }
+
+  if (group.children.length === 0 || group.children.length > MAX_CHILDREN_PER_GROUP) {
+    return new CommandHierarchyError({
+      path: group.name,
+      reason: `Command group "${group.name}" must contain between 1 and ${String(MAX_CHILDREN_PER_GROUP)} children (found ${String(group.children.length)}).`,
+    });
+  }
+
+  const seenChildNames = new Set<string>();
+
+  for (const child of group.children) {
+    if (seenChildNames.has(child.name)) {
+      return new CommandHierarchyError({
+        path: `${group.name}/${child.name}`,
+        reason: `Duplicate child name "${child.name}" in command group "${group.name}".`,
       });
     }
 
-    if (group.children.length === 0 || group.children.length > MAX_CHILDREN_PER_GROUP) {
-      return yield* new CommandHierarchyError({
-        path: group.name,
-        reason: `Command group "${group.name}" must contain between 1 and ${String(MAX_CHILDREN_PER_GROUP)} children (found ${String(group.children.length)}).`,
-      });
-    }
+    seenChildNames.add(child.name);
 
-    let seenChildNames = HashSet.empty<string>();
+    if (child.kind === "SubcommandGroup") {
+      const subGroupPath = `${group.name}/${child.name}`;
 
-    for (const child of group.children) {
-      if (HashSet.has(seenChildNames, child.name)) {
-        return yield* new CommandHierarchyError({
-          path: `${group.name}/${child.name}`,
-          reason: `Duplicate child name "${child.name}" in command group "${group.name}".`,
+      if (!isValidSlashCommandName(child.name)) {
+        return new CommandHierarchyError({
+          path: subGroupPath,
+          reason: `Subcommand group name "${child.name}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
         });
       }
 
-      seenChildNames = HashSet.add(seenChildNames, child.name);
+      if (child.subcommands.length === 0 || child.subcommands.length > MAX_CHILDREN_PER_GROUP) {
+        return new CommandHierarchyError({
+          path: subGroupPath,
+          reason: `Subcommand group "${subGroupPath}" must contain between 1 and ${String(MAX_CHILDREN_PER_GROUP)} subcommands (found ${String(child.subcommands.length)}).`,
+        });
+      }
 
-      if (child.kind === "SubcommandGroup") {
-        const subGroupPath = `${group.name}/${child.name}`;
+      const seenLeafNames = new Set<string>();
 
-        if (!isValidSlashCommandName(child.name)) {
-          return yield* new CommandHierarchyError({
-            path: subGroupPath,
-            reason: `Subcommand group name "${child.name}" must be a valid Discord SlashCommandName (1-32 lowercase characters).`,
+      for (const leaf of child.subcommands) {
+        if (seenLeafNames.has(leaf.name)) {
+          return new CommandHierarchyError({
+            path: `${subGroupPath}/${leaf.name}`,
+            reason: `Duplicate subcommand name "${leaf.name}" in subcommand group "${subGroupPath}".`,
           });
         }
 
-        if (child.subcommands.length === 0 || child.subcommands.length > MAX_CHILDREN_PER_GROUP) {
-          return yield* new CommandHierarchyError({
-            path: subGroupPath,
-            reason: `Subcommand group "${subGroupPath}" must contain between 1 and ${String(MAX_CHILDREN_PER_GROUP)} subcommands (found ${String(child.subcommands.length)}).`,
-          });
+        seenLeafNames.add(leaf.name);
+
+        const leafErr = validateLeafInGroup(`${subGroupPath}/${leaf.name}`, leaf);
+
+        if (Predicate.isNotUndefined(leafErr)) {
+          return leafErr;
         }
+      }
+    } else {
+      const leafErr = validateLeafInGroup(`${group.name}/${child.name}`, child);
 
-        let seenLeafNames = HashSet.empty<string>();
-
-        for (const leaf of child.subcommands) {
-          if (HashSet.has(seenLeafNames, leaf.name)) {
-            return yield* new CommandHierarchyError({
-              path: `${subGroupPath}/${leaf.name}`,
-              reason: `Duplicate subcommand name "${leaf.name}" in subcommand group "${subGroupPath}".`,
-            });
-          }
-
-          seenLeafNames = HashSet.add(seenLeafNames, leaf.name);
-          yield* validateLeafInGroup(`${subGroupPath}/${leaf.name}`, leaf);
-        }
-      } else {
-        yield* validateLeafInGroup(`${group.name}/${child.name}`, child);
+      if (Predicate.isNotUndefined(leafErr)) {
+        return leafErr;
       }
     }
-  });
+  }
+
+  return undefined;
+};
+
+const validateGuildCommandIntegrations = <E, CombinedR>(
+  registeredCommandSources: ReadonlyArray<
+    | CommandRouteDefinition<E, CombinedR, CombinedR, CommandRouteScope, CombinedR>
+    | CommandGroupRouteDefinition<E, CombinedR, CombinedR, CombinedR>
+  >,
+  commandDefaults: Option.Option<CommandDefaults>,
+): CommandHierarchyError | undefined => {
+  for (const source of registeredCommandSources) {
+    if (source.registration !== "guild") {
+      continue;
+    }
+
+    const compiled = source.toCreateApplicationCommandBodies(commandDefaults);
+
+    for (const body of compiled) {
+      if (
+        Predicate.isNotUndefined(body.integrationTypes) &&
+        body.integrationTypes.includes(ApplicationIntegrationType.enums.UserInstall)
+      ) {
+        return new CommandHierarchyError({
+          path: source.name,
+          reason:
+            'Command registration "guild" cannot be combined with UserInstall integration type.',
+        });
+      }
+    }
+  }
+
+  return undefined;
+};
 
 function makeRouteRegistry<
   E = never,
@@ -334,93 +369,102 @@ function makeRouteRegistry<
     > = [];
 
     for (const route of routes) {
-      yield* Match.value(route).pipe(
-        Match.discriminatorsExhaustive("kind")({
-          CommandRoute: (commandRoute) =>
-            Effect.gen(function* () {
-              const wrapped = wrapCommandRoute(
-                commandRoute,
-                partitionedGlobal.preAck,
-                partitionedGlobal.postAck,
-                globalAuto,
-              );
+      switch (route.kind) {
+        case "CommandRoute": {
+          const wrapped = wrapCommandRoute(
+            route,
+            partitionedGlobal.preAck,
+            partitionedGlobal.postAck,
+            globalAuto,
+          );
 
-              for (const trigger of wrapped.triggers) {
-                const key = commandMapKey(trigger, wrapped.name);
+          for (const trigger of wrapped.triggers) {
+            const key = commandMapKey(trigger, wrapped.name);
 
-                if (commands.has(key) || (trigger === "slash" && commandGroups.has(wrapped.name))) {
-                  return yield* new RouteCollisionError({
-                    routeKey: key,
-                    paths: [wrapped.name],
-                  });
-                }
+            if (commands.has(key) || (trigger === "slash" && commandGroups.has(wrapped.name))) {
+              return yield* new RouteCollisionError({
+                routeKey: key,
+                paths: [wrapped.name],
+              });
+            }
 
-                commands.set(key, wrapped);
-              }
+            commands.set(key, wrapped);
+          }
 
-              registeredCommandSources.push(wrapped);
-            }),
+          registeredCommandSources.push(wrapped);
+          break;
+        }
 
-          CommandGroupRoute: (groupRoute) =>
-            Effect.gen(function* () {
-              yield* validateCommandGroup(groupRoute);
+        case "CommandGroupRoute": {
+          const hierarchyErr = validateCommandGroup(route);
 
-              const key = commandMapKey("slash", groupRoute.name);
+          if (Predicate.isNotUndefined(hierarchyErr)) {
+            return yield* hierarchyErr;
+          }
 
-              if (commands.has(key) || commandGroups.has(groupRoute.name)) {
-                return yield* new RouteCollisionError({
-                  routeKey: key,
-                  paths: [groupRoute.name],
-                });
-              }
+          const key = commandMapKey("slash", route.name);
 
-              const wrapped = wrapCommandGroupRoute(
-                groupRoute,
-                partitionedGlobal.preAck,
-                partitionedGlobal.postAck,
-                globalAuto,
-              );
+          if (commands.has(key) || commandGroups.has(route.name)) {
+            return yield* new RouteCollisionError({
+              routeKey: key,
+              paths: [route.name],
+            });
+          }
 
-              commandGroups.set(wrapped.name, wrapped);
-              registeredCommandSources.push(wrapped);
-            }),
+          const wrapped = wrapCommandGroupRoute(
+            route,
+            partitionedGlobal.preAck,
+            partitionedGlobal.postAck,
+            globalAuto,
+          );
 
-          ActionRoute: (actionRoute) =>
-            Effect.gen(function* () {
-              const wrapped = wrapActionRoute(
-                actionRoute,
-                partitionedGlobal.preAck,
-                partitionedGlobal.postAck,
-              );
+          commandGroups.set(wrapped.name, wrapped);
+          registeredCommandSources.push(wrapped);
+          break;
+        }
 
-              const routeKey = yield* wrapped.routeKey;
-              const existingPath = actionPaths.get(routeKey);
+        case "ActionRoute": {
+          const wrapped = wrapActionRoute(
+            route,
+            partitionedGlobal.preAck,
+            partitionedGlobal.postAck,
+          );
 
-              if (Predicate.isNotUndefined(existingPath)) {
-                return yield* new RouteCollisionError({
-                  routeKey,
-                  paths: [existingPath, wrapped.routePath],
-                });
-              }
+          const routeKey = yield* wrapped.routeKey;
+          const existingPath = actionPaths.get(routeKey);
 
-              actionPaths.set(routeKey, wrapped.routePath);
-              actions.set(routeKey, wrapped);
-            }),
+          if (Predicate.isNotUndefined(existingPath)) {
+            return yield* new RouteCollisionError({
+              routeKey,
+              paths: [existingPath, wrapped.routePath],
+            });
+          }
 
-          EventRoute: (eventRoute) =>
-            Effect.sync(() => {
-              events.push(eventRoute);
+          actionPaths.set(routeKey, wrapped.routePath);
+          actions.set(routeKey, wrapped);
+          break;
+        }
 
-              const existing = eventsByTag.get(eventRoute.event);
+        case "EventRoute": {
+          events.push(route);
 
-              if (Predicate.isNotUndefined(existing)) {
-                existing.push(eventRoute);
-              } else {
-                eventsByTag.set(eventRoute.event, [eventRoute]);
-              }
-            }),
-        }),
-      );
+          const existing = eventsByTag.get(route.event);
+
+          if (Predicate.isNotUndefined(existing)) {
+            existing.push(route);
+          } else {
+            eventsByTag.set(route.event, [route]);
+          }
+
+          break;
+        }
+      }
+    }
+
+    const guildErr = validateGuildCommandIntegrations(registeredCommandSources, commandDefaults);
+
+    if (Predicate.isNotUndefined(guildErr)) {
+      return yield* guildErr;
     }
 
     const findCommand = (
@@ -439,25 +483,6 @@ function makeRouteRegistry<
       routeKey: string,
     ): Option.Option<ActionRouteDefinition<E | MwE, CombinedR, never, CombinedR>> =>
       Option.fromUndefinedOr(actions.get(routeKey));
-
-    for (const source of registeredCommandSources) {
-      if (source.registration === "guild") {
-        const compiled = source.toCreateApplicationCommandBodies(commandDefaults);
-
-        for (const body of compiled) {
-          if (
-            Predicate.isNotUndefined(body.integrationTypes) &&
-            body.integrationTypes.includes(ApplicationIntegrationType.enums.UserInstall)
-          ) {
-            return yield* new CommandHierarchyError({
-              path: source.name,
-              reason:
-                'Command registration "guild" cannot be combined with UserInstall integration type.',
-            });
-          }
-        }
-      }
-    }
 
     const toApplicationCommands = (
       filter?: (entry: RegisteredCommandEntry) => boolean,

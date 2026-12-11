@@ -1,0 +1,327 @@
+import { describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const REPO_ROOT = resolve(import.meta.dir, "..");
+const TSC_BIN = join(REPO_ROOT, "node_modules", ".bin", "tsc");
+const SRC_INDEX = join(REPO_ROOT, "src", "index.ts");
+
+const runTypeDiagnostics = (
+  fixtures: ReadonlyArray<readonly [name: string, source: string]>,
+): ReadonlyMap<string, string> => {
+  const cacheDir = join(REPO_ROOT, "node_modules", ".cache");
+  mkdirSync(cacheDir, { recursive: true });
+  const dir = mkdtempSync(join(cacheDir, "conducord-type-diag-"));
+
+  try {
+    const files: Array<string> = [];
+
+    for (const [name, source] of fixtures) {
+      const filePath = join(dir, name);
+      writeFileSync(filePath, source, "utf8");
+      files.push(filePath);
+    }
+
+    const tsconfigPath = join(dir, "tsconfig.json");
+    writeFileSync(
+      tsconfigPath,
+      JSON.stringify(
+        {
+          extends: join(REPO_ROOT, "tsconfig.json"),
+          compilerOptions: {
+            noUnusedLocals: false,
+            noUnusedParameters: false,
+          },
+          include: files,
+          exclude: [],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const proc = Bun.spawnSync([TSC_BIN, "-p", tsconfigPath, "--noEmit", "--pretty", "false"], {
+      cwd: REPO_ROOT,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const combined = `${proc.stdout.toString("utf8")}\n${proc.stderr.toString("utf8")}`;
+    const names = fixtures.map(([name]) => name);
+    const byFile = new Map<string, Array<string>>(names.map((name) => [name, []]));
+
+    let currentFile: string | undefined;
+
+    for (const line of combined.split("\n")) {
+      const matchedName = names.find((name) => line.includes(name));
+
+      if (matchedName !== undefined) {
+        currentFile = matchedName;
+        byFile.get(matchedName)?.push(line);
+      } else if (currentFile !== undefined && line.startsWith("  ")) {
+        byFile.get(currentFile)?.push(line);
+      } else {
+        currentFile = undefined;
+      }
+    }
+
+    return new Map(
+      Array.from(byFile.entries(), ([name, lines]) => [name, lines.join("\n")] as const),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signature builders)", () => {
+  const longDesc =
+    "This command description is intentionally longer than one hundred characters so Discord rejects it cleanly!";
+
+  const diagnostics = runTypeDiagnostics([
+    [
+      "long-description.ts",
+      `
+      import { Effect } from "effect";
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      export const cmd = Command.make({
+        name: "help",
+        description: ${JSON.stringify(longDesc)},
+        handler: () => Effect.void,
+      });
+    `,
+    ],
+    [
+      "invalid-slash-name.ts",
+      `
+      import { Effect } from "effect";
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      export const cmd = Command.make({
+        name: "Bad Name",
+        description: "Valid description",
+        handler: () => Effect.void,
+      });
+    `,
+    ],
+    [
+      "invalid-option-name.ts",
+      `
+      import { Effect } from "effect";
+      import { Command, CommandOption } from ${JSON.stringify(SRC_INDEX)};
+
+      export const cmd = Command.make({
+        name: "search",
+        description: "Search items",
+        options: {
+          BadOption: CommandOption.string({ description: "Query" }),
+        },
+        handler: () => Effect.void,
+      });
+    `,
+    ],
+    [
+      "invalid-autocomplete-choices.ts",
+      `
+      import { CommandOption } from ${JSON.stringify(SRC_INDEX)};
+
+      export const opt = CommandOption.string({
+        description: "Query",
+        autocomplete: true,
+        choices: [{ name: "One", value: "one" }],
+      });
+    `,
+    ],
+    [
+      "invalid-guild-user-install.ts",
+      `
+      import { Effect } from "effect";
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      export const cmd = Command.make({
+        name: "hybrid",
+        description: "Invalid guild + user install",
+        integrationTypes: ["user"],
+        registration: "guild",
+        handler: () => Effect.void,
+      });
+    `,
+    ],
+    [
+      "invalid-mw-pre-ack-responder.ts",
+      `
+      import { Effect } from "effect";
+      import { InitialResponder, Middleware, type AckPolicyViolationError } from ${JSON.stringify(SRC_INDEX)};
+
+      export const mw = Middleware.make<never, AckPolicyViolationError, InitialResponder>({
+        name: "bad-pre-ack",
+        phase: "pre-ack",
+        scope: "execute",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            const responder = yield* InitialResponder;
+            yield* responder.reply("nope");
+            yield* next;
+          }),
+      });
+    `,
+    ],
+    [
+      "invalid-mw-all-scope-responder.ts",
+      `
+      import { Effect } from "effect";
+      import { InitialResponder, Middleware, type AckPolicyViolationError } from ${JSON.stringify(SRC_INDEX)};
+
+      export const mw = Middleware.make<never, AckPolicyViolationError, InitialResponder>({
+        name: "bad-all-scope",
+        scope: "all",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            const responder = yield* InitialResponder;
+            yield* responder.reply("nope");
+            yield* next;
+          }),
+      });
+    `,
+    ],
+    [
+      "invalid-global-mw-responder.ts",
+      `
+      import { Effect, Layer } from "effect";
+      import { Conducord, InitialResponder, Middleware, type AckPolicyViolationError } from ${JSON.stringify(SRC_INDEX)};
+
+      const responderMw = Middleware.make<never, AckPolicyViolationError, InitialResponder>({
+        name: "exec-responder",
+        scope: "execute",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            const responder = yield* InitialResponder;
+            yield* responder.reply("nope");
+            yield* next;
+          }),
+      });
+
+      export const app = Conducord.make({
+        routes: [],
+        appLayer: Layer.empty,
+        middleware: [responderMw],
+      });
+    `,
+    ],
+    [
+      "valid-responder-free-default-scope.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import {
+        Command,
+        CommandOption,
+        Conducord,
+        Middleware,
+        WorkerHandler,
+      } from ${JSON.stringify(SRC_INDEX)};
+
+      class TenantConfig extends Context.Service<TenantConfig, { readonly prefix: string }>()(
+        "test/TenantConfig",
+      ) {}
+
+      const defaultScopeMw = Middleware.make<TenantConfig>({
+        name: "provide-tenant",
+        run: (_inv, next) => next.pipe(Effect.provideService(TenantConfig, { prefix: "ok" })),
+      });
+
+      const autoCmd = Command.make({
+        name: "lookup",
+        description: "Lookup with autocomplete",
+        options: {
+          q: CommandOption.string({ description: "Query", autocomplete: true }),
+        },
+        autocomplete: {
+          q: () =>
+            Effect.gen(function* () {
+              const cfg = yield* TenantConfig;
+              return [{ name: cfg.prefix, value: cfg.prefix }];
+            }),
+        },
+        handler: () => Effect.void,
+      });
+
+      export const appEffect = Conducord.make({
+        routes: [autoCmd],
+        appLayer: Layer.empty,
+        middleware: [defaultScopeMw],
+      });
+
+      export const workerEffect = Effect.map(appEffect, (app) =>
+        WorkerHandler.make(app, { publicKey: "00".repeat(32) }),
+      );
+    `,
+    ],
+  ]);
+
+  it("reports ConducordTypeError for overlong description without overload fallthrough on name", () => {
+    const output = diagnostics.get("long-description.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain("at most 100 characters");
+    expect(output).not.toContain("Type '\"help\"' is not assignable to type 'undefined'");
+    expect(output).not.toContain("Type '\"help\"' is not assignable to type 'never'");
+  });
+
+  it("reports ConducordTypeError for invalid slash command name", () => {
+    const output = diagnostics.get("invalid-slash-name.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain("must not contain whitespace");
+  });
+
+  it("reports ConducordTypeError for invalid option name in ValidOptionsMap", () => {
+    const output = diagnostics.get("invalid-option-name.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain("Option name must be lowercase");
+  });
+
+  it("reports ConducordTypeError for autocomplete + choices conflict", () => {
+    const output = diagnostics.get("invalid-autocomplete-choices.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain("cannot specify both 'autocomplete: true' and 'choices'");
+  });
+
+  it("reports ConducordTypeError for guild registration combined with user install", () => {
+    const output = diagnostics.get("invalid-guild-user-install.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain("Guild registration ('guild') cannot be combined with UserInstall");
+  });
+
+  it("reports ConducordTypeError for responder in pre-ack middleware", () => {
+    const output = diagnostics.get("invalid-mw-pre-ack-responder.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain("Pre-ack middleware");
+  });
+
+  it("reports ConducordTypeError for responder in scope: all middleware", () => {
+    const output = diagnostics.get("invalid-mw-all-scope-responder.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain("scope: 'execute'");
+  });
+
+  it("reports ConducordTypeError for responder in global Conducord.make middleware", () => {
+    const output = diagnostics.get("invalid-global-mw-responder.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain(
+      "Global, plugin, and group middleware cannot require responder services",
+    );
+  });
+
+  it("keeps responder-free Middleware.make without scope defaulting to all and propagating services to autocomplete", () => {
+    const output = diagnostics.get("valid-responder-free-default-scope.ts") ?? "";
+
+    expect(output).toBe("");
+  });
+});

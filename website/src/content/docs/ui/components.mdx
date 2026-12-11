@@ -1,0 +1,153 @@
+---
+title: JSX Components & Modals
+description: Build Discord Messages, Formatting, Embeds, Polls, Components v1/v2, and Modal V2 with conducord/ui.
+---
+
+`conducord/ui` is a strict JSX runtime (`"jsxImportSource": "conducord/ui"`) that serializes Discord messages, embeds, polls, interactive components, Components v2 layouts, and Modal V2 dialogs with compile-time and runtime validation.
+
+## Root `<Message>` & Serialization
+
+Pass JSX directly to responder helpers (`InitialResponder.replyUi`, `UpdateResponder.updateUi`, `DeferredResponder.editReplyUi`, `FollowupResponder.followupUi`, `InitialResponder.modalUi`), or serialize manually with `Ui.make`, `Ui.makeModal`, `Ui.makeComponent`, `Ui.makeEmbed`, and `Ui.makePoll`:
+
+```tsx
+import { ActionRow, Button, Message, Ui } from "conducord/ui";
+
+const payload = yield* Ui.make(
+  <Message content="Choose an option:" ephemeral>
+    <ActionRow>
+      <Button label="Approve" style="success" customId={approveId} />
+      <Button label="Docs" url="https://darkiee12.github.io/conducord" />
+    </ActionRow>
+  </Message>,
+);
+```
+
+`<Button>` is a discriminated union:
+- **Interactive**: branded `ButtonCustomId` (`customId`) + `label` and/or `emoji`, optional `style?: "primary" | "secondary" | "success" | "danger"`, `disabled?`
+- **Link**: `url` + `label` and/or `emoji`, optional `style?: "link"`, `disabled?`
+- **Premium**: `style="premium"` + `skuId` (forbids `customId`, `url`, `label`, `emoji`)
+
+## Discord Markdown Formatting
+
+Use `<Format>`, `<CodeBlock>`, `<Mention>`, and `<Timestamp>` inside text slots:
+
+```tsx
+import { CodeBlock, Format, Mention, Message, Timestamp } from "conducord/ui";
+
+yield* InitialResponder.replyUi(
+  <Message>
+    <Format bold>Deployment Complete</Format> by <Mention user={userId} />{" "}
+    <Timestamp unix={Math.floor(Date.now() / 1000)} style="R" />
+    <CodeBlock lang="ts">{"const ok = true;"}</CodeBlock>
+  </Message>,
+);
+```
+
+## Embeds & Polls
+
+Compose embeds and polls declaratively as JSX children of `<Message>`:
+
+```tsx
+import {
+  Embed,
+  EmbedDescription,
+  EmbedField,
+  EmbedFooter,
+  EmbedTitle,
+  Message,
+  Poll,
+  PollAnswer,
+  PollQuestion,
+} from "conducord/ui";
+
+yield* InitialResponder.replyUi(
+  <Message>
+    <Embed color={0x5865f2}>
+      <EmbedTitle>Server Status</EmbedTitle>
+      <EmbedDescription>All shards are operational.</EmbedDescription>
+      <EmbedField name="Latency" value="24ms" inline />
+      <EmbedFooter text="Conducord v0.4.2" />
+    </Embed>
+    <Poll duration={24}>
+      <PollQuestion>Preferred runtime?</PollQuestion>
+      <PollAnswer emoji="⚡">Cloudflare Workers</PollAnswer>
+      <PollAnswer emoji="🖥️">Bun VPS</PollAnswer>
+    </Poll>
+  </Message>,
+);
+```
+
+## Components v2
+
+Rendering any v2 component (`<Container>`, `<Section>`, `<TextDisplay>`, `<Separator>`, `<MediaGallery>`, `<File>`) automatically sets Discord's `IsComponentsV2` flag. Never combine v2 components with `<Message content={...}>` or `<Embed>`.
+
+```tsx
+import {
+  ActionRow,
+  Button,
+  Container,
+  MediaGallery,
+  MediaGalleryItem,
+  Message,
+  Section,
+  Separator,
+  TextDisplay,
+  Thumbnail,
+} from "conducord/ui";
+
+yield* InitialResponder.replyUi(
+  <Message>
+    <Container accentColor={0x57f287}>
+      <Section accessory={<Thumbnail url="https://example.com/icon.png" />}>
+        <TextDisplay>### Release v0.4.2</TextDisplay>
+        <TextDisplay>First-party plugins and Starlight docs are live.</TextDisplay>
+      </Section>
+      <Separator divider spacing="small" />
+      <MediaGallery>
+        <MediaGalleryItem url="https://example.com/banner.png" description="Release banner" />
+      </MediaGallery>
+      <ActionRow>
+        <Button label="Open Changelog" url="https://github.com/Darkiee12/conducord" />
+      </ActionRow>
+    </Container>
+  </Message>,
+);
+```
+
+## Select Menus
+
+All five select components require a matching branded `SelectCustomId<Kind>`:
+- `<StringSelect customId>` with `<SelectOption label value description? emoji? default? />` children (or `options` prop)
+- `<UserSelect />`, `<RoleSelect />`, `<ChannelSelect channelTypes? />`, `<MentionableSelect />` with optional `<DefaultValue id type />` children
+
+## Modal V2 (`<Modal>` & `<Label>`)
+
+Conducord supports Discord Modal V2 with `<Label>` wrappers and 11 typed modal controls (`<ShortInput>`, `<ParagraphInput>`, `<ModalStringSelect>`, `<ModalUserSelect>`, `<ModalRoleSelect>`, `<ModalChannelSelect>`, `<ModalMentionableSelect>`, `<FileUpload>`, `<Checkbox>`, `<CheckboxGroup>` + `<CheckboxGroupOption>`, `<RadioGroup>` + `<RadioGroupOption>`):
+
+```tsx
+import {
+  Label,
+  Modal,
+  ModalStringSelect,
+  ParagraphInput,
+  SelectOption,
+  ShortInput,
+} from "conducord/ui";
+
+yield* InitialResponder.modalUi(
+  <Modal customId={modalId} title="Submit Feedback">
+    <Label label="Summary">
+      <ShortInput customId={feedbackAction.fields.summary} required maxLength={100} />
+    </Label>
+    <Label label="Category">
+      <ModalStringSelect customId={feedbackAction.fields.category}>
+        <SelectOption label="Bug Report" value="bug" />
+        <SelectOption label="Feature Request" value="feature" />
+      </ModalStringSelect>
+    </Label>
+    <Label label="Details">
+      <ParagraphInput customId={feedbackAction.fields.details} required />
+    </Label>
+  </Modal>,
+);
+```

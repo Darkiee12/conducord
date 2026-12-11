@@ -1,16 +1,20 @@
-import { Effect, Option, type Types } from "effect";
+import { Effect, Option, Result, type Types } from "effect";
 import { EmbedBuilder, type EmbedBuilderInput } from "effecord/builders";
 import type { Embed, EmbedAuthor, EmbedField, EmbedFooter } from "effecord/model/message";
 import { UiValidationError } from "#errors";
 import {
-  serializeInlineTextChildren,
-  serializeInlineTextContent,
-  serializeTextChildren,
+  serializeInlineTextChildrenSync,
+  serializeInlineTextContentSync,
+  serializeTextChildrenSync,
 } from "#ui/format";
 import { EmbedPart, UiNode, UiPart, type EmbedNode } from "#ui/nodes";
 
 const MAX_EMBEDS_PER_MESSAGE = 10;
 const MAX_TOTAL_EMBED_CHARS = 6_000;
+
+const isFragmentNode = UiNode.$is("Fragment");
+const isSubNode = UiNode.$is("SubNode");
+const isEmbedPart = UiPart.$is("Embed");
 
 interface MutableEmbedAccumulator {
   title?: string;
@@ -22,88 +26,144 @@ interface MutableEmbedAccumulator {
   readonly fields: Array<EmbedField>;
 }
 
-const flattenEmbedChildren = (nodes: ReadonlyArray<UiNode>): ReadonlyArray<UiNode> => {
-  const out: Array<UiNode> = [];
+const appendFlattenedEmbedChildren = (nodes: ReadonlyArray<UiNode>, out: Array<UiNode>): void => {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
 
-  for (const node of nodes) {
-    if (UiNode.$is("Fragment")(node)) {
-      out.push(...flattenEmbedChildren(node.children));
+    if (node === undefined) {
+      continue;
+    }
+
+    if (isFragmentNode(node)) {
+      appendFlattenedEmbedChildren(node.children, out);
     } else {
       out.push(node);
     }
   }
+};
+
+const flattenEmbedChildren = (nodes: ReadonlyArray<UiNode>): ReadonlyArray<UiNode> => {
+  let hasFragment = false;
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+
+    if (node !== undefined && isFragmentNode(node)) {
+      hasFragment = true;
+      break;
+    }
+  }
+
+  if (!hasFragment) {
+    return nodes;
+  }
+
+  const out: Array<UiNode> = [];
+  appendFlattenedEmbedChildren(nodes, out);
 
   return out;
 };
 
-const applyEmbedPart = (
+const applyEmbedPartSync = (
   part: EmbedPart,
   acc: MutableEmbedAccumulator,
   path: string,
-): Effect.Effect<void, UiValidationError> =>
+): UiValidationError | undefined =>
   EmbedPart.$match(part, {
-    Title: ({ children }) =>
-      Effect.gen(function* () {
-        if (acc.title !== undefined) {
-          return yield* new UiValidationError({
-            code: "BUILDER_VALIDATION",
-            path,
-            limit: Option.some(1),
-            actual: Option.some(2),
-            message: "Embed can contain at most 1 <EmbedTitle> child.",
-          });
-        }
+    Title: ({ children }) => {
+      if (acc.title !== undefined) {
+        return new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path,
+          limit: Option.some(1),
+          actual: Option.some(2),
+          message: "Embed can contain at most 1 <EmbedTitle> child.",
+        });
+      }
 
-        acc.title = yield* serializeInlineTextChildren(children, `${path}.EmbedTitle`);
-      }),
-    Author: ({ name, url, iconUrl }) =>
-      Effect.sync(() => {
-        const author: Types.Mutable<EmbedAuthor> = { name };
+      const rendered = serializeInlineTextChildrenSync(children, `${path}.EmbedTitle`);
 
-        if (Option.isSome(url)) {
-          author.url = url.value;
-        }
+      if (Result.isFailure(rendered)) {
+        return rendered.failure;
+      }
 
-        if (Option.isSome(iconUrl)) {
-          author.iconUrl = iconUrl.value;
-        }
+      acc.title = rendered.success;
 
-        acc.author = author;
-      }),
-    Description: ({ children }) =>
-      Effect.gen(function* () {
-        acc.description = yield* serializeTextChildren(children, `${path}.EmbedDescription`);
-      }),
-    Footer: ({ text, iconUrl }) =>
-      Effect.sync(() => {
-        const footer: Types.Mutable<EmbedFooter> = { text };
+      return undefined;
+    },
+    Author: ({ name, url, iconUrl }) => {
+      const author: Types.Mutable<EmbedAuthor> = { name };
 
-        if (Option.isSome(iconUrl)) {
-          footer.iconUrl = iconUrl.value;
-        }
+      if (Option.isSome(url)) {
+        author.url = url.value;
+      }
 
-        acc.footer = footer;
-      }),
-    Field: ({ name, value, inline }) =>
-      Effect.gen(function* () {
-        const renderedName = yield* serializeInlineTextContent(name, `${path}.EmbedField.name`);
-        const renderedValue = yield* serializeTextChildren(value, `${path}.EmbedField`);
-        const field: Types.Mutable<EmbedField> = { name: renderedName, value: renderedValue };
+      if (Option.isSome(iconUrl)) {
+        author.iconUrl = iconUrl.value;
+      }
 
-        if (Option.isSome(inline)) {
-          field.inline = inline.value;
-        }
+      acc.author = author;
 
-        acc.fields.push(field);
-      }),
-    Image: ({ url }) =>
-      Effect.sync(() => {
-        acc.image = { url };
-      }),
-    Thumbnail: ({ url }) =>
-      Effect.sync(() => {
-        acc.thumbnail = { url };
-      }),
+      return undefined;
+    },
+    Description: ({ children }) => {
+      const rendered = serializeTextChildrenSync(children, `${path}.EmbedDescription`);
+
+      if (Result.isFailure(rendered)) {
+        return rendered.failure;
+      }
+
+      acc.description = rendered.success;
+
+      return undefined;
+    },
+    Footer: ({ text, iconUrl }) => {
+      const footer: Types.Mutable<EmbedFooter> = { text };
+
+      if (Option.isSome(iconUrl)) {
+        footer.iconUrl = iconUrl.value;
+      }
+
+      acc.footer = footer;
+
+      return undefined;
+    },
+    Field: ({ name, value, inline }) => {
+      const renderedName = serializeInlineTextContentSync(name, `${path}.EmbedField.name`);
+
+      if (Result.isFailure(renderedName)) {
+        return renderedName.failure;
+      }
+
+      const renderedValue = serializeTextChildrenSync(value, `${path}.EmbedField`);
+
+      if (Result.isFailure(renderedValue)) {
+        return renderedValue.failure;
+      }
+
+      const field: Types.Mutable<EmbedField> = {
+        name: renderedName.success,
+        value: renderedValue.success,
+      };
+
+      if (Option.isSome(inline)) {
+        field.inline = inline.value;
+      }
+
+      acc.fields.push(field);
+
+      return undefined;
+    },
+    Image: ({ url }) => {
+      acc.image = { url };
+
+      return undefined;
+    },
+    Thumbnail: ({ url }) => {
+      acc.thumbnail = { url };
+
+      return undefined;
+    },
   });
 
 const toEmbedBuilderInput = (
@@ -156,59 +216,86 @@ const toEmbedBuilderInput = (
   return input;
 };
 
-export const serializeEmbedNode = (
+export const serializeEmbedNodeSync = (
   node: EmbedNode,
   path: string,
-): Effect.Effect<Embed, UiValidationError> =>
-  Effect.gen(function* () {
-    const acc: MutableEmbedAccumulator = { fields: [] };
-    const flat = flattenEmbedChildren(node.children);
+): Result.Result<Embed, UiValidationError> => {
+  const acc: MutableEmbedAccumulator = { fields: [] };
+  const flat = flattenEmbedChildren(node.children);
 
-    for (const [index, child] of flat.entries()) {
-      const childPath = `${path}[${String(index)}]:${child._tag}`;
+  for (let index = 0; index < flat.length; index += 1) {
+    const child = flat[index];
 
-      if (!UiNode.$is("SubNode")(child) || !UiPart.$is("Embed")(child.part)) {
-        return yield* new UiValidationError({
+    if (child === undefined) {
+      continue;
+    }
+
+    const childPath = `${path}[${String(index)}]:${child._tag}`;
+
+    if (!isSubNode(child) || !isEmbedPart(child.part)) {
+      return Result.fail(
+        new UiValidationError({
           code: "INVALID_NESTING",
           path: childPath,
           limit: Option.none(),
           actual: Option.none(),
           message: `Embed only accepts EmbedAuthor, EmbedDescription, EmbedField, EmbedFooter, EmbedImage, EmbedThumbnail, or EmbedTitle children; received ${child._tag}.`,
-        });
-      }
-
-      yield* applyEmbedPart(child.part.part, acc, childPath);
+        }),
+      );
     }
 
-    if (Option.isSome(node.title) && acc.title !== undefined) {
-      return yield* new UiValidationError({
+    const partError = applyEmbedPartSync(child.part.part, acc, childPath);
+
+    if (partError !== undefined) {
+      return Result.fail(partError);
+    }
+  }
+
+  if (Option.isSome(node.title) && acc.title !== undefined) {
+    return Result.fail(
+      new UiValidationError({
         code: "BUILDER_VALIDATION",
         path,
         limit: Option.none(),
         actual: Option.none(),
         message: 'Embed cannot combine the "title" prop with <EmbedTitle>.',
-      });
+      }),
+    );
+  }
+
+  let title = acc.title;
+
+  if (Option.isSome(node.title)) {
+    const renderedTitle = serializeInlineTextContentSync(node.title.value, `${path}.title`);
+
+    if (Result.isFailure(renderedTitle)) {
+      return Result.fail(renderedTitle.failure);
     }
 
-    const title = Option.isSome(node.title)
-      ? yield* serializeInlineTextContent(node.title.value, `${path}.title`)
-      : acc.title;
+    title = renderedTitle.success;
+  }
 
-    const builder = EmbedBuilder.make(toEmbedBuilderInput(node, acc, title));
+  const built = EmbedBuilder.make(toEmbedBuilderInput(node, acc, title)).buildResult();
 
-    return yield* builder.buildEffect().pipe(
-      Effect.mapError(
-        (error) =>
-          new UiValidationError({
-            code: "BUILDER_VALIDATION",
-            path,
-            limit: Option.none(),
-            actual: Option.none(),
-            message: error.message,
-          }),
-      ),
+  if (Result.isFailure(built)) {
+    return Result.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.none(),
+        actual: Option.none(),
+        message: built.failure.message,
+      }),
     );
-  });
+  }
+
+  return Result.succeed(built.success);
+};
+
+export const serializeEmbedNode = (
+  node: EmbedNode,
+  path: string,
+): Effect.Effect<Embed, UiValidationError> => Effect.fromResult(serializeEmbedNodeSync(node, path));
 
 const embedCharCount = (embed: Embed): number => {
   let total = 0;
@@ -230,47 +317,71 @@ const embedCharCount = (embed: Embed): number => {
   }
 
   if (embed.fields !== undefined) {
-    for (const field of embed.fields) {
-      total += field.name.length + field.value.length;
+    for (let i = 0; i < embed.fields.length; i += 1) {
+      const field = embed.fields[i];
+
+      if (field !== undefined) {
+        total += field.name.length + field.value.length;
+      }
     }
   }
 
   return total;
 };
 
-export const serializeEmbedNodes = (
+export const serializeEmbedNodesSync = (
   nodes: ReadonlyArray<EmbedNode>,
   path: string,
-): Effect.Effect<ReadonlyArray<Embed>, UiValidationError> =>
-  Effect.gen(function* () {
-    if (nodes.length > MAX_EMBEDS_PER_MESSAGE) {
-      return yield* new UiValidationError({
+): Result.Result<ReadonlyArray<Embed>, UiValidationError> => {
+  if (nodes.length > MAX_EMBEDS_PER_MESSAGE) {
+    return Result.fail(
+      new UiValidationError({
         code: "BUILDER_VALIDATION",
         path,
         limit: Option.some(MAX_EMBEDS_PER_MESSAGE),
         actual: Option.some(nodes.length),
         message: `Message can contain at most ${String(MAX_EMBEDS_PER_MESSAGE)} embeds.`,
-      });
+      }),
+    );
+  }
+
+  const built: Array<Embed> = [];
+  let totalChars = 0;
+
+  for (let index = 0; index < nodes.length; index += 1) {
+    const embedNode = nodes[index];
+
+    if (embedNode === undefined) {
+      continue;
     }
 
-    const built: Array<Embed> = [];
-    let totalChars = 0;
+    const embed = serializeEmbedNodeSync(embedNode, `${path}.Embed[${String(index)}]`);
 
-    for (const [index, embedNode] of nodes.entries()) {
-      const embed = yield* serializeEmbedNode(embedNode, `${path}.Embed[${String(index)}]`);
-      totalChars += embedCharCount(embed);
-      built.push(embed);
+    if (Result.isFailure(embed)) {
+      return Result.fail(embed.failure);
     }
 
-    if (totalChars > MAX_TOTAL_EMBED_CHARS) {
-      return yield* new UiValidationError({
+    totalChars += embedCharCount(embed.success);
+    built.push(embed.success);
+  }
+
+  if (totalChars > MAX_TOTAL_EMBED_CHARS) {
+    return Result.fail(
+      new UiValidationError({
         code: "BUILDER_VALIDATION",
         path,
         limit: Option.some(MAX_TOTAL_EMBED_CHARS),
         actual: Option.some(totalChars),
         message: `Combined embed character count (${String(totalChars)}) exceeds Discord's ${String(MAX_TOTAL_EMBED_CHARS)}-character limit.`,
-      });
-    }
+      }),
+    );
+  }
 
-    return built;
-  });
+  return Result.succeed(built);
+};
+
+export const serializeEmbedNodes = (
+  nodes: ReadonlyArray<EmbedNode>,
+  path: string,
+): Effect.Effect<ReadonlyArray<Embed>, UiValidationError> =>
+  Effect.fromResult(serializeEmbedNodesSync(nodes, path));

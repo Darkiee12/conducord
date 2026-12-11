@@ -1,5 +1,6 @@
-import { Array as Arr, Effect, Match, Result, Schema } from "effect";
+import { Array as Arr, Effect, Match, Predicate, Result, Schema } from "effect";
 import type { Invocation } from "#bot/invocation";
+import type { ConducordTypeError } from "#bot/metadata";
 import type { AllResponders } from "#bot/primitives";
 
 export const MiddlewarePhase = Schema.Literals(["pre-ack", "post-ack"]);
@@ -114,7 +115,7 @@ export type DisallowRespondersInMiddleware<Mws> =
     AllResponders
   > extends never
     ? Mws
-    : never;
+    : ConducordTypeError<"Global, plugin, and group middleware cannot require responder services (InitialResponder, DeferredResponder, UpdateResponder, FollowupResponder)">;
 
 export interface AnyMiddleware<ContextInput = Invocation, E = never, R = never> {
   readonly kind: "Middleware";
@@ -186,18 +187,38 @@ export const runMiddlewareChain = <ContextInput, E, R>(
     ),
   );
 
-type RequireNoResponders<R, T> = Extract<R, AllResponders> extends never ? T : never;
+type RequireNoRespondersForPreAck<R> =
+  Extract<R, AllResponders> extends never
+    ? "pre-ack"
+    : ConducordTypeError<"Pre-ack middleware (phase: 'pre-ack') cannot require responder services">;
+
+type RequireNoRespondersForAllScope<R> =
+  Extract<R, AllResponders> extends never
+    ? "all"
+    : ConducordTypeError<"Middleware with scope: 'all' (which runs on autocomplete) cannot require responder services; set scope: 'execute'">;
+
+type RequireExecuteScopeForResponders<R> =
+  Extract<R, AllResponders> extends never
+    ? { readonly phase?: "post-ack"; readonly scope?: "all" }
+    : {
+        readonly phase?:
+          | "post-ack"
+          | ConducordTypeError<"Pre-ack middleware (phase: 'pre-ack') cannot require responder services">;
+        readonly scope:
+          | "execute"
+          | ConducordTypeError<"Middleware requiring responder services cannot use scope: 'all' (which runs on autocomplete) or omit scope; set scope: 'execute'">;
+      };
 
 function makeMiddleware<Provides = never, E = never, R = never, ContextInput = Invocation>(
   options: MiddlewareMakeOptions<ContextInput, Provides, E, R, "execute", "pre-ack"> & {
-    readonly phase: RequireNoResponders<R, "pre-ack">;
+    readonly phase: RequireNoRespondersForPreAck<R>;
     readonly scope: "execute";
   },
 ): MiddlewareDefinition<ContextInput, Provides, E, R, "execute", "pre-ack">;
 function makeMiddleware<Provides = never, E = never, R = never, ContextInput = Invocation>(
   options: MiddlewareMakeOptions<ContextInput, Provides, E, R, "all", "pre-ack"> & {
-    readonly phase: RequireNoResponders<R, "pre-ack">;
-    readonly scope?: RequireNoResponders<R, "all">;
+    readonly phase: RequireNoRespondersForPreAck<R>;
+    readonly scope?: RequireNoRespondersForAllScope<R>;
   },
 ): MiddlewareDefinition<ContextInput, Provides, E, R, "all", "pre-ack">;
 function makeMiddleware<Provides = never, E = never, R = never, ContextInput = Invocation>(
@@ -207,17 +228,13 @@ function makeMiddleware<Provides = never, E = never, R = never, ContextInput = I
   },
 ): MiddlewareDefinition<ContextInput, Provides, E, R, "execute", "post-ack">;
 function makeMiddleware<Provides = never, E = never, R = never, ContextInput = Invocation>(
-  options: MiddlewareMakeOptions<
-    ContextInput,
-    Provides,
-    E,
-    R,
-    Extract<R, AllResponders> extends never ? "all" : "execute",
-    "post-ack"
-  > &
-    (Extract<R, AllResponders> extends never
-      ? { readonly phase?: "post-ack"; readonly scope?: "all" }
-      : { readonly phase?: "post-ack"; readonly scope: "execute" }),
+  options: {
+    readonly name: string;
+    readonly run: <NextE, NextR>(
+      context: ContextInput,
+      next: Effect.Effect<void, NextE, NextR>,
+    ) => Effect.Effect<void, E | NextE, Exclude<NextR, Provides> | R>;
+  } & RequireExecuteScopeForResponders<R>,
 ): MiddlewareDefinition<
   ContextInput,
   Provides,
@@ -226,14 +243,25 @@ function makeMiddleware<Provides = never, E = never, R = never, ContextInput = I
   Extract<R, AllResponders> extends never ? "all" : "execute",
   "post-ack"
 >;
-function makeMiddleware<Provides = never, E = never, R = never, ContextInput = Invocation>(
-  options: MiddlewareMakeOptions<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase>,
-): MiddlewareDefinition<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase> {
+function makeMiddleware<
+  Provides = never,
+  E = never,
+  R = never,
+  ContextInput = Invocation,
+>(options: {
+  readonly name: string;
+  readonly scope?: MiddlewareScope | ConducordTypeError<string>;
+  readonly phase?: MiddlewarePhase | ConducordTypeError<string>;
+  readonly run: <NextE, NextR>(
+    context: ContextInput,
+    next: Effect.Effect<void, NextE, NextR>,
+  ) => Effect.Effect<void, E | NextE, Exclude<NextR, Provides> | R>;
+}): MiddlewareDefinition<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase> {
   return {
     kind: "Middleware",
     name: options.name,
-    scope: options.scope ?? "all",
-    phase: options.phase ?? "post-ack",
+    scope: Predicate.isString(options.scope) ? options.scope : "all",
+    phase: Predicate.isString(options.phase) ? options.phase : "post-ack",
     run: options.run,
   };
 }
