@@ -15,6 +15,7 @@ import {
   normalizeHttpPath,
   type ConducordApp,
   type WorkerHandlerBaseOptions,
+  type WorkerRequestProvisionOption,
   type WorkerScheduledController,
 } from "#app";
 import { RouteCollisionError } from "#errors";
@@ -141,24 +142,6 @@ function callWebHandler(
   return handler(request, context);
 }
 
-type FromAppRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE> = {
-  readonly requestLayer?:
-    | ((
-        request: Request,
-        env: Env,
-        executionCtx?: WebFetchExecutionContext,
-      ) => Layer.Layer<ReqR, ReqE, AppR>)
-    | undefined;
-} & ([Exclude<RouteR, AppR | ReqR>] extends [never]
-  ? unknown
-  : {
-      readonly requestLayer: (
-        request: Request,
-        env: Env,
-        executionCtx?: WebFetchExecutionContext,
-      ) => Layer.Layer<Exclude<RouteR, AppR>, ReqE, AppR>;
-    });
-
 function fromApp<
   Env = unknown,
   E = never,
@@ -173,7 +156,7 @@ function fromApp<
 >(
   app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
   options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE> &
-    FromAppRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE>,
+    WorkerRequestProvisionOption<Env, AppR, RouteR, ReqR, ReqE>,
 ): HttpEdgeAppHandler<Env>;
 function fromApp<
   Env = unknown,
@@ -194,6 +177,13 @@ function fromApp<
           env: Env,
           executionCtx?: WebFetchExecutionContext,
         ) => Layer.Layer<ReqR, ReqE, AppR>)
+      | undefined;
+    readonly requestContext?:
+      | ((
+          request: Request,
+          env: Env,
+          executionCtx?: WebFetchExecutionContext,
+        ) => Context.Context<ReqR>)
       | undefined;
   },
 ): HttpEdgeAppHandler<Env> {
@@ -223,16 +213,9 @@ function fromApp<
 
   const memoMap = Layer.makeMemoMapUnsafe();
 
-  const workerOptions: Struct.Mutable<
+  const baseWorkerOptions: Struct.Mutable<
     WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
       readonly memoMap: Layer.MemoMap;
-      readonly requestLayer?:
-        | ((
-            request: Request,
-            env: Env,
-            executionCtx?: WebFetchExecutionContext,
-          ) => Layer.Layer<ReqR, ReqE, AppR>)
-        | undefined;
     }
   > = {
     publicKey: options.publicKey,
@@ -240,18 +223,28 @@ function fromApp<
   };
 
   if (Predicate.isNotUndefined(options.autocompleteTimeoutMs)) {
-    workerOptions.autocompleteTimeoutMs = options.autocompleteTimeoutMs;
+    baseWorkerOptions.autocompleteTimeoutMs = options.autocompleteTimeoutMs;
+  }
+
+  if (Predicate.isNotUndefined(options.validation)) {
+    baseWorkerOptions.validation = options.validation;
   }
 
   if (Predicate.isNotUndefined(options.onScheduled)) {
-    workerOptions.onScheduled = options.onScheduled;
+    baseWorkerOptions.onScheduled = options.onScheduled;
   }
 
-  if (Predicate.isNotUndefined(options.requestLayer)) {
-    workerOptions.requestLayer = options.requestLayer;
-  }
-
-  const discordWorker = makeDiscordWorkerFetch(app, workerOptions);
+  const discordWorker = Predicate.isNotUndefined(options.requestLayer)
+    ? makeDiscordWorkerFetch(app, {
+        ...baseWorkerOptions,
+        requestLayer: options.requestLayer,
+      })
+    : Predicate.isNotUndefined(options.requestContext)
+      ? makeDiscordWorkerFetch(app, {
+          ...baseWorkerOptions,
+          requestContext: options.requestContext,
+        })
+      : makeDiscordWorkerFetch(app, baseWorkerOptions);
 
   const hasHttp = app.rpcGroups.length > 0 || app.rawRoutes.length > 0;
 

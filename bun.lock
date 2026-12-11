@@ -5,7 +5,7 @@
     "": {
       "name": "conducord",
       "dependencies": {
-        "effecord": "github:Darkiee12/effecord#main",
+        "effecord": "github:Darkiee12/effecord#perf/worker-cpu-optimization",
         "effect-oxlint": "^0.5.1",
       },
       "devDependencies": {
@@ -243,7 +243,7 @@
 
     "detect-libc": ["detect-libc@2.1.2", "", {}, "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="],
 
-    "effecord": ["effecord@github:Darkiee12/effecord#34f6867", { "peerDependencies": { "effect": "^4.1.7" }, "hasInstallScript": true }, "Darkiee12-effecord-34f6867", "sha512-i3fZD7MejO4ZM5GXevV+jJpuBt4T9q/bXyjFBZaviOdcu+bJwBJpWCfE8iLk53l4LjF1pSeNnM2yeNMJO1ngzg=="],
+    "effecord": ["effecord@github:Darkiee12/effecord#3925f55", { "peerDependencies": { "effect": "^4.1.7" }, "hasInstallScript": true }, "Darkiee12-effecord-3925f55", "sha512-fRkKNCek2M4Pze3FCyC8QCktWxDU5GgMeV3OOQ2xofoxM0gy+p/FdW3GXXoPDjZgcUczjNdCheUpAc57R7HTMQ=="],
 
     "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 

@@ -1,7 +1,8 @@
-import { Effect, Layer, ManagedRuntime, Option, Predicate } from "effect";
+import { type Context, Effect, Layer, ManagedRuntime, Option, Predicate } from "effect";
 import type { HttpRouter } from "effect/http";
 import {
   WebFetchHandler,
+  type InteractionValidationMode,
   type WebFetchExecutionContext,
   type WorkerFetchExport,
 } from "effecord/interactions";
@@ -631,26 +632,45 @@ export interface WorkerHandlerBaseOptions<Env, AppR = never, SchedE = unknown> {
   readonly publicKey: string | ((env: Env) => string);
   readonly interactionsPath?: string;
   readonly autocompleteTimeoutMs?: number;
+  readonly validation?: InteractionValidationMode;
   readonly onScheduled?: WorkerScheduledHandler<Env, AppR, SchedE>;
 }
 
-type WorkerRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE> = {
-  readonly requestLayer?:
-    | ((
+export type WorkerRequestProvisionOption<Env, AppR, RouteR, ReqR, ReqE> =
+  | ({
+      readonly requestLayer?:
+        | ((
+            request: Request,
+            env: Env,
+            executionCtx?: WebFetchExecutionContext,
+          ) => Layer.Layer<ReqR, ReqE, AppR>)
+        | undefined;
+      readonly requestContext?: never;
+    } & ([Exclude<RouteR, AppR | ReqR>] extends [never]
+      ? unknown
+      : {
+          readonly requestLayer: (
+            request: Request,
+            env: Env,
+            executionCtx?: WebFetchExecutionContext,
+          ) => Layer.Layer<Exclude<RouteR, AppR>, ReqE, AppR>;
+        }))
+  | ({
+      readonly requestContext: (
         request: Request,
         env: Env,
         executionCtx?: WebFetchExecutionContext,
-      ) => Layer.Layer<ReqR, ReqE, AppR>)
-    | undefined;
-} & ([Exclude<RouteR, AppR | ReqR>] extends [never]
-  ? unknown
-  : {
-      readonly requestLayer: (
-        request: Request,
-        env: Env,
-        executionCtx?: WebFetchExecutionContext,
-      ) => Layer.Layer<Exclude<RouteR, AppR>, ReqE, AppR>;
-    });
+      ) => Context.Context<ReqR>;
+      readonly requestLayer?: never;
+    } & ([Exclude<RouteR, AppR | ReqR>] extends [never]
+      ? unknown
+      : {
+          readonly requestContext: (
+            request: Request,
+            env: Env,
+            executionCtx?: WebFetchExecutionContext,
+          ) => Context.Context<Exclude<RouteR, AppR>>;
+        }));
 
 const buildWorkerDispatcherOptions = <E, R>(
   onError: Option.Option<ErrorFormatter<E, R>>,
@@ -683,7 +703,7 @@ export function makeDiscordWorkerFetch<
   app: ConducordApp<E, RouteR, AppR, AppE, unknown, unknown>,
   options: WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
     readonly memoMap?: Layer.MemoMap;
-  } & WorkerRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE>,
+  } & WorkerRequestProvisionOption<Env, AppR, RouteR, ReqR, ReqE>,
 ): DiscordWorkerFetchHandle<Env>;
 export function makeDiscordWorkerFetch<
   Env = unknown,
@@ -704,6 +724,13 @@ export function makeDiscordWorkerFetch<
           executionCtx?: WebFetchExecutionContext,
         ) => Layer.Layer<ReqR, ReqE, AppR>)
       | undefined;
+    readonly requestContext?:
+      | ((
+          request: Request,
+          env: Env,
+          executionCtx?: WebFetchExecutionContext,
+        ) => Context.Context<ReqR>)
+      | undefined;
   },
 ): DiscordWorkerFetchHandle<Env> {
   const runtime = Predicate.isNotUndefined(options.memoMap)
@@ -720,18 +747,30 @@ export function makeDiscordWorkerFetch<
     ),
   );
 
+  const baseWorkerOptions = Predicate.isNotUndefined(options.validation)
+    ? {
+        publicKey: options.publicKey,
+        router: dispatcher,
+        runtime,
+        validation: options.validation,
+      }
+    : {
+        publicKey: options.publicKey,
+        router: dispatcher,
+        runtime,
+      };
+
   const workerExport = Predicate.isNotUndefined(options.requestLayer)
     ? WebFetchHandler.worker({
-        publicKey: options.publicKey,
-        router: dispatcher,
-        runtime,
+        ...baseWorkerOptions,
         requestLayer: options.requestLayer,
       })
-    : WebFetchHandler.worker({
-        publicKey: options.publicKey,
-        router: dispatcher,
-        runtime,
-      });
+    : Predicate.isNotUndefined(options.requestContext)
+      ? WebFetchHandler.worker({
+          ...baseWorkerOptions,
+          requestContext: options.requestContext,
+        })
+      : WebFetchHandler.worker(baseWorkerOptions);
 
   const onScheduled = options.onScheduled;
 
@@ -787,7 +826,7 @@ function makeWorkerHandler<
 >(
   app: ConducordApp<E, RouteR, AppR, AppE, unknown, unknown>,
   options: WorkerHandlerBaseOptions<Env, AppR, SchedE> &
-    WorkerRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE>,
+    WorkerRequestProvisionOption<Env, AppR, RouteR, ReqR, ReqE>,
 ): WorkerHandlerExport<Env> {
   const workerHandle = makeDiscordWorkerFetch(app, options);
 

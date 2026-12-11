@@ -160,7 +160,7 @@
     "prepublishOnly": "bun run validate"
   },
   "dependencies": {
-    "effecord": "github:Darkiee12/effecord#main",
+    "effecord": "github:Darkiee12/effecord#perf/worker-cpu-optimization",
     "effect-oxlint": "^0.5.1"
   },
   "devDependencies": {
