@@ -226,8 +226,8 @@ function fromApp<
     baseWorkerOptions.autocompleteTimeoutMs = options.autocompleteTimeoutMs;
   }
 
-  if (Predicate.isNotUndefined(options.validation)) {
-    baseWorkerOptions.validation = options.validation;
+  if (Predicate.isNotUndefined(options.codec)) {
+    baseWorkerOptions.codec = options.codec;
   }
 
   if (Predicate.isNotUndefined(options.onScheduled)) {

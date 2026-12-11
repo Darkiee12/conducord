@@ -2,7 +2,7 @@ import { type Context, Effect, Layer, ManagedRuntime, Option, Predicate } from "
 import type { HttpRouter } from "effect/http";
 import {
   WebFetchHandler,
-  type InteractionValidationMode,
+  type InteractionCodec,
   type WebFetchExecutionContext,
   type WorkerFetchExport,
 } from "effecord/interactions";
@@ -632,7 +632,7 @@ export interface WorkerHandlerBaseOptions<Env, AppR = never, SchedE = unknown> {
   readonly publicKey: string | ((env: Env) => string);
   readonly interactionsPath?: string;
   readonly autocompleteTimeoutMs?: number;
-  readonly validation?: InteractionValidationMode;
+  readonly codec?: InteractionCodec;
   readonly onScheduled?: WorkerScheduledHandler<Env, AppR, SchedE>;
 }
 
@@ -747,12 +747,12 @@ export function makeDiscordWorkerFetch<
     ),
   );
 
-  const baseWorkerOptions = Predicate.isNotUndefined(options.validation)
+  const baseWorkerOptions = Predicate.isNotUndefined(options.codec)
     ? {
         publicKey: options.publicKey,
         router: dispatcher,
         runtime,
-        validation: options.validation,
+        codec: options.codec,
       }
     : {
         publicKey: options.publicKey,

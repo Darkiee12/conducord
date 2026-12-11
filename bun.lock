@@ -243,7 +243,7 @@
 
     "detect-libc": ["detect-libc@2.1.2", "", {}, "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="],
 
-    "effecord": ["effecord@github:Darkiee12/effecord#3925f55", { "peerDependencies": { "effect": "^4.1.7" }, "hasInstallScript": true }, "Darkiee12-effecord-3925f55", "sha512-fRkKNCek2M4Pze3FCyC8QCktWxDU5GgMeV3OOQ2xofoxM0gy+p/FdW3GXXoPDjZgcUczjNdCheUpAc57R7HTMQ=="],
+    "effecord": ["effecord@github:Darkiee12/effecord#3c35b9e", { "peerDependencies": { "effect": "^4.1.7" }, "hasInstallScript": true }, "Darkiee12-effecord-3c35b9e", "sha512-fZ7r6m7iE1wOkMztLzSQXfs4gVALIM/raNrD4RnsQhzLbZ3F21+6g50Our3fSuQVIDtWE2MVvvutbBiPdioajg=="],
 
     "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
