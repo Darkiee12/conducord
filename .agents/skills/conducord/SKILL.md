@@ -83,11 +83,20 @@ export default Event.make({
 ```
 - Effecord Gateway events wrap the Discord payload in `{ data }` (always destructure `({ data })`).
 
+### Custom Effect v4 Services (`appLayer`)
+```ts
+import { Context, Effect, Layer } from "effect";
+
+export class AppState extends Context.Service<AppState, { readonly count: Effect.Effect<number> }>()("app/AppState") {}
+export const AppStateLive = Layer.sync(AppState, () => ({ count: Effect.succeed(0) }));
+```
+- Use `Context.Service` + `Layer.sync`/`Layer.effect` for app services (reserve `RuntimeBindings.tag` strictly for Cloudflare Worker `Env` bindings).
+
 ### Common Effecord Helpers
-- `interactionGuildId(invocation.interaction)` & `interactionUser(invocation.interaction)` from `"effecord/model/interaction"` (`Invocation` does not have a direct `.guildId` field).
+- `interactionGuildId(invocation.interaction)` & `interactionUser(invocation.interaction)` from `"effecord/model/interaction"` (`Invocation` has no direct `.guildId` field; Effecord IDs are `bigint`, so convert with `String(id)` when passing to `SnowflakeBase62` or `Cache` keys).
 - `getNativeDate(snowflake)` from `"effecord/model/snowflake"` (converts a Discord snowflake to a `Date`).
-- `userAvatarUrl({ userId, avatar })` & `defaultUserAvatarUrl(...)` from `"effecord/util"` (user display name: `user.globalName` / `user.username`).
-- `DiscordRest.layerFetch({ token })` from `"effecord/rest"` (for REST calls inside Cloudflare Workers).
+- `userAvatarUrl({ userId, avatar })` & `defaultUserAvatarUrl({ userId })` from `"effecord/util"` (user display name: `user.globalName ?? user.username`).
+- `DiscordRest.layerFetch(Redacted.make(token))` from `"effecord/rest"` (for REST calls inside Cloudflare Workers).
 
 ### AckPolicy -> Responder Mapping
 - `"Immediate"` -> `InitialResponder` (`reply`, `replyUi`, `modal`, `modalUi`), `UpdateResponder` (`update`, `updateUi`, on components/component-triggered modals), `FollowupResponder` (`followup`, `followupUi`).
