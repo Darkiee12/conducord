@@ -109,8 +109,17 @@ describe("conducord/ui TSX runtime and serializer", () => {
       </Section>
     );
 
+    const withJsxThumb = (
+      <Section accessory={<Thumbnail url="https://example.com/thumb.png" description="Icon" />}>
+        <TextDisplay content="With JSX thumbnail" />
+      </Section>
+    );
+
     const thumbSerialized = await Effect.runPromise(serializeUi(withThumb));
+    const jsxThumbSerialized = await Effect.runPromise(serializeUi(withJsxThumb));
     expect(thumbSerialized.componentsV2).toBe(true);
+    expect(jsxThumbSerialized.componentsV2).toBe(true);
+    expect(jsxThumbSerialized.components).toHaveLength(1);
   });
 
   it("serializes Modal with TextInput children", async () => {

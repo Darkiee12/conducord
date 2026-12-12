@@ -190,7 +190,7 @@ describe("conducord init", () => {
           readFile(join(projectDir, "src/conducord.actions.gen.ts"), "utf8"),
         );
 
-        expect(actionsManifest).toContain("export const ActionLinks = {");
+        expect(actionsManifest).toContain("export const ActionLinks: ActionLinks = {");
         expect(actionsManifest).toContain("hello:");
       }),
     );

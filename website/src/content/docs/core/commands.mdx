@@ -8,7 +8,8 @@ description: Define typed slash commands, context menus, nested subcommand trees
 ## Slash Commands & Options
 
 ```ts
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { interactionGuildId } from "effecord/model/interaction";
 import { Command, CommandOption, DeferredResponder } from "conducord";
 
 export default Command.make({
@@ -30,7 +31,9 @@ export default Command.make({
       Effect.succeed([{ name: `Match: ${focused}`, value: focused || "general" }]),
   },
   ackPolicy: (invocation) =>
-    Effect.succeed(invocation.guildId._tag === "Some" ? "DeferEphemeral" : "Defer"),
+    Effect.succeed(
+      Option.isSome(interactionGuildId(invocation.interaction)) ? "DeferEphemeral" : "Defer",
+    ),
   handler: ({ options }) =>
     Effect.gen(function* () {
       const deferred = yield* DeferredResponder;

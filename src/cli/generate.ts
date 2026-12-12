@@ -1007,6 +1007,22 @@ const renderActionLinksTree = (
   return lines.join("\n");
 };
 
+const renderActionLinksTypeTree = (node: ApiContractTree, indent: string): string => {
+  const lines: Array<string> = [];
+
+  for (const [key, child] of node.children) {
+    if (Option.isSome(child.identifier) && Option.isSome(child.routePath)) {
+      lines.push(`${indent}readonly ${key}: ActionLinkFn<typeof ${child.identifier.value}>;`);
+    } else {
+      lines.push(`${indent}readonly ${key}: {`);
+      lines.push(renderActionLinksTypeTree(child, `${indent}  `));
+      lines.push(`${indent}};`);
+    }
+  }
+
+  return lines.join("\n");
+};
+
 const renderActionsManifest = (
   routes: ReadonlyArray<DiscoveredRoute>,
   tree: ApiContractTree,
@@ -1017,13 +1033,14 @@ const renderActionsManifest = (
   }
 
   const imports = [
-    'import { Action } from "conducord";',
+    'import { Action, type ActionLinkFn } from "conducord";',
     ...routes.map((route) => `import type ${route.identifier} from "${route.importSpecifier}";`),
   ];
 
+  const typeBody = renderActionLinksTypeTree(tree, "  ");
   const body = renderActionLinksTree(tree, hashes, "  ");
 
-  return `${imports.join("\n")}\n\nexport const ActionLinks = {\n${body}\n} as const;\n`;
+  return `${imports.join("\n")}\n\nexport interface ActionLinks {\n${typeBody}\n}\n\nexport const ActionLinks: ActionLinks = {\n${body}\n};\n`;
 };
 
 const renderApiManifest = (

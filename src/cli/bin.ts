@@ -1,25 +1,28 @@
 #!/usr/bin/env bun
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  Cause,
-  Console,
-  Effect,
-  FileSystem,
-  Layer,
-  Option,
-  Path,
-  Sink,
-  Stdio,
-  Terminal,
-} from "effect";
+import { Console, Effect, FileSystem, Layer, Option, Path, Sink, Stdio, Terminal } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
-import { DevRunner } from "./dev";
-import { RouteCodegen } from "./generate";
-import { runInit } from "./init";
-import { CommandSyncCli, CommandSyncCliError } from "./sync";
-import { formatRouteTree } from "./tree";
+import { DevRunner } from "./dev.js";
+import { RouteCodegen } from "./generate.js";
+import { runInit } from "./init.js";
+import {
+  detectActorFromArgv,
+  formatCliError,
+  formatGenerateOutput,
+  formatSyncOutput,
+  resolveCliActor,
+} from "./output.js";
+import { runSkillsSync } from "./skills.js";
+import { CommandSyncCli, CommandSyncCliError } from "./sync.js";
+
+const actorFlag = Flag.String("actor").pipe(
+  Flag.withDescription(
+    "Output mode: human (colorful, default) or ai (compact single-line, zero ANSI)",
+  ),
+  Flag.optional,
+);
 
 const dirArgument = Argument.String("dir").pipe(
   Argument.withDescription("Target directory for the new Conducord project (default: .)"),
@@ -48,14 +51,20 @@ const initCommand = Command.make(
     template: templateFlag,
     yes: yesFlag,
     force: forceFlag,
+    actor: actorFlag,
   },
-  ({ dir, template, yes, force }) =>
-    runInit({
-      dir,
-      template,
-      yes,
-      force,
-    }).pipe(Effect.asVoid),
+  ({ dir, template, yes, force, actor: rawActor }) =>
+    Effect.gen(function* () {
+      const actor = yield* resolveCliActor(rawActor);
+
+      yield* runInit({
+        dir,
+        template,
+        yes,
+        force,
+        actor,
+      });
+    }),
 ).pipe(Command.withDescription("Scaffold a new Conducord project (vps or worker)"));
 
 const routesFlag = Flag.String("routes").pipe(
@@ -79,26 +88,25 @@ const generateCommand = Command.make(
     routes: routesFlag,
     out: outFlag,
     watch: watchFlag,
+    actor: actorFlag,
   },
-  ({ routes, out, watch: shouldWatch }) =>
+  ({ routes, out, watch: shouldWatch, actor: rawActor }) =>
     Effect.gen(function* () {
+      const actor = yield* resolveCliActor(rawActor);
+
       const result = yield* RouteCodegen.emit({
         routesDir: routes,
         outDir: out,
       });
 
-      yield* Console.log(
-        `Generated ${String(result.botRoutes.length)} bot route(s) -> ${result.botManifestPath}`,
-      );
-
-      yield* Console.log(
-        `Generated ${String(result.apiRoutes.length)} api route(s) -> ${result.apiManifestPath}`,
-      );
-
-      yield* Console.log(formatRouteTree(result));
+      yield* Console.log(formatGenerateOutput(result, actor));
 
       if (shouldWatch) {
-        yield* Console.log(`Watching ${resolve(routes)} for route changes...`);
+        if (actor === "ai") {
+          yield* Console.log(`watching routes=${resolve(routes)}`);
+        } else {
+          yield* Console.log(`Watching ${resolve(routes)} for route changes...`);
+        }
 
         return yield* Effect.scoped(
           RouteCodegen.watch({
@@ -106,11 +114,9 @@ const generateCommand = Command.make(
             outDir: out,
             onGenerated: (updated) =>
               updated.botChanged || updated.apiChanged
-                ? Console.log(
-                    `Regenerated ${String(updated.botRoutes.length)} bot / ${String(updated.apiRoutes.length)} api route(s)`,
-                  ).pipe(Effect.andThen(Console.log(formatRouteTree(updated))))
+                ? Console.log(formatGenerateOutput(updated, actor))
                 : Effect.void,
-            onError: (cause) => Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
+            onError: (cause) => Console.error(formatCliError(cause, actor)),
           }).pipe(Effect.andThen(Effect.never)),
         );
       }
@@ -146,15 +152,20 @@ const devCommand = Command.make(
     target: targetFlag,
     hmr: hmrFlag,
     syncGuild: syncGuildFlag,
+    actor: actorFlag,
   },
-  ({ routes, out, entry, target, hmr, syncGuild }) =>
-    DevRunner.run({
-      routesDir: routes,
-      outDir: out,
-      entry,
-      target,
-      hmr,
-      syncGuild,
+  ({ routes, out, entry, target, hmr, syncGuild, actor: rawActor }) =>
+    Effect.gen(function* () {
+      yield* resolveCliActor(rawActor);
+
+      return yield* DevRunner.run({
+        routesDir: routes,
+        outDir: out,
+        entry,
+        target,
+        hmr,
+        syncGuild,
+      });
     }),
 ).pipe(Command.withDescription("Run debounced route codegen alongside the local dev server"));
 
@@ -199,9 +210,12 @@ const syncCommand = Command.make(
     global: globalFlag,
     guild: guildFlag,
     allowEmpty: allowEmptyFlag,
+    actor: actorFlag,
   },
-  ({ manifest, app, dryRun, global: isGlobal, guild, allowEmpty }) =>
+  ({ manifest, app, dryRun, global: isGlobal, guild, allowEmpty, actor: rawActor }) =>
     Effect.gen(function* () {
+      const actor = yield* resolveCliActor(rawActor);
+
       if (Option.isSome(manifest) && Option.isSome(app)) {
         return yield* new CommandSyncCliError({
           reason: "Cannot specify both --manifest and --app. Choose one source.",
@@ -220,17 +234,49 @@ const syncCommand = Command.make(
         allowEmpty,
       });
 
-      yield* Console.log(
-        `Sync [${report.scope}] (${String(report.commandCount)} command(s), updated=${String(report.updated)}):`,
-      );
-
-      yield* Console.log(report.summary);
+      yield* Console.log(formatSyncOutput(report, actor));
     }),
 ).pipe(Command.withDescription("Sync compiled Discord application commands via Effecord"));
 
+const skillsDirArgument = Argument.String("dir").pipe(
+  Argument.withDescription("Project directory to sync Conducord skills into (default: .)"),
+  Argument.withDefault("."),
+);
+
+const skillsOutFlag = Flag.String("out").pipe(
+  Flag.withDescription("Relative target directory for synced skills"),
+  Flag.withDefault(".agents/skills/conducord"),
+);
+
+const skillsSyncCommand = Command.make(
+  "sync",
+  {
+    dir: skillsDirArgument,
+    out: skillsOutFlag,
+    actor: actorFlag,
+  },
+  ({ dir, out, actor: rawActor }) =>
+    Effect.gen(function* () {
+      const actor = yield* resolveCliActor(rawActor);
+
+      yield* runSkillsSync({
+        dir,
+        out,
+        actor,
+      });
+    }),
+).pipe(
+  Command.withDescription("Copy version-matched Conducord Agent Skills offline into a project"),
+);
+
+const skillsCommand = Command.make("skills").pipe(
+  Command.withDescription("Manage local Conducord Agent Skills"),
+  Command.withSubcommands([skillsSyncCommand]),
+);
+
 export const conducordCli = Command.make("conducord").pipe(
   Command.withDescription("Conducord framework CLI"),
-  Command.withSubcommands([initCommand, generateCommand, syncCommand, devCommand]),
+  Command.withSubcommands([initCommand, generateCommand, syncCommand, devCommand, skillsCommand]),
 );
 
 const cliEnvironmentLayer = Layer.mergeAll(
@@ -272,7 +318,7 @@ const cliEnvironmentLayer = Layer.mergeAll(
 );
 
 export const runConducordCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(conducordCli, { version: "0.4.0" })(args).pipe(
+  Command.runWith(conducordCli, { version: "0.4.2" })(args).pipe(
     Effect.provide(cliEnvironmentLayer),
   );
 
@@ -283,10 +329,13 @@ const isMainModule = (): boolean => {
 };
 
 if (isMainModule()) {
+  const cliArgs = process.argv.slice(2);
+  const errorActor = detectActorFromArgv(cliArgs);
+
   void Effect.runPromise(
-    runConducordCli(process.argv.slice(2)).pipe(
+    runConducordCli(cliArgs).pipe(
       Effect.catchCause((cause) =>
-        Console.error(Cause.pretty(cause)).pipe(
+        Console.error(formatCliError(cause, errorActor)).pipe(
           Effect.andThen(
             Effect.sync(() => {
               process.exitCode = 1;

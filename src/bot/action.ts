@@ -180,9 +180,13 @@ export const actionKindLabel = (actionKind: ActionKind): string =>
     Select: ({ kind }) => `select:${kind}`,
   });
 
-const encodeActionParams = <const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>>(
-  paramCodecs: Option.Option<Params>,
-  params: InferActionParams<Params>,
+type ActionParamEncoder = (
+  params: ReadonlyArray<ActionParamValue>,
+) => Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError>;
+
+const encodeRawActionParams = (
+  paramCodecs: Option.Option<ReadonlyArray<ActionParamCodec<ActionParamValue>>>,
+  params: ReadonlyArray<ActionParamValue>,
 ): Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError> =>
   Option.match(paramCodecs, {
     onNone: () => Effect.succeed([]),
@@ -207,6 +211,12 @@ const encodeActionParams = <const Params extends ReadonlyArray<ActionParamCodec<
         );
       }),
   });
+
+const encodeActionParams = <const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>>(
+  paramCodecs: Option.Option<Params>,
+  params: InferActionParams<Params>,
+): Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError> =>
+  encodeRawActionParams(paramCodecs, params);
 
 function decodeActionParams<const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>>(
   paramCodecs: Option.Option<Params>,
@@ -354,10 +364,12 @@ interface ActionPathState {
   current: string;
   readonly isExplicit: boolean;
   readonly explicitId: Option.Option<string>;
+  readonly encodeParams: ActionParamEncoder;
 }
 
 const actionPathStates = new WeakMap<object, ActionPathState>();
 const explicitActionRouteKeys = new Map<string, string>();
+const boundActionParamEncoders = new Map<string, ActionParamEncoder>();
 
 type AnyActionCustomIdBrand = ButtonCustomId &
   ModalCustomId &
@@ -384,13 +396,18 @@ function makeActionLink(
 ): (...params: ReadonlyArray<ActionParamValue>) => AnyActionCustomIdBrand {
   return (...params) => {
     const resolvedKey = explicitActionRouteKeys.get(normalizedPath) ?? hashedKey;
+    const encodeParams = boundActionParamEncoders.get(normalizedPath);
 
     return brandAnyActionCustomId(
       Effect.runSync(
-        encodeCustomId(
-          resolvedKey,
-          params.map((param) => String(param)),
-        ),
+        Effect.gen(function* () {
+          const encodedParams =
+            encodeParams !== undefined
+              ? yield* encodeParams(params)
+              : params.map((param) => String(param));
+
+          return yield* encodeCustomId(resolvedKey, encodedParams);
+        }),
       ),
     );
   };
@@ -417,6 +434,8 @@ const bindActionPath = <const T extends { readonly kind: string }>(route: T, pat
   if (Option.isSome(state.explicitId)) {
     explicitActionRouteKeys.set(path, state.explicitId.value);
   }
+
+  boundActionParamEncoders.set(path, state.encodeParams);
 
   if (state.isExplicit) {
     return route;
@@ -486,6 +505,7 @@ function makeButtonAction<
     current: routePath,
     isExplicit: config.routePath !== undefined || config.id !== undefined,
     explicitId: id,
+    encodeParams: (params) => encodeRawActionParams(paramCodecs, params),
   };
 
   const routeKey = makeActionRouteKey(id, pathState);
@@ -629,6 +649,7 @@ function makeSelectAction<
     current: routePath,
     isExplicit: config.routePath !== undefined || config.id !== undefined,
     explicitId: id,
+    encodeParams: (params) => encodeRawActionParams(paramCodecs, params),
   };
 
   const routeKey = makeActionRouteKey(id, pathState);
@@ -778,6 +799,7 @@ function makeModalAction<
     current: routePath,
     isExplicit: config.routePath !== undefined || config.id !== undefined,
     explicitId: id,
+    encodeParams: (params) => encodeRawActionParams(paramCodecs, params),
   };
 
   const routeKey = makeActionRouteKey(id, pathState);

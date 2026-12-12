@@ -15,6 +15,7 @@ bun test
 ```
 
 Notes:
+
 - Always invoke oxlint through `bun run --bun effect-tsgo oxlint --type-aware -c .oxlintrc.json src test`. Raw `npx oxlint` will fail on the `effecttsgo` plugin.
 - Format with `npx oxfmt --write src test`.
 

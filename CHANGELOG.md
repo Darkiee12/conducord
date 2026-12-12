@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.4.2] - 2026-12-10
 
 ### Added
+
 - **First-Party `conducord/cache` Plugin**: Effect v4-native typed caching (`Cache.read`, `Cache.readWrite`, tag-based invalidation, `CacheDriver.memory` LRU with `TestClock`, `CacheDriver.redis` tag-generation epochs, and `CachePlugin.make`), 100% edge-safe for Cloudflare Workers.
 - **First-Party `conducord/rate-limit` Plugin**: Effect v4-native command and component rate limiting (`RateLimitPlugin.make`, `RateLimit.guard`, `RateLimitStore.memory`, user/role/dynamic policy overrides, permission/role/user/effectful bypasses, DM fallbacks, and fail-open/fail-closed error policies).
 - **First-Party `conducord/tasks` Plugin & Durable `conducord/tasks/bullmq` Driver**:
@@ -24,6 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Added a full 21-page MDX docs site deployed via GitHub Pages (`.github/workflows/docs.yml`) at `https://darkiee12.github.io/conducord` with `starlight-llms-txt` generating `/llms.txt` and `/llms-full.txt`.
 
 ### Changed
+
 - **CLI Codegen & `conducord init` Polish**:
   - Aligned `RouteCodegen` (`conducord.bot.gen.ts`, `conducord.api.gen.ts`, `conducord.actions.gen.ts`) with `oxfmt` rules (`[] as const;`, single-line arrays `<= 100` chars, line wrapping `> 100` chars).
   - Updated `conducord init` templates (`ping.tsx`, `hello.tsx`, `AGENTS.md`) to use `ActionLinks`, `replyUi`/`updateUi`, `CONDUCORD_VERSION: "^0.4.2"`, and return `actionsManifestPath` in `ProjectInitResult`.
@@ -31,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.4.1] - 2026-12-10
 
 ### Added
+
 - **UI Kit Compiler & Discord Markdown (`conducord/ui`)**:
   - Added `Ui.make`, `Ui.makeModal`, `Ui.makeComponent`, `Ui.makeEmbed`, `Ui.makePoll`, `Ui.toEditMessageBody`, and `Ui.toEditWebhookMessageBody` (retaining `Ui.serialize` and `Ui.serializeModal` as strictly additive aliases).
   - Added `<Format>`, `<CodeBlock>` (with triple-backtick escaping), `<Mention>` (typed `MentionTarget`), and `<Timestamp>` JSX components for Discord Markdown, `<Embed>` + `<EmbedTitle>` (inline-only rich formatting) + sub-components, `<Poll>` + sub-components, JSX child options (`<SelectOption>`, `<MediaGalleryItem>`, `<DefaultValue>`), `<File file={upload} />` upload collection/dedup, and boolean-ignoring JSX children.
@@ -57,6 +60,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.4.0] - 2026-12-09
 
 ### Breaking Changes
+
 - **Typed `Action` Split & Branded `CustomId`**:
   - Removed `Action.make` in favor of `Action.button`, `Action.select` (`kind: "string" | "user" | "role" | "channel" | "mentionable"`), and `Action.modal` (`fields: [...] as const`).
   - Renamed `action.link(...)` to `action.customId(...)`, returning branded `ButtonCustomId`, `SelectCustomId<Kind>`, or `ModalCustomId` values enforced by `<Button>`, `<*Select>`, and `<Modal>`. Use `CustomId.unsafeButton` / `CustomId.unsafeSelect` / `CustomId.unsafeModal` for manual custom IDs.
@@ -66,6 +70,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - `Conducord.make` now defaults `defaultAllowedMentions` to `AllowedMentionsPolicy.None()` (`{ parse: [] }`). Pass `AllowedMentionsPolicy.Unrestricted()` to opt out globally, `AllowedMentionsPolicy.Custom({ allowedMentions })` for a custom app default, or set `allowedMentions` on individual replies.
 
 ### Added
+
 - **Stateless `Guards` Middleware**:
   - Added `Guards.guildOnly`, `Guards.dmOnly`, `Guards.requirePermissions` (backed by `effecord/util` `hasEffectivePermissions`), `Guards.ownersOnly` (static array or `Effect`), and `Guards.deny`.
   - `GuardError` logs at `Debug` with structured `rate_limited` / `guard_denied` outcome annotations and routes through `onError` (defaulting to an ephemeral reply).
@@ -88,6 +93,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.3.0] - 2026-12-09
 
 ### Added
+
 - **Subcommand Trees & File-Based Tree-Walking Codegen**:
   - `CommandGroup.make` / `CommandGroup.fromMeta` / `CommandGroup.meta` and `SubcommandGroup.make` / `SubcommandGroup.fromMeta` / `SubcommandGroup.meta` for depth-2 (`/mod wordcount`) and depth-3 (`/mod role add`) slash command hierarchies.
   - `Command.bindName` for binding filename-derived slash command names while preserving context-menu names.
@@ -103,12 +109,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Enabled `UpdateResponder` on component-triggered `ModalSubmit` interactions and `FollowupResponder` during `"Immediate"` handling, plus `FollowupEditOptions` / `FollowupSendOptions` forwarding.
 
 ### Fixed
+
 - Preserved Phase 2 `"conducord.handler"` -> `"conducord.interaction"` span parentage by omitting Phase 1's ended `Tracer.ParentSpan` from `capturedContext` and providing `phase2ContextLayer` outside Phase 2's spans.
 - Aligned `Middleware.make` overload 4 with runtime scope defaults by rejecting omitted `scope` when `R` requires a `ResponderService`.
 
 ## [0.2.0] - 2026-12-08
 
 ### Added
+
 - **`conducord/ui` v0.2 & Effect v4 ADTs**:
   - Discriminated `ButtonProps` (`InteractiveButtonProps | LinkButtonProps | PremiumButtonProps`) backed by `Schema.Literals`, plus `ButtonKind`, `UiEmoji`, `UiNode`, and `ThumbnailAccessory` modeled as `Data.TaggedEnum`.
   - Entity selects: `RoleSelect`, `ChannelSelect` (`channelTypes`), and `MentionableSelect`, plus `defaultValues` and `required` across all four entity selects.
@@ -131,6 +139,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - `Observability` automatically redacts default sensitive annotation keys (`token`, `authorization`, `cookie`, `secret`, `password`, `interaction_token`, `discord_token`, etc.) merged with custom `redactKeys`.
 
 ### Fixed
+
 - `conducord sync` now reads `DISCORD_TOKEN` first and falls back to `DISCORD_BOT_TOKEN` via `Config.orElse`.
 - Eliminated recursive array spread allocations in `flattenFragments` and `normalizeChildren`.
 - `package.json` `"validate"` script now runs `bun run build` before `check` and `test`.
@@ -138,6 +147,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.1.0] - 2026-12-08
 
 ### Added
+
 - Core Effect v4 application model (`Conducord.make`, `Command.make`, `Action.make`, `Page.make`, `Event.make`, `Middleware.make`) with `AppLayer` / `RequestLayer` split and static `AckPolicy` enforcement.
 - Dual-target runtimes: `WorkerHandler.make` (HTTP-only edge Workers with `RuntimeBindings.tag`) and `BotRunner.make` (long-running Bun/Node Gateway with scoped `FiberSet` shutdown).
 - `c1:` Base62 `CustomId` codec with `SnowflakeBase62` and 100-character overflow protection.

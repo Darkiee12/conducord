@@ -2,6 +2,7 @@ import { Layer, Option } from "effect";
 import type { HttpRouter } from "effect/http";
 import type { Rpc, RpcGroup } from "effect/rpc";
 import type { Invocation } from "#bot/invocation";
+import type { ConducordTypeError } from "#bot/metadata";
 import type {
   AnyMiddleware,
   AutocompleteMiddlewareProvides,
@@ -12,7 +13,14 @@ import type {
   MiddlewareTuple,
   PreAckMiddlewareProvides,
 } from "#bot/middleware";
-import type { AnyBotRoute } from "#bot/primitives";
+import type {
+  AnyBotRoute,
+  AnyBotRouteElement,
+  BotRouteAckR,
+  BotRouteAutoR,
+  BotRouteE,
+  BotRouteR,
+} from "#bot/primitives";
 
 const PluginTypeId: unique symbol = Symbol.for("conducord/Plugin");
 
@@ -62,24 +70,27 @@ export interface AnyPluginSpec extends PluginSpec {
   readonly provides: never;
 }
 
+type ValidatePluginRoutes<Routes extends ReadonlyArray<unknown>> = [
+  Exclude<Routes[number], AnyBotRouteElement>,
+] extends [never]
+  ? unknown
+  : ConducordTypeError<"All entries in plugin routes must be Command, CommandGroup, Action, or Event routes">;
+
 export interface PluginMakeOptions<
   Name extends string,
-  RouteE = never,
-  RouteR = never,
-  RouteAckR = never,
+  Routes extends ReadonlyArray<unknown> = readonly [],
   Provides = never,
   LayerE = never,
   LayerR = never,
   MwE = never,
   MwR = never,
   Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
-  RouteAutoR = never,
   Rpcs extends Rpc.Any = never,
   RawE = never,
   RawR = never,
 > {
   readonly name: Name;
-  readonly routes?: ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR, RouteAutoR>>;
+  readonly routes?: Routes & ValidatePluginRoutes<NoInfer<Routes>>;
   readonly layer?: Layer.Layer<Provides, LayerE, LayerR>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly rpcGroup?: RpcGroup.RpcGroup<Rpcs>;
@@ -146,32 +157,26 @@ const EMPTY_RAW_ROUTES: ReadonlyArray<HttpRouter.Route<never, never>> = [];
 
 function makePlugin<
   const Name extends string,
-  RouteE = never,
-  RouteR = never,
-  RouteAckR = never,
+  const Routes extends ReadonlyArray<unknown> = readonly [],
   Provides = never,
   LayerE = never,
   LayerR = never,
   MwE = never,
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
-  RouteAutoR = never,
   Rpcs extends Rpc.Any = never,
   RawE = never,
   RawR = never,
 >(
   options: PluginMakeOptions<
     Name,
-    RouteE,
-    RouteR,
-    RouteAckR,
+    Routes,
     Provides,
     LayerE,
     LayerR,
     MwE,
     MwR,
     Mws,
-    RouteAutoR,
     Rpcs,
     RawE,
     RawR
@@ -179,10 +184,10 @@ function makePlugin<
 ): PluginDefinition<
   Name,
   {
-    readonly routeE: RouteE;
-    readonly routeR: RouteR;
-    readonly routeAckR: RouteAckR;
-    readonly routeAutoR: RouteAutoR;
+    readonly routeE: BotRouteE<Routes[number]>;
+    readonly routeR: BotRouteR<Routes[number]>;
+    readonly routeAckR: BotRouteAckR<Routes[number]>;
+    readonly routeAutoR: BotRouteAutoR<Routes[number]>;
     readonly provides: Provides;
     readonly layerE: LayerE;
     readonly layerR: LayerR;
@@ -200,28 +205,25 @@ function makePlugin<
   RouteE = never,
   RouteR = never,
   RouteAckR = never,
+  RouteAutoR = never,
   LayerE = never,
   LayerR = never,
   MwE = never,
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
-  RouteAutoR = never,
   Rpcs extends Rpc.Any = never,
   RawE = never,
   RawR = never,
 >(
   options: PluginMakeOptions<
     Name,
-    RouteE,
-    RouteR,
-    RouteAckR,
+    ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR, RouteAutoR>>,
     never,
     LayerE,
     LayerR,
     MwE,
     MwR,
     Mws,
-    RouteAutoR,
     Rpcs,
     RawE,
     RawR

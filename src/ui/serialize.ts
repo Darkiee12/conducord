@@ -1227,11 +1227,29 @@ const buildFileComponent = (node: FileNode): FileComponent => {
   return payload;
 };
 
+const extractThumbnailAccessory = (
+  accessory: SectionNode["accessory"],
+): Option.Option<ThumbnailAccessory> => {
+  if (isThumbnailAccessory(accessory)) {
+    return Option.some(accessory);
+  }
+
+  if (isSubNode(accessory) && UiPart.$is("Thumbnail")(accessory.part)) {
+    return Option.some(accessory.part.thumbnail);
+  }
+
+  return Option.none();
+};
+
 const buildSectionAccessorySync = (
   accessory: SectionNode["accessory"],
   path: string,
 ): Result.Result<SectionComponent["accessory"], UiValidationError> => {
-  if (isThumbnailAccessory(accessory)) {
+  const thumbnailOption = extractThumbnailAccessory(accessory);
+
+  if (Option.isSome(thumbnailOption)) {
+    const thumbnail = thumbnailOption.value;
+
     const thumb: Types.Mutable<
       Extract<
         SectionComponent["accessory"],
@@ -1239,15 +1257,15 @@ const buildSectionAccessorySync = (
       >
     > = {
       type: ComponentType.enums.Thumbnail,
-      media: { url: accessory.url },
+      media: { url: thumbnail.url },
     };
 
-    if (Option.isSome(accessory.description)) {
-      thumb.description = accessory.description.value;
+    if (Option.isSome(thumbnail.description)) {
+      thumb.description = thumbnail.description.value;
     }
 
-    if (Option.isSome(accessory.spoiler)) {
-      thumb.spoiler = accessory.spoiler.value;
+    if (Option.isSome(thumbnail.spoiler)) {
+      thumb.spoiler = thumbnail.spoiler.value;
     }
 
     return Result.succeed(thumb);

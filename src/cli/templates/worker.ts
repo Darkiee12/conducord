@@ -6,7 +6,7 @@ import {
   OXLINT_VERSION,
   type TemplateFile,
   TYPESCRIPT_VERSION,
-} from "./shared";
+} from "./shared.js";
 
 const renderWorkerPackageJson = (projectName: string): string =>
   `${JSON.stringify(
@@ -22,7 +22,7 @@ const renderWorkerPackageJson = (projectName: string): string =>
         generate: "conducord generate",
         sync: "conducord sync",
         lint: "oxlint -c .oxlintrc.json src",
-        typecheck: "tsc --noEmit",
+        typecheck: "tsc -p tsconfig.json --noEmit",
       },
       dependencies: {
         conducord: CONDUCORD_VERSION,
@@ -124,7 +124,7 @@ const renderWorkerAgentsMd = (projectName: string): string =>
     "- `bun run dev`: Run debounced route codegen alongside `wrangler dev`.",
     "- `bun run generate`: Regenerate `src/conducord.bot.gen.ts`, `src/conducord.api.gen.ts`, and `src/conducord.actions.gen.ts`.",
     "- `bun run sync`: Sync Discord application commands (use `conducord sync --app <path>` when `commandDefaults` or plugins add commands).",
-    "- `bun run typecheck`: Typecheck with `tsc --noEmit`.",
+    "- `bun run typecheck`: Typecheck with `tsc -p tsconfig.json --noEmit`.",
     "- `bun run lint`: Lint with `oxlint` and `conducord/lint` Discord JSX rules.",
     "- `bun run build` / `bun run start`: Dry-run bundle check or start local `wrangler dev`.",
     "",

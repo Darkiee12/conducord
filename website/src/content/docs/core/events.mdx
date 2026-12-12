@@ -15,8 +15,8 @@ import { Event } from "conducord";
 
 export default Event.make({
   event: "Ready",
-  handler: (payload) =>
-    Effect.logInfo(`Logged in as ${payload.user.username} (${payload.user.id})`),
+  handler: ({ data }) =>
+    Effect.logInfo(`Logged in as ${data.user.username} (${data.user.id})`),
 });
 ```
 
@@ -34,13 +34,17 @@ import { botRoutes } from "./conducord.bot.gen";
 const app = Conducord.make({
   routes: botRoutes,
   appLayer: Layer.empty,
-  onError: (error, invocation) =>
-    Effect.logError("Interaction failed").pipe(
-      Effect.annotateLogs({
-        route: invocation.routeKey,
-        errorTag: error._tag,
-      }),
-    ),
+  onError: ({ cause, routeKey }) =>
+    Effect.gen(function* () {
+      yield* Effect.logError("Interaction failed", cause).pipe(
+        Effect.annotateLogs({ route: routeKey }),
+      );
+
+      return {
+        content: "Something went wrong. Please try again.",
+        ephemeral: true,
+      };
+    }),
 });
 ```
 

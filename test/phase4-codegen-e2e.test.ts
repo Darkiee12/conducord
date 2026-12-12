@@ -26,6 +26,7 @@ import {
   Middleware,
   RouteRegistry,
   GuardError,
+  SnowflakeBase62,
   UpdateResponder,
   type FollowupAdapter,
 } from "../src/index";
@@ -125,7 +126,9 @@ describe("Phase 4: Tree-Walking Codegen, CLI Sync & E2E Integration", () => {
         expect(result.botManifestContent).toContain(
           'Action.bindPath(botRoute0, "actions/confirm"),',
         );
-        expect(result.actionsManifestContent).toContain('import { Action } from "conducord";');
+        expect(result.actionsManifestContent).toContain(
+          'import { Action, type ActionLinkFn } from "conducord";',
+        );
         expect(result.actionsManifestContent).toContain(
           'import type botRoute0 from "./routes/bot/actions/confirm";',
         );
@@ -825,13 +828,20 @@ export const botRoutes = [
           handler: () => Effect.void,
         });
 
+        const snowflakeButton = Action.button({
+          params: [SnowflakeBase62, Schema.FiniteFromString] as const,
+          handler: () => Effect.void,
+        });
+
         const boundA = Action.bindPath(modalA, "actions/gist/init-setting-modal");
         const boundB = Action.bindPath(modalB, "actions/gist/edit-modal");
         const boundExplicit = Action.bindPath(explicitButton, "actions/gist/explicit");
+        const boundSnowflake = Action.bindPath(snowflakeButton, "actions/gist/snowflake-btn");
 
         const keyA = yield* boundA.routeKey;
         const keyB = yield* boundB.routeKey;
         const keyExplicit = yield* boundExplicit.routeKey;
+        const keySnowflake = yield* boundSnowflake.routeKey;
 
         expect(keyA).not.toBe(keyB);
         expect(keyA).toHaveLength(6);
@@ -845,17 +855,28 @@ export const botRoutes = [
         const linkA = Action.link<typeof modalA>("actions/gist/init-setting-modal", keyA);
         const linkExplicit = Action.link<typeof explicitButton>("actions/gist/explicit", "unused");
 
+        const linkSnowflake = Action.link<typeof snowflakeButton>(
+          "actions/gist/snowflake-btn",
+          keySnowflake,
+        );
+
         expect(linkA()).toBe(boundCustomId);
         expect(linkExplicit()).toBe(yield* boundExplicit.customId([]));
 
-        const registry = yield* RouteRegistry.make([boundA, boundB, boundExplicit]);
-        expect(registry.actions.size).toBe(3);
+        const sampleSnowflake = "123456789012345678";
+        const expectedSnowflakeId = yield* boundSnowflake.customId([sampleSnowflake, 42]);
+        const linkedSnowflakeId = linkSnowflake(sampleSnowflake, 42);
+        expect(linkedSnowflakeId).toBe(expectedSnowflakeId);
+        expect(linkedSnowflakeId).not.toContain(sampleSnowflake);
 
-        return [boundA, boundB, boundExplicit] as const;
+        const registry = yield* RouteRegistry.make([boundA, boundB, boundExplicit, boundSnowflake]);
+        expect(registry.actions.size).toBe(4);
+
+        return [boundA, boundB, boundExplicit, boundSnowflake] as const;
       }),
     ).then((routes) => {
       const syncApp = Effect.runSync(Conducord.make({ routes, appLayer: Layer.empty }));
-      expect(syncApp.registry.actions.size).toBe(3);
+      expect(syncApp.registry.actions.size).toBe(4);
     });
   });
 });

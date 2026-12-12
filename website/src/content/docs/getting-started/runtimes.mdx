@@ -40,7 +40,7 @@ export const app = Conducord.make({
 
 const builtApp = Effect.runSync(app);
 
-export default WorkerHandler.make<Env>(builtApp, {
+export default WorkerHandler.make(builtApp, {
   publicKey: (env) => env.DISCORD_PUBLIC_KEY,
   requestLayer: (_request, env) => Layer.succeed(EnvBindings, env),
   interactionsPath: "/interactions",

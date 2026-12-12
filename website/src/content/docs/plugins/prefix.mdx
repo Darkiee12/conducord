@@ -10,7 +10,7 @@ description: Build Gateway prefix and @bot mention commands with typed PrefixOpt
 Use `PrefixOption` (`string`, `integer`, `number`, `boolean`, `user`, `channel`, `role`, `rest`) to declare typed positional arguments backed by Effect `Schema`. `PrefixOption.rest` is enforced as the final argument only.
 
 ```tsx
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { PrefixCommand, PrefixGuards, PrefixOption, PrefixResponder } from "conducord/prefix";
 import { Message } from "conducord/ui";
 
@@ -19,14 +19,15 @@ export const announceCommand = PrefixCommand.make({
   aliases: ["say", "echo"],
   description: "Broadcast a message to the current channel",
   args: [
-    PrefixOption.boolean({ name: "loud", required: false }),
-    PrefixOption.rest({ name: "body" }),
+    PrefixOption.boolean("loud", { required: false }),
+    PrefixOption.rest("body"),
   ] as const,
   middleware: [PrefixGuards.guildOnly()],
-  handler: ({ args: [loud, body] }) =>
+  handler: ({ args: { loud, body } }) =>
     Effect.gen(function* () {
       const responder = yield* PrefixResponder;
-      const text = loud ? body.toUpperCase() : body;
+      const isLoud = Option.getOrElse(loud, () => false);
+      const text = isLoud ? body.toUpperCase() : body;
       yield* responder.replyUi(<Message content={text} />);
     }),
 });
@@ -62,8 +63,13 @@ const prefixPlugin = PrefixPlugin.make({
       : Effect.succeed(Option.some("!")),
   onMentionOnly: ({ responder }) =>
     responder.reply("Need help? Run `/help` or mention me with a command!"),
-  onError: (error, invocation) =>
-    Effect.logWarning(`Prefix command ${invocation.commandName} failed: ${String(error)}`),
+  onError: (error, context) => {
+    const commandName = Option.match(context.invocation, {
+      onNone: () => "unknown",
+      onSome: (invocation) => invocation.commandName,
+    });
+    return Effect.logWarning(`Prefix command ${commandName} failed: ${String(error)}`);
+  },
 });
 
 const app = Conducord.make({

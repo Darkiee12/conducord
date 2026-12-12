@@ -11,7 +11,7 @@ export interface TemplateFile {
 
 export const CONDUCORD_VERSION = "^0.4.2";
 export const EFFECT_VERSION = "^4.2.0";
-export const EFFECORD_VERSION = "github:Darkiee12/effecord#main";
+export const EFFECORD_VERSION = "^0.1.0";
 export const OXLINT_VERSION = "1.96.0";
 export const TYPESCRIPT_VERSION = "7.0.2";
 
@@ -97,7 +97,8 @@ export const renderSkillFile = (): string =>
     "Before editing routes, UI components, plugins, or runtime wiring:",
     "",
     "1. Read `AGENTS.md` at the repository root for project layout, scripts, target runtime rules, and hard invariants.",
-    "2. Read `node_modules/conducord/llms.txt` for the canonical, version-matched `conducord` API, `conducord/ui` JSX props/limits, `conducord/lint` rules, and CLI reference.",
+    "2. Read `node_modules/conducord/.agents/skills/conducord/SKILL.md` (and its `references/` files) for the version-matched Conducord workflow, Modal V2, plugins, and runtime patterns.",
+    "3. Fall back to `node_modules/conducord/llms.txt` for the full flat API & lint rule index.",
     "",
   ].join("\n");
 

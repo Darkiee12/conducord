@@ -1,9 +1,9 @@
 import { Match } from "effect";
-import { InitTemplate, type TemplateFile } from "./shared";
-import { buildVpsTemplate } from "./vps";
-import { buildWorkerTemplate } from "./worker";
+import { InitTemplate, type TemplateFile } from "./shared.js";
+import { buildVpsTemplate } from "./vps.js";
+import { buildWorkerTemplate } from "./worker.js";
 
-export { InitTemplate, type TemplateFile } from "./shared";
+export { InitTemplate, type TemplateFile } from "./shared.js";
 
 export const renderTemplateFiles = (
   template: InitTemplate,

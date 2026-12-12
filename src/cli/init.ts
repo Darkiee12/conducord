@@ -3,10 +3,11 @@ import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Console, Data, Effect, Option, Schema } from "effect";
 import type { CommandHierarchyError, RouteCollisionError } from "#errors";
-import { type CodegenIoError, RouteCodegen } from "./generate";
-import { InitTemplate, renderTemplateFiles } from "./templates/index";
+import { type CodegenIoError, RouteCodegen } from "./generate.js";
+import { type CliActor, formatInitOutput } from "./output.js";
+import { InitTemplate, renderTemplateFiles } from "./templates/index.js";
 
-export { InitTemplate } from "./templates/index";
+export { InitTemplate } from "./templates/index.js";
 
 export class InitCliError extends Data.TaggedError("InitCliError")<{
   readonly reason: string;
@@ -18,6 +19,7 @@ export interface ProjectInitOptions {
   readonly yes: boolean;
   readonly force: boolean;
   readonly cwd?: string;
+  readonly actor?: CliActor;
 }
 
 export interface ProjectInitResult {
@@ -198,13 +200,7 @@ export const runInit = (
   Effect.gen(function* () {
     const result = yield* scaffoldProject(options);
 
-    yield* Console.log(
-      `Initialized Conducord (${result.template}) project "${result.projectName}" in ${result.targetDir}`,
-    );
-
-    yield* Console.log(
-      `Created ${String(result.filesWritten.length)} file(s) and emitted route manifests.`,
-    );
+    yield* Console.log(formatInitOutput(result, options.actor ?? "human"));
 
     return result;
   });

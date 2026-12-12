@@ -35,11 +35,17 @@ Use `<Format>`, `<CodeBlock>`, `<Mention>`, and `<Timestamp>` inside text slots:
 import { CodeBlock, Format, Mention, Message, Timestamp } from "conducord/ui";
 
 yield* InitialResponder.replyUi(
-  <Message>
-    <Format bold>Deployment Complete</Format> by <Mention user={userId} />{" "}
-    <Timestamp unix={Math.floor(Date.now() / 1000)} style="R" />
-    <CodeBlock lang="ts">{"const ok = true;"}</CodeBlock>
-  </Message>,
+  <Message
+    content={
+      <>
+        <Format bold>Deployment Complete</Format> by <Mention target={{ user: userId }} />{" "}
+        <Timestamp value={new Date()} style="R" />
+        {"
+"}
+        <CodeBlock language="ts">{"const ok = true;"}</CodeBlock>
+      </>
+    }
+  />,
 );
 ```
 
@@ -137,16 +143,16 @@ import {
 yield* InitialResponder.modalUi(
   <Modal customId={modalId} title="Submit Feedback">
     <Label label="Summary">
-      <ShortInput customId={feedbackAction.fields.summary} required maxLength={100} />
+      <ShortInput field={feedbackAction.fields.summary} required maxLength={100} />
     </Label>
     <Label label="Category">
-      <ModalStringSelect customId={feedbackAction.fields.category}>
+      <ModalStringSelect field={feedbackAction.fields.category}>
         <SelectOption label="Bug Report" value="bug" />
         <SelectOption label="Feature Request" value="feature" />
       </ModalStringSelect>
     </Label>
     <Label label="Details">
-      <ParagraphInput customId={feedbackAction.fields.details} required />
+      <ParagraphInput field={feedbackAction.fields.details} required />
     </Label>
   </Modal>,
 );

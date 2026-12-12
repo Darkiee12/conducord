@@ -418,11 +418,15 @@ export interface ThumbnailProps {
   readonly spoiler?: boolean;
 }
 
-export const Thumbnail = (props: ThumbnailProps): ThumbnailAccessory =>
-  ThumbnailAccessory.Thumbnail({
-    url: props.url,
-    description: Option.fromUndefinedOr(props.description),
-    spoiler: Option.fromUndefinedOr(props.spoiler),
+export const Thumbnail = (props: ThumbnailProps): SubNode =>
+  UiNode.SubNode({
+    part: UiPart.Thumbnail({
+      thumbnail: ThumbnailAccessory.Thumbnail({
+        url: props.url,
+        description: Option.fromUndefinedOr(props.description),
+        spoiler: Option.fromUndefinedOr(props.spoiler),
+      }),
+    }),
   });
 
 export interface SectionProps {

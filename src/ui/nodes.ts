@@ -363,6 +363,7 @@ export type UiPart = Data.TaggedEnum<{
   readonly Option: { readonly part: OptionPart };
   readonly ModalControl: { readonly part: ModalControlPart };
   readonly Text: { readonly part: TextPart };
+  readonly Thumbnail: { readonly thumbnail: ThumbnailAccessory };
 }>;
 
 export const UiPart = Data.taggedEnum<UiPart>();

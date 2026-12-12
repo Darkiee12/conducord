@@ -69,7 +69,7 @@ export default Action.modal({
 
 ## `ActionLinks` & Action IDs
 
-When you place actions under `src/routes/bot/actions/`, `conducord generate` emits `src/conducord.actions.gen.ts` with a typed `ActionLinks` tree matching your folder structure:
+When you place actions under `src/routes/bot/actions/`, `conducord generate` emits `src/conducord.actions.gen.ts` with a typed `ActionLinks` tree matching your folder structure. Both zero-parameter (`ActionLinks.hello()`) and parameterized (`ActionLinks.confirm(guildId, page)`) links return their branded `CustomId` synchronously (no `yield*`) and automatically run the route's `Schema` codecs (including `SnowflakeBase62`) once `Action.bindPath` binds the route at startup:
 
 ```tsx
 import { Effect } from "effect";
@@ -80,19 +80,21 @@ import { ActionLinks } from "../../../conducord.actions.gen";
 export default Command.make({
   description: "Open a confirmation card",
   handler: () =>
-    Effect.gen(function* () {
-      const confirmId = yield* ActionLinks.confirm("123456789012345678", 1);
-
-      yield* InitialResponder.replyUi(
-        <Message content="Ready to proceed?" ephemeral>
-          <ActionRow>
-            <Button label="Confirm" style="success" customId={confirmId} />
-          </ActionRow>
-        </Message>,
-      );
-    }),
+    InitialResponder.replyUi(
+      <Message content="Ready to proceed?" ephemeral>
+        <ActionRow>
+          <Button
+            label="Confirm"
+            style="success"
+            customId={ActionLinks.confirm("123456789012345678", 1)}
+          />
+        </ActionRow>
+      </Message>,
+    ),
 });
 ```
+
+If an action references its own `ActionLinks.<self>` inside its handler, annotate the handler's return type (or shared UI helper's return type as `UiNode`) to avoid TypeScript circular inference.
 
 ### When to Omit vs Specify `id`
 

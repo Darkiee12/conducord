@@ -41,7 +41,14 @@ import type {
   PluginRouteR,
   PluginRpcGroup,
 } from "#bot/plugin";
-import type { AnyBotRoute } from "#bot/primitives";
+import type {
+  AnyBotRoute,
+  AnyBotRouteElement,
+  BotRouteAckR,
+  BotRouteAutoR,
+  BotRouteE,
+  BotRouteR,
+} from "#bot/primitives";
 import { AllowedMentionsPolicy } from "#bot/responders";
 import {
   PluginCollisionError,
@@ -321,19 +328,13 @@ function buildRegistryWithPluginMiddleware<
 
   return Predicate.isNotUndefined(commandDefaults)
     ? RouteRegistry.make<
-        E | PluginRouteE<Plugins[number]>,
-        RouteR | PluginRouteR<Plugins[number]>,
-        RouteAckR | PluginRouteAckR<Plugins[number]>,
-        RouteAutoR | PluginRouteAutoR<Plugins[number]>,
+        typeof routes,
         MergedMwE,
         MergedMwR,
         MiddlewareTuple<MergedMwE, MergedMwR>
       >(routes, { middleware, commandDefaults })
     : RouteRegistry.make<
-        E | PluginRouteE<Plugins[number]>,
-        RouteR | PluginRouteR<Plugins[number]>,
-        RouteAckR | PluginRouteAckR<Plugins[number]>,
-        RouteAutoR | PluginRouteAutoR<Plugins[number]>,
+        typeof routes,
         MergedMwE,
         MergedMwR,
         MiddlewareTuple<MergedMwE, MergedMwR>
@@ -361,17 +362,14 @@ type ValidatePlugins<Plugins extends ReadonlyArray<unknown>, AppR> = [
 function makeConducord<
   AppR,
   AppE,
+  const Routes extends ReadonlyArray<AnyBotRouteElement>,
   const Plugins extends ReadonlyArray<unknown> = readonly [],
-  E = never,
-  RouteR = never,
   MwE = never,
   MwR = never,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
-  RouteAckR = never,
-  RouteAutoR = never,
   ErrR = never,
 >(options: {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
+  readonly routes: Routes;
   readonly plugins?: Plugins & ValidatePlugins<NoInfer<Plugins>, NoInfer<AppR>>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
@@ -379,7 +377,7 @@ function makeConducord<
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
   readonly onError?: ErrorFormatter<
-    | E
+    | BotRouteE<NoInfer<Routes>[number]>
     | PluginRouteE<ValidPluginElements<NoInfer<Plugins>>>
     | PluginMwE<ValidPluginElements<NoInfer<Plugins>>>
     | MiddlewareError<NoInfer<Mws>[number]>,
@@ -387,20 +385,20 @@ function makeConducord<
   >;
 }): Effect.Effect<
   ConducordApp<
-    | E
+    | BotRouteE<Routes[number]>
     | PluginRouteE<ValidPluginElements<Plugins>>
     | PluginMwE<ValidPluginElements<Plugins>>
     | MiddlewareError<Mws[number]>,
     | Exclude<
-        RouteR | PluginRouteR<ValidPluginElements<Plugins>>,
+        BotRouteR<Routes[number]> | PluginRouteR<ValidPluginElements<Plugins>>,
         PluginMwProvides<ValidPluginElements<Plugins>> | MiddlewareProvides<Mws[number]>
       >
     | Exclude<
-        RouteAckR | PluginRouteAckR<ValidPluginElements<Plugins>>,
+        BotRouteAckR<Routes[number]> | PluginRouteAckR<ValidPluginElements<Plugins>>,
         PluginPreMwProvides<ValidPluginElements<Plugins>> | PreAckMiddlewareProvides<Mws[number]>
       >
     | Exclude<
-        RouteAutoR | PluginRouteAutoR<ValidPluginElements<Plugins>>,
+        BotRouteAutoR<Routes[number]> | PluginRouteAutoR<ValidPluginElements<Plugins>>,
         | PluginAutoMwProvides<ValidPluginElements<Plugins>>
         | AutocompleteMiddlewareProvides<Mws[number]>
       >
@@ -484,18 +482,18 @@ function makeConducord<
 
     const registryEffect = Predicate.isNotUndefined(options.middleware)
       ? Predicate.isNotUndefined(options.commandDefaults)
-        ? RouteRegistry.make<E, RouteR, RouteAckR, RouteAutoR, MwE, MwR, Mws>(options.routes, {
+        ? RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes, {
             middleware: options.middleware,
             commandDefaults: options.commandDefaults,
           })
-        : RouteRegistry.make<E, RouteR, RouteAckR, RouteAutoR, MwE, MwR, Mws>(options.routes, {
+        : RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes, {
             middleware: options.middleware,
           })
       : Predicate.isNotUndefined(options.commandDefaults)
-        ? RouteRegistry.make<E, RouteR, RouteAckR, RouteAutoR, MwE, MwR, Mws>(options.routes, {
+        ? RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes, {
             commandDefaults: options.commandDefaults,
           })
-        : RouteRegistry.make<E, RouteR, RouteAckR, RouteAutoR, MwE, MwR, Mws>(options.routes);
+        : RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes);
 
     return registryEffect.pipe(
       Effect.map((registry) => ({

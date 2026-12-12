@@ -28,7 +28,14 @@ import type {
   LeafCommandRouteDefinition,
 } from "#bot/command";
 import type { EventRouteDefinition } from "#bot/event";
-import type { AnyBotRoute } from "#bot/primitives";
+import type {
+  AnyBotRoute,
+  AnyBotRouteElement,
+  BotRouteAckR,
+  BotRouteAutoR,
+  BotRouteE,
+  BotRouteR,
+} from "#bot/primitives";
 import {
   CommandHierarchyError,
   RouteCollisionError,
@@ -298,22 +305,19 @@ const validateGuildCommandIntegrations = <E, CombinedR>(
 };
 
 function makeRouteRegistry<
-  E = never,
-  R = never,
-  AckR = never,
-  AutoR = never,
+  const Routes extends ReadonlyArray<AnyBotRouteElement>,
   MwE = never,
   MwR = never,
   const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
 >(
-  routes: ReadonlyArray<AnyBotRoute<E, R, AckR, AutoR>>,
+  routes: Routes,
   options?: RouteRegistryMakeOptions<MwE, MwR, Mws>,
 ): Effect.Effect<
   RouteRegistry<
-    E | MiddlewareError<Mws[number]>,
-    | Exclude<R, MiddlewareProvides<Mws[number]>>
-    | Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>
-    | Exclude<AutoR, AutocompleteMiddlewareProvides<Mws[number]>>
+    BotRouteE<Routes[number]> | MiddlewareError<Mws[number]>,
+    | Exclude<BotRouteR<Routes[number]>, MiddlewareProvides<Mws[number]>>
+    | Exclude<BotRouteAckR<Routes[number]>, PreAckMiddlewareProvides<Mws[number]>>
+    | Exclude<BotRouteAutoR<Routes[number]>, AutocompleteMiddlewareProvides<Mws[number]>>
     | MiddlewareRequirements<Mws[number]>
   >,
   RouteCollisionError | CommandHierarchyError
