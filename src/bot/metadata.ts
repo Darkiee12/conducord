@@ -2,6 +2,12 @@ import { Predicate, Schema } from "effect";
 import { ApplicationIntegrationType } from "effecord/model/application";
 import { InteractionContextType } from "effecord/model/interaction";
 
+declare const ConducordTypeErrorBrand: unique symbol;
+
+export interface ConducordTypeError<Message extends string> {
+  readonly [ConducordTypeErrorBrand]: Message;
+}
+
 export const IntegrationTypeName = Schema.Literals(["guild", "user"]);
 
 export type IntegrationTypeName = typeof IntegrationTypeName.Type;
@@ -128,50 +134,58 @@ type ExceedsMaxLength<
     ? ExceedsMaxLength<Tail, Max, readonly [...Acc, 1]>
     : false;
 
-type ValidIdentifierName<S extends string, Brand extends string> = S extends Brand
+type ValidIdentifierName<
+  S extends string,
+  Brand extends string,
+  Label extends string,
+> = S extends Brand
   ? S
   : string extends S
-    ? never
+    ? ConducordTypeError<`${Label} must be a string literal or branded ${Label}`>
     : S extends ""
-      ? never
+      ? ConducordTypeError<`${Label} must not be empty (1-32 characters)`>
       : ContainsWhitespace<S> extends true
-        ? never
+        ? ConducordTypeError<`${Label} must not contain whitespace`>
         : ContainsInvalidAsciiPunctuation<S> extends true
-          ? never
+          ? ConducordTypeError<`${Label} must only contain lowercase letters, numbers, '-' or '_'`>
           : S extends Lowercase<S>
             ? ExceedsMaxLength<S, 32> extends true
-              ? never
+              ? ConducordTypeError<`${Label} must be at most 32 characters`>
               : S
-            : never;
+            : ConducordTypeError<`${Label} must be lowercase`>;
 
-export type ValidSlashName<S extends string> = ValidIdentifierName<S, SlashCommandName>;
+export type ValidSlashName<S extends string> = ValidIdentifierName<
+  S,
+  SlashCommandName,
+  "Slash command name"
+>;
 
 export type ValidContextMenuName<S extends string> = S extends ContextMenuCommandName
   ? S
   : string extends S
-    ? never
+    ? ConducordTypeError<"Context menu command name must be a string literal or branded ContextMenuCommandName">
     : S extends ""
-      ? never
+      ? ConducordTypeError<"Context menu command name must not be empty (1-32 characters)">
       : ExceedsMaxLength<S, 32> extends true
-        ? never
+        ? ConducordTypeError<"Context menu command name must be at most 32 characters">
         : S;
 
 export type ValidCommandDescription<S extends string> = S extends CommandDescription
   ? S
   : string extends S
-    ? never
+    ? ConducordTypeError<"Command description must be a string literal or branded CommandDescription">
     : S extends ""
-      ? never
+      ? ConducordTypeError<"Command description must not be empty (1-100 characters)">
       : ExceedsMaxLength<S, 100> extends true
-        ? never
+        ? ConducordTypeError<"Command description must be at most 100 characters">
         : S;
 
-export type ValidOptionName<S extends string> = ValidIdentifierName<S, OptionName>;
+export type ValidOptionName<S extends string> = ValidIdentifierName<S, OptionName, "Option name">;
 
 export type ValidOptionsMap<Opts> = {
   readonly [K in keyof Opts]: K extends string
-    ? ValidOptionName<K> extends never
-      ? never
+    ? ValidOptionName<K> extends ConducordTypeError<infer Msg>
+      ? ConducordTypeError<Msg>
       : Opts[K]
     : Opts[K];
 };

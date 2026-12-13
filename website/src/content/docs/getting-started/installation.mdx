@@ -1,0 +1,148 @@
+---
+title: Installation
+description: Install Conducord v0.4.2, configure TypeScript JSX, and enable static Oxlint rules.
+---
+
+import { TabItem, Tabs } from "@astrojs/starlight/components";
+
+## Requirements
+
+- **Runtime**: Bun `>= 1.2`, Node.js `>= 22` (tested on 22, 24, 26), Deno `>= 2`, or Cloudflare Workers `workerd`
+- **Effect**: `effect` `^4.2.0` (peer dependency)
+- **Effecord**: `effecord` `^0.1.0` (bundled as a direct dependency of `conducord`; install explicitly if you import `effecord/*` subpaths directly under strict package managers such as pnpm)
+- **Optional peers**:
+  - `vite` (`^7.0.0 || ^8.0.0`) for Gateway HMR (`conducord dev --hmr`)
+  - `bullmq` (`^5.0.0 || ^6.0.0`) for durable Redis-backed background tasks (`conducord/tasks/bullmq`)
+
+## Scaffold a New Project
+
+The fastest way to start is with `conducord init`, which creates a complete project structure, installs configuration files (`.oxlintrc.json`, `AGENTS.md`, `.agents/skills/conducord/`), and runs initial route codegen:
+
+<Tabs syncKey="pkg">
+  <TabItem label="Bun">
+    ```bash
+    # Interactive template picker (VPS or Cloudflare Worker)
+    bunx conducord init my-bot
+
+    # Non-interactive VPS (Gateway) project
+    bunx conducord init my-bot --template vps --yes
+
+    # Non-interactive Cloudflare Worker (HTTP interactions) project
+    bunx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+  <TabItem label="npm">
+    ```bash
+    npx conducord init my-bot
+    npx conducord init my-bot --template vps --yes
+    npx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+  <TabItem label="pnpm">
+    ```bash
+    pnpm dlx conducord init my-bot
+    pnpm dlx conducord init my-bot --template vps --yes
+    pnpm dlx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+  <TabItem label="Yarn">
+    ```bash
+    yarn dlx conducord init my-bot
+    yarn dlx conducord init my-bot --template vps --yes
+    yarn dlx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+  <TabItem label="Deno">
+    ```bash
+    deno run -A npm:conducord init my-bot
+    deno run -A npm:conducord init my-bot --template vps --yes
+    deno run -A npm:conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+  <TabItem label="vlt">
+    ```bash
+    vlx conducord init my-bot
+    vlx conducord init my-bot --template vps --yes
+    vlx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+</Tabs>
+
+## Manual Installation
+
+To add Conducord to an existing project:
+
+<Tabs syncKey="pkg">
+  <TabItem label="Bun">
+    ```bash
+    bun add conducord effect effecord
+    ```
+  </TabItem>
+  <TabItem label="npm">
+    ```bash
+    npm install conducord effect effecord
+    ```
+  </TabItem>
+  <TabItem label="pnpm">
+    ```bash
+    pnpm add conducord effect effecord
+    ```
+  </TabItem>
+  <TabItem label="Yarn">
+    ```bash
+    yarn add conducord effect effecord
+    ```
+  </TabItem>
+  <TabItem label="Deno">
+    ```bash
+    deno add npm:conducord npm:effect npm:effecord
+    ```
+  </TabItem>
+  <TabItem label="vlt">
+    ```bash
+    vlt install conducord effect effecord
+    ```
+  </TabItem>
+</Tabs>
+
+### TypeScript JSX Configuration
+
+Enable `conducord/ui` as your JSX import source in `tsconfig.json`:
+
+```json
+{
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "conducord/ui"
+  }
+}
+```
+
+### Static Discord JSX Linting
+
+Enable the `conducord/lint` Oxlint plugin in `.oxlintrc.json`:
+
+```json
+{
+  "jsPlugins": ["conducord/lint"],
+  "extends": ["./node_modules/conducord/dist/lint/recommended.json"]
+}
+```
+
+## Package Subpaths
+
+Conducord ships as a single tree-shakeable package (`"sideEffects": false`) with targeted subpath exports:
+
+| Subpath | Purpose | Edge (`workerd`) Safe |
+| --- | --- | --- |
+| `conducord` | Core app model, commands, groups, actions, guards, middleware, plugins, responders, `WorkerHandler`, `BotRunner`, `CommandSync` | Yes (`BotRunner` tree-shakes out) |
+| `conducord/ui` | TSX runtime, `<Message>`, Components v1/v2, Embeds, Polls, Modal V2, `Ui.make*` | Yes |
+| `conducord/lint` | 10 static Discord JSX Oxlint rules | Dev / CI |
+| `conducord/http` | `HttpEdge.fromApp`, `CloudflareEnv`, `CloudflareExecutionContext`, `effect/http` & `effect/rpc` re-exports | Yes |
+| `conducord/client` | Zero-Effect browser JSON-RPC 2.0 proxy (`Client.make`) | Yes (Browser / Edge) |
+| `conducord/observability` | `Observability.layer`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Yes |
+| `conducord/cache` | `Cache.read`, `Cache.readWrite`, `CachePlugin`, Memory & Redis drivers | Yes |
+| `conducord/rate-limit` | `RateLimitPlugin`, `RateLimit.middleware`, `RateLimit.guard`, `RateLimitStore` | Yes |
+| `conducord/tasks` | `Task.make`, `TasksPlugin`, `TaskScheduler`, `MemoryTaskDriver` | Yes |
+| `conducord/tasks/bullmq` | Durable `BullMQTaskDriver.layer` for Node/Bun + Redis | Node / Bun only |
+| `conducord/prefix` | Gateway prefix commands (`PrefixCommand`, `PrefixPlugin`, `PrefixMiddleware`, `PrefixGuards`) | Node / Bun only |

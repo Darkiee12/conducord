@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
-import { Cause, Config, Console, Data, Effect, Match, Option, Ref, Schema } from "effect";
+import { Config, Data, Effect, Match, Option, Ref, Schema } from "effect";
 import { diffApplicationCommands } from "effecord/interactions";
 import { ApplicationId } from "effecord/model/application";
 import { GuildId } from "effecord/model/guild";
@@ -9,10 +9,10 @@ import type { DiscordRest } from "effecord/rest";
 import type { ConducordApp } from "#app";
 import { CommandSync, type CommandSyncResult } from "#bot/sync";
 import type { CommandHierarchyError, RouteCollisionError } from "#errors";
-import { type CodegenIoError, RouteCodegen, type RouteCodegenWatchOptions } from "./generate";
-import { HmrCliError, HmrRunner } from "./hmr";
-import { CommandSyncCli } from "./sync";
-import { formatRouteTree } from "./tree";
+import { type CodegenIoError, RouteCodegen, type RouteCodegenWatchOptions } from "./generate.ts";
+import { HmrCliError, HmrRunner } from "./hmr.ts";
+import { CliEvent, CliRenderer, type CliRendererService } from "./output/index.ts";
+import { CommandSyncCli } from "./sync.ts";
 
 export const DevTarget = Schema.Literals(["vps", "worker"]);
 
@@ -155,6 +155,7 @@ const syncGuildWithSnapshot = (
   app: ConducordApp<never, never, never, Error, unknown, unknown>,
   config: ValidatedGuildSyncConfig,
   lastSyncedRef: Ref.Ref<Option.Option<SyncedCommands>>,
+  renderer: CliRendererService,
 ): Effect.Effect<void, never, DiscordRest> =>
   Effect.gen(function* () {
     const desired = app.registry.toApplicationCommands();
@@ -174,15 +175,19 @@ const syncGuildWithSnapshot = (
     });
 
     yield* Ref.set(lastSyncedRef, Option.some(result.commands));
-    yield* Console.log(
-      `Synced ${String(result.commands.length)} command(s) to guild ${String(config.guildId)} (updated=${String(result.updated)}):`,
+    yield* renderer.emit(
+      CliEvent.SyncCompleted({
+        report: {
+          commandCount: result.commands.length,
+          updated: result.updated,
+          dryRun: false,
+          scope: `guild:${String(config.guildId)}`,
+          summary: CommandSyncCli.formatDiff(result.diff),
+        },
+        context: "hmr",
+      }),
     );
-    yield* Console.log(CommandSyncCli.formatDiff(result.diff));
-  }).pipe(
-    Effect.catchCause((cause) =>
-      Console.error(`Guild command sync failed: ${Cause.pretty(cause)}`),
-    ),
-  );
+  }).pipe(Effect.catchCause((cause) => renderer.emitError(cause, "Guild command sync failed")));
 
 const awaitChildProcess = (
   child: ChildProcess,
@@ -273,9 +278,11 @@ export const runDev = (
   options: DevRunnerOptions,
 ): Effect.Effect<
   void,
-  DevCliError | HmrCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError
+  DevCliError | HmrCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError,
+  CliRenderer
 > =>
   Effect.gen(function* () {
+    const renderer = yield* CliRenderer;
     const cwd = options.cwd ?? process.cwd();
 
     const target = yield* Option.match(options.target, {
@@ -291,8 +298,11 @@ export const runDev = (
     });
 
     if (Option.isSome(validatedSyncConfig)) {
-      yield* Console.warn(
-        `Warning: --sync-guild registers all commands (including global commands) to guild ${String(validatedSyncConfig.value.guildId)}. Avoid running this against a production application that already has global commands registered, or Discord will show duplicate commands.`,
+      yield* renderer.emit(
+        CliEvent.CliWarning({
+          code: "sync-guild-duplicates",
+          message: `Warning: --sync-guild registers all commands (including global commands) to guild ${String(validatedSyncConfig.value.guildId)}. Avoid running this against a production application that already has global commands registered, or Discord will show duplicate commands.`,
+        }),
       );
     }
 
@@ -301,14 +311,18 @@ export const runDev = (
       outDir: options.outDir,
     });
 
-    yield* Console.log(formatRouteTree(initial));
+    yield* renderer.emit(CliEvent.GenerateCompleted({ result: initial, regenerated: false }));
 
     const hmrRequested = options.hmr === true && target === "vps";
     const viteAvailable = hmrRequested ? yield* HmrRunner.isViteAvailable : false;
 
     if (hmrRequested && !viteAvailable) {
-      yield* Console.warn(
-        "Vite is not installed; falling back to `bun --watch`. Install `vite` to enable Gateway HMR.",
+      yield* renderer.emit(
+        CliEvent.CliWarning({
+          code: "hmr-vite-missing",
+          message:
+            "Vite is not installed; falling back to `bun --watch`. Install `vite` to enable Gateway HMR.",
+        }),
       );
     }
 
@@ -332,10 +346,7 @@ export const runDev = (
         ),
       );
 
-      yield* Console.log(
-        `Startup sync [${report.scope}] (${String(report.commandCount)} command(s), updated=${String(report.updated)}):`,
-      );
-      yield* Console.log(report.summary);
+      yield* renderer.emit(CliEvent.SyncCompleted({ report, context: "startup" }));
     }
 
     const spec = resolveDevSpawnSpec({ target, entry: options.entry });
@@ -347,11 +358,9 @@ export const runDev = (
           outDir: options.outDir,
           onGenerated: (updated) =>
             updated.botChanged || updated.apiChanged
-              ? Console.log(
-                  `Regenerated ${String(updated.botRoutes.length)} bot / ${String(updated.apiRoutes.length)} api route(s)`,
-                ).pipe(Effect.andThen(Console.log(formatRouteTree(updated))))
+              ? renderer.emit(CliEvent.GenerateCompleted({ result: updated, regenerated: true }))
               : Effect.void,
-          onError: (cause) => Console.error(`Route regeneration failed: ${Cause.pretty(cause)}`),
+          onError: (cause) => renderer.emitError(cause, "Route regeneration failed"),
         };
 
         const watchOptions: RouteCodegenWatchOptions =
@@ -369,10 +378,16 @@ export const runDev = (
             onNone: () => undefined,
             onSome:
               (syncCfg) => (app: ConducordApp<never, never, never, Error, unknown, unknown>) =>
-                syncGuildWithSnapshot(app, syncCfg, lastSyncedRef),
+                syncGuildWithSnapshot(app, syncCfg, lastSyncedRef, renderer),
           });
 
-          yield* Console.log(`Starting conducord dev (vps, vite hmr): ${entryPath}`);
+          yield* renderer.emit(
+            CliEvent.DevStarted({
+              target: "vps",
+              mode: "hmr",
+              detail: entryPath,
+            }),
+          );
 
           const baseHmrOptions = { entryPath, cwd };
 
@@ -389,8 +404,12 @@ export const runDev = (
           return;
         }
 
-        yield* Console.log(
-          `Starting conducord dev (${target}): ${spec.command} ${spec.args.join(" ")}`,
+        yield* renderer.emit(
+          CliEvent.DevStarted({
+            target,
+            mode: "watch",
+            detail: `${spec.command} ${spec.args.join(" ")}`,
+          }),
         );
 
         const managed = yield* spawnManagedProcess(spec, cwd);

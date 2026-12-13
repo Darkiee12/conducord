@@ -1,0 +1,22 @@
+{
+  "name": "conducord-docs",
+  "type": "module",
+  "version": "0.4.2",
+  "private": true,
+  "scripts": {
+    "dev": "bun run --bun astro dev --root .",
+    "build": "bun run --bun astro build --root .",
+    "preview": "bun run --bun astro preview --root ."
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.3",
+    "astro": "^7.5.1"
+  },
+  "devDependencies": {
+    "starlight-sidebar-topics": "^0.9.0",
+    "starlight-typedoc": "^0.23.3",
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-markdown": "^4.14.1",
+    "typescript": "^6.0.3"
+  }
+}

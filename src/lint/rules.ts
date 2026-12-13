@@ -33,7 +33,7 @@ import {
   TEXT_SLOT_ALLOWED_CHILDREN,
   V2_COMPONENTS,
   type ConducordUiComponentName,
-} from "../ui/grammar.js";
+} from "#ui/grammar";
 import {
   collectAttributeConducordElements,
   collectDirectConducordChildren,
@@ -47,7 +47,7 @@ import {
   resolveJsxElementName,
   unwrapExpression,
   type ConducordImportTracker,
-} from "./imports.js";
+} from "./imports.ts";
 
 const MAX_ACTION_ROW_BUTTONS = 5;
 const MAX_ACTION_ROW_SELECTS = 1;

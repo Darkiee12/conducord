@@ -1,0 +1,137 @@
+---
+title: Background Tasks & BullMQ
+description: Define typed cron and delayed background tasks with conducord/tasks and durable Redis execution with conducord/tasks/bullmq.
+---
+
+`conducord/tasks` gives you Schema-validated background jobs, cron schedules, retries, concurrency limits, and a `TaskScheduler` service. Pair it with `MemoryTaskDriver` for development/simple bots, `triggerCron` on Cloudflare Workers, or `BullMQTaskDriver` (`conducord/tasks/bullmq`) for durable Redis-backed queues on Node/Bun VPS deployments.
+
+## Defining Tasks (`Task.make`)
+
+### Static Cron Task (Void Payload)
+
+```ts
+import { Effect } from "effect";
+import { Task, TaskSchedule } from "conducord/tasks";
+
+export const heartbeatTask = Task.make({
+  name: "heartbeat",
+  schedule: TaskSchedule.Cron({
+    expression: "*/5 * * * *",
+    timezone: "UTC",
+  }),
+  execute: ({ attempt, scheduledAt }) =>
+    Effect.logInfo(`Heartbeat attempt=${String(attempt)} scheduledAt=${String(scheduledAt)}`),
+});
+```
+
+### Schema-Backed Dynamic Task
+
+```ts
+import { Effect, Schema } from "effect";
+import { Task } from "conducord/tasks";
+
+export const reminderTask = Task.make({
+  name: "send-reminder",
+  schema: Schema.Struct({
+    channelId: Schema.String,
+    message: Schema.String,
+  }),
+  retry: {
+    maxAttempts: 3,
+    initialDelay: "5 seconds",
+    factor: 2,
+    jitter: true,
+  },
+  concurrency: 4,
+  prepare: ({ data }) => Effect.succeed(data.message.trim().length > 0),
+  execute: ({ data }) =>
+    Effect.logInfo(`Reminder for ${data.channelId}: ${data.message}`),
+});
+```
+
+## Registering `TasksPlugin`
+
+```ts
+import { Layer } from "effect";
+import { Conducord } from "conducord";
+import { MemoryTaskDriver, TasksPlugin } from "conducord/tasks";
+import { botRoutes } from "./conducord.bot.gen";
+import { heartbeatTask, reminderTask } from "./tasks";
+
+const tasksPlugin = TasksPlugin.make({
+  tasks: [heartbeatTask, reminderTask],
+  driver: MemoryTaskDriver.layer(),
+  concurrency: 8,
+  autoStart: true,
+  onError: (event) =>
+    Effect.logError(`Task ${event.taskName} failed on attempt ${String(event.attempt)}`),
+});
+
+const app = Conducord.make({
+  routes: botRoutes,
+  plugins: [tasksPlugin],
+  appLayer: Layer.empty,
+});
+```
+
+## Scheduling Jobs (`TaskScheduler`)
+
+Yield `TaskScheduler` from any command, action, or service:
+
+```ts
+import { Effect } from "effect";
+import { TaskScheduler } from "conducord/tasks";
+import { reminderTask } from "./tasks";
+
+const program = Effect.gen(function* () {
+  const scheduler = yield* TaskScheduler;
+
+  // Delayed execution with idempotent jobKey
+  const jobId = yield* scheduler.scheduleDelay(
+    reminderTask,
+    { delay: "10 minutes", jobKey: "user-123-reminder" },
+    { channelId: "9876543210", message: "Standup starts now!" },
+  );
+
+  // Schedule at an exact timestamp
+  yield* scheduler.scheduleOnce(
+    reminderTask,
+    { runAt: new Date("2026-12-31T23:59:00Z") },
+    { channelId: "9876543210", message: "Happy New Year!" },
+  );
+
+  // Cancel by jobId or (task, jobKey)
+  yield* scheduler.cancel(jobId);
+  yield* scheduler.cancelByKey(reminderTask, "user-123-reminder");
+});
+```
+
+On Cloudflare Workers, wire your Worker `scheduled` handler to `scheduler.triggerCron(event.cron)` to run matching static cron tasks without a persistent worker loop.
+
+## Durable Redis Driver (`conducord/tasks/bullmq`)
+
+For production VPS bots that need persistence across restarts, install `bullmq` (`^5.0.0 || ^6.0.0`) and swap the driver to `BullMQTaskDriver.layer`:
+
+```ts
+import { TasksPlugin } from "conducord/tasks";
+import { BullMQTaskDriver } from "conducord/tasks/bullmq";
+
+const tasksPlugin = TasksPlugin.make({
+  tasks: [heartbeatTask, reminderTask],
+  driver: BullMQTaskDriver.layer({
+    queueName: "mybot-tasks",
+    connection: { host: "127.0.0.1", port: 6379 },
+    workerOptions: { concurrency: 10 },
+    defaultJobOptions: { removeOnComplete: true },
+  }),
+});
+```
+
+### BullMQ Driver Guarantees
+
+- **BullMQ v5/v6 compatible**: Uses `upsertJobScheduler`, `removeJobScheduler`, and `getJobSchedulers` for `TaskSchedule.Cron`.
+- **Re-enqueue idempotency**: Cleans up existing non-active jobs with the same `jobId` before re-adding.
+- **Safe cancellation**: Guards active jobs before calling `job.remove()` and rejects `:` in custom `jobId` values with `TaskDriverError`.
+- **Smart retries**: Converts non-retryable errors (`TaskNotFoundError`, `TaskPayloadDecodeError`) into BullMQ `UnrecoverableError` so they are not retried.
+- **Clean scoped shutdown**: Closes `Worker` and `Queue` cleanly in LIFO order when the Effect `Scope` finalizes.
+- **Edge isolation**: `"./tasks/bullmq"` omits the `"workerd"` export condition so Cloudflare Worker bundles never pull in BullMQ or Redis.

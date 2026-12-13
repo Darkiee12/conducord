@@ -40,4 +40,32 @@ describe("bundle isolation guardrails", () => {
       expect(source).not.toMatch(/from\s+["']\.\.\/ui\//);
     }
   });
+
+  it("keeps dist/index.js and dist/tasks/index.js free of bullmq, ioredis, and prefix imports", async () => {
+    const [coreSource, tasksSource] = await Promise.all([
+      readFile(join(DIST_DIR, "index.js"), "utf8"),
+      readFile(join(DIST_DIR, "tasks", "index.js"), "utf8"),
+    ]);
+
+    for (const source of [coreSource, tasksSource]) {
+      expect(source).not.toMatch(/from\s+["']bullmq/);
+      expect(source).not.toMatch(/from\s+["']ioredis/);
+      expect(source).not.toMatch(/from\s+["']\.\/prefix/);
+      expect(source).not.toMatch(/from\s+["']\.\.\/prefix/);
+    }
+  });
+
+  it("keeps dist/prefix decoupled from #ui/* and ../ui/*", async () => {
+    const prefixDir = join(DIST_DIR, "prefix");
+    const files = (await readdir(prefixDir)).filter((name) => name.endsWith(".js"));
+
+    expect(files.length).toBeGreaterThan(0);
+
+    const sources = await Promise.all(files.map((file) => readFile(join(prefixDir, file), "utf8")));
+
+    for (const source of sources) {
+      expect(source).not.toMatch(/from\s+["']#ui\//);
+      expect(source).not.toMatch(/from\s+["']\.\.\/ui\//);
+    }
+  });
 });

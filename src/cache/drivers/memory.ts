@@ -1,0 +1,204 @@
+import { Clock, Effect, Layer, Option } from "effect";
+import { CacheStore, type CacheStoreService, deduplicateStrings } from "#cache/store";
+
+export interface MemoryCacheDriverOptions {
+  readonly maxEntries?: number;
+}
+
+interface MemoryEntry {
+  readonly value: string;
+  readonly expiresAt: number;
+  readonly tags: ReadonlyArray<string>;
+}
+
+const DEFAULT_MAX_ENTRIES = 10_000;
+
+const resolveMaxEntries = (maxEntries: number | undefined): number => {
+  if (maxEntries === undefined || !Number.isFinite(maxEntries)) {
+    return DEFAULT_MAX_ENTRIES;
+  }
+
+  return Math.max(1, Math.floor(maxEntries));
+};
+
+export const makeMemoryCacheStore = (
+  options?: MemoryCacheDriverOptions,
+): Effect.Effect<CacheStoreService> =>
+  Effect.sync(() => {
+    const maxEntries = resolveMaxEntries(options?.maxEntries);
+    const entries = new Map<string, MemoryEntry>();
+    const tagIndex = new Map<string, Set<string>>();
+    let lastKey: string | undefined = undefined;
+
+    const unlinkEntryTags = (key: string, entry: MemoryEntry, skipTag?: string): void => {
+      const tags = entry.tags;
+
+      for (let i = 0; i < tags.length; i += 1) {
+        const tag = tags[i];
+
+        if (tag === undefined || tag === skipTag) {
+          continue;
+        }
+
+        const indexedKeys = tagIndex.get(tag);
+
+        if (indexedKeys !== undefined) {
+          indexedKeys.delete(key);
+
+          if (indexedKeys.size === 0) {
+            tagIndex.delete(tag);
+          }
+        }
+      }
+    };
+
+    const removeKey = (key: string, skipTag?: string): void => {
+      const existing = entries.get(key);
+
+      if (existing !== undefined) {
+        entries.delete(key);
+
+        if (lastKey === key) {
+          lastKey = undefined;
+        }
+
+        unlinkEntryTags(key, existing, skipTag);
+      }
+    };
+
+    const evictOldestIfFull = (): void => {
+      while (entries.size >= maxEntries) {
+        const oldest = entries.keys().next();
+
+        if (oldest.done === true) {
+          return;
+        }
+
+        removeKey(oldest.value);
+      }
+    };
+
+    const promoteLru = (key: string, entry: MemoryEntry): void => {
+      if (lastKey !== key) {
+        entries.delete(key);
+        entries.set(key, entry);
+        lastKey = key;
+      }
+    };
+
+    const writeEntry = (
+      key: string,
+      value: string,
+      expiresAt: number,
+      tags: ReadonlyArray<string>,
+    ): void => {
+      const uniqueTags = tags.length <= 1 ? tags : deduplicateStrings(tags);
+
+      removeKey(key);
+      evictOldestIfFull();
+
+      entries.set(key, {
+        value,
+        expiresAt,
+        tags: uniqueTags,
+      });
+      lastKey = key;
+
+      for (let i = 0; i < uniqueTags.length; i += 1) {
+        const tag = uniqueTags[i];
+
+        if (tag === undefined) {
+          continue;
+        }
+
+        const indexedKeys = tagIndex.get(tag);
+
+        if (indexedKeys !== undefined) {
+          indexedKeys.add(key);
+        } else {
+          tagIndex.set(tag, new Set([key]));
+        }
+      }
+    };
+
+    const store: CacheStoreService = {
+      get: (key) =>
+        Effect.suspend(() => {
+          const entry = entries.get(key);
+
+          if (entry === undefined) {
+            return Effect.succeedNone;
+          }
+
+          if (entry.expiresAt === Infinity) {
+            promoteLru(key, entry);
+
+            return Effect.succeedSome(entry.value);
+          }
+
+          return Effect.map(Clock.currentTimeMillis, (now) => {
+            const current = entries.get(key);
+
+            if (current === undefined) {
+              return Option.none();
+            }
+
+            if (now >= current.expiresAt) {
+              removeKey(key);
+
+              return Option.none();
+            }
+
+            promoteLru(key, current);
+
+            return Option.some(current.value);
+          });
+        }),
+
+      set: (key, value, setOptions) =>
+        Effect.suspend(() => {
+          if (Option.isNone(setOptions.ttlMs)) {
+            writeEntry(key, value, Infinity, setOptions.tags);
+
+            return Effect.void;
+          }
+
+          const ttlMs = setOptions.ttlMs.value;
+
+          if (ttlMs <= 0) {
+            removeKey(key);
+
+            return Effect.void;
+          }
+
+          return Effect.map(Clock.currentTimeMillis, (now) => {
+            writeEntry(key, value, now + ttlMs, setOptions.tags);
+          });
+        }),
+
+      delete: (key) =>
+        Effect.sync(() => {
+          removeKey(key);
+        }),
+
+      invalidateTag: (tag) =>
+        Effect.sync(() => {
+          const indexedKeys = tagIndex.get(tag);
+
+          if (indexedKeys === undefined) {
+            return;
+          }
+
+          tagIndex.delete(tag);
+
+          for (const key of indexedKeys) {
+            removeKey(key, tag);
+          }
+        }),
+    };
+
+    return store;
+  });
+
+export const memoryCacheDriver = (options?: MemoryCacheDriverOptions): Layer.Layer<CacheStore> =>
+  Layer.effect(CacheStore, makeMemoryCacheStore(options));

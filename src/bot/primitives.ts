@@ -54,3 +54,67 @@ export type AnyBotRoute<E = never, R = never, AckR = never, AutoR = never> =
   | CommandGroupRouteDefinition<E, R, AckR, AutoR>
   | ActionRouteDefinition<E, R, never, AckR>
   | EventRouteDefinition<GatewayEventTag, E, R>;
+
+export type AnyBotRouteElement = AnyBotRoute<unknown, unknown, unknown, unknown>;
+
+export type BotRouteE<Route> =
+  Route extends CommandRouteDefinition<
+    infer E,
+    infer _R,
+    infer _AckR,
+    CommandRouteScope,
+    infer _AutoR
+  >
+    ? E
+    : Route extends CommandGroupRouteDefinition<infer E, infer _R, infer _AckR, infer _AutoR>
+      ? E
+      : Route extends ActionRouteDefinition<infer E, infer _R, never, infer _AckR>
+        ? E
+        : Route extends EventRouteDefinition<GatewayEventTag, infer E, infer _R>
+          ? E
+          : never;
+
+export type BotRouteR<Route> =
+  Route extends CommandRouteDefinition<
+    infer _E,
+    infer R,
+    infer _AckR,
+    CommandRouteScope,
+    infer _AutoR
+  >
+    ? R
+    : Route extends CommandGroupRouteDefinition<infer _E, infer R, infer _AckR, infer _AutoR>
+      ? R
+      : Route extends ActionRouteDefinition<infer _E, infer R, never, infer _AckR>
+        ? R
+        : Route extends EventRouteDefinition<GatewayEventTag, infer _E, infer R>
+          ? R
+          : never;
+
+export type BotRouteAckR<Route> =
+  Route extends CommandRouteDefinition<
+    infer _E,
+    infer _R,
+    infer AckR,
+    CommandRouteScope,
+    infer _AutoR
+  >
+    ? AckR
+    : Route extends CommandGroupRouteDefinition<infer _E, infer _R, infer AckR, infer _AutoR>
+      ? AckR
+      : Route extends ActionRouteDefinition<infer _E, infer _R, never, infer AckR>
+        ? AckR
+        : never;
+
+export type BotRouteAutoR<Route> =
+  Route extends CommandRouteDefinition<
+    infer _E,
+    infer _R,
+    infer _AckR,
+    CommandRouteScope,
+    infer AutoR
+  >
+    ? AutoR
+    : Route extends CommandGroupRouteDefinition<infer _E, infer _R, infer _AckR, infer AutoR>
+      ? AutoR
+      : never;

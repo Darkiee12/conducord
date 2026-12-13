@@ -1,4 +1,4 @@
-import { Brand, Effect, Schema, SchemaIssue, SchemaTransformation } from "effect";
+import { Brand, Effect, Result, Schema, SchemaIssue, SchemaTransformation } from "effect";
 import { CustomIdDecodeError, CustomIdOverflowError } from "#errors";
 
 export const CUSTOM_ID_VERSION = "c1" as const;
@@ -8,10 +8,22 @@ const CUSTOM_ID_SEPARATOR = ":";
 const CUSTOM_ID_ESCAPE = "\\";
 const BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const BASE62_RADIX = 62n;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MAX_UINT64 = 18446744073709551615n;
 const ROUTE_HASH_LENGTH = 6;
 const SNOWFLAKE_PATTERN = /^\d{1,20}$/;
+const EMPTY_PARAMS: ReadonlyArray<string> = [];
 const textEncoder = new TextEncoder();
+
+const BASE62_DECODE_TABLE = (() => {
+  const table = new Int8Array(128).fill(-1);
+
+  for (let i = 0; i < BASE62_ALPHABET.length; i += 1) {
+    table[BASE62_ALPHABET.charCodeAt(i)] = i;
+  }
+
+  return table;
+})();
 
 export interface DecodedCustomId {
   readonly version: typeof CUSTOM_ID_VERSION;
@@ -26,26 +38,36 @@ export const encodeBase62 = (value: bigint): string => {
     return "0";
   }
 
+  if (value <= MAX_SAFE_BIGINT) {
+    let current = Number(value);
+    let out = "";
+
+    while (current > 0) {
+      const remainder = current % 62;
+      out = (BASE62_ALPHABET[remainder] ?? "") + out;
+      current = Math.floor(current / 62);
+    }
+
+    return out;
+  }
+
   let current = value;
-  const digits: Array<string> = [];
+  let out = "";
 
   while (current > 0n) {
     const remainder = Number(current % BASE62_RADIX);
-    const char = BASE62_ALPHABET[remainder];
-
-    if (char !== undefined) {
-      digits.push(char);
-    }
-
+    out = (BASE62_ALPHABET[remainder] ?? "") + out;
     current /= BASE62_RADIX;
   }
 
-  return digits.reverse().join("");
+  return out;
 };
 
 export const decodeBase62 = (encoded: string): Effect.Effect<bigint, CustomIdDecodeError> =>
   Effect.suspend(() => {
-    if (encoded.length === 0) {
+    const len = encoded.length;
+
+    if (len === 0) {
       return Effect.fail(
         new CustomIdDecodeError({
           raw: encoded,
@@ -54,27 +76,39 @@ export const decodeBase62 = (encoded: string): Effect.Effect<bigint, CustomIdDec
       );
     }
 
-    let result = 0n;
+    if (len <= 8) {
+      let acc = 0;
 
-    for (let index = 0; index < encoded.length; index += 1) {
-      const char = encoded[index];
+      for (let index = 0; index < len; index += 1) {
+        const code = encoded.charCodeAt(index);
+        const digit = code < 128 ? (BASE62_DECODE_TABLE[code] ?? -1) : -1;
 
-      if (char === undefined) {
-        return Effect.fail(
-          new CustomIdDecodeError({
-            raw: encoded,
-            reason: "Unexpected end of base62 string",
-          }),
-        );
+        if (digit < 0) {
+          return Effect.fail(
+            new CustomIdDecodeError({
+              raw: encoded,
+              reason: `Invalid base62 character: ${encoded[index] ?? ""}`,
+            }),
+          );
+        }
+
+        acc = acc * 62 + digit;
       }
 
-      const digit = BASE62_ALPHABET.indexOf(char);
+      return Effect.succeed(BigInt(acc));
+    }
+
+    let result = 0n;
+
+    for (let index = 0; index < len; index += 1) {
+      const code = encoded.charCodeAt(index);
+      const digit = code < 128 ? (BASE62_DECODE_TABLE[code] ?? -1) : -1;
 
       if (digit < 0) {
         return Effect.fail(
           new CustomIdDecodeError({
             raw: encoded,
-            reason: `Invalid base62 character: ${char}`,
+            reason: `Invalid base62 character: ${encoded[index] ?? ""}`,
           }),
         );
       }
@@ -207,19 +241,19 @@ const sha256Sync = (data: Uint8Array): Uint8Array => {
     for (let i = 0; i < 64; i += 1) {
       const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
       const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + s1 + ch + (SHA256_K[i] ?? 0) + (w[i] ?? 0)) >>> 0;
+      const t1 = (h + s1 + ch + (SHA256_K[i] ?? 0) + (w[i] ?? 0)) >>> 0;
       const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
       const maj = (a & b) ^ (a & c) ^ (b & c);
-      const temp2 = (s0 + maj) >>> 0;
+      const t2 = (s0 + maj) >>> 0;
 
       h = g;
       g = f;
       f = e;
-      e = (d + temp1) >>> 0;
+      e = (d + t1) >>> 0;
       d = c;
       c = b;
       b = a;
-      a = (temp1 + temp2) >>> 0;
+      a = (t1 + t2) >>> 0;
     }
 
     h0 = (h0 + a) >>> 0;
@@ -246,24 +280,40 @@ const sha256Sync = (data: Uint8Array): Uint8Array => {
   return out;
 };
 
+export const hashRoutePathSync = (normalizedPath: string): string => {
+  const data = textEncoder.encode(normalizedPath);
+  const bytes = sha256Sync(data);
+  const b0 = byteAt(bytes, 0);
+  const b1 = byteAt(bytes, 1);
+  const b2 = byteAt(bytes, 2);
+  const b3 = byteAt(bytes, 3);
+  const b4 = byteAt(bytes, 4);
+  const bits36 = (b0 << 28n) | (b1 << 20n) | (b2 << 12n) | (b3 << 4n) | (b4 >> 4n);
+
+  return encodeBase62(bits36).padStart(ROUTE_HASH_LENGTH, "0").slice(-ROUTE_HASH_LENGTH);
+};
+
 export const hashRoutePath = (normalizedPath: string): Effect.Effect<string> =>
-  Effect.sync(() => {
-    const data = textEncoder.encode(normalizedPath);
-    const bytes = sha256Sync(data);
-    const b0 = byteAt(bytes, 0);
-    const b1 = byteAt(bytes, 1);
-    const b2 = byteAt(bytes, 2);
-    const b3 = byteAt(bytes, 3);
-    const b4 = byteAt(bytes, 4);
-    const bits36 = (b0 << 28n) | (b1 << 20n) | (b2 << 12n) | (b3 << 4n) | (b4 >> 4n);
+  Effect.sync(() => hashRoutePathSync(normalizedPath));
 
-    return encodeBase62(bits36).padStart(ROUTE_HASH_LENGTH, "0").slice(-ROUTE_HASH_LENGTH);
-  });
+export const escapeCustomIdSegment = (value: string): string => {
+  const hasEscape = value.indexOf(CUSTOM_ID_ESCAPE) !== -1;
+  const hasSeparator = value.indexOf(CUSTOM_ID_SEPARATOR) !== -1;
 
-export const escapeCustomIdSegment = (value: string): string =>
-  value
-    .replaceAll(CUSTOM_ID_ESCAPE, `${CUSTOM_ID_ESCAPE}${CUSTOM_ID_ESCAPE}`)
-    .replaceAll(CUSTOM_ID_SEPARATOR, `${CUSTOM_ID_ESCAPE}${CUSTOM_ID_SEPARATOR}`);
+  if (!hasEscape && !hasSeparator) {
+    return value;
+  }
+
+  let escaped = hasEscape
+    ? value.replaceAll(CUSTOM_ID_ESCAPE, `${CUSTOM_ID_ESCAPE}${CUSTOM_ID_ESCAPE}`)
+    : value;
+
+  if (hasSeparator) {
+    escaped = escaped.replaceAll(CUSTOM_ID_SEPARATOR, `${CUSTOM_ID_ESCAPE}${CUSTOM_ID_SEPARATOR}`);
+  }
+
+  return escaped;
+};
 
 export const unescapeCustomIdSegment = (
   value: string,
@@ -298,45 +348,48 @@ export const unescapeCustomIdSegment = (
     return Effect.succeed(output);
   });
 
-const splitEscapedSegments = (
+const splitEscapedSegmentsSync = (
   raw: string,
-): Effect.Effect<ReadonlyArray<string>, CustomIdDecodeError> =>
-  Effect.suspend(() => {
-    const segments: Array<string> = [];
-    let current = "";
-    let index = 0;
+): Result.Result<ReadonlyArray<string>, CustomIdDecodeError> => {
+  if (!raw.includes(CUSTOM_ID_ESCAPE)) {
+    return Result.succeed(raw.split(CUSTOM_ID_SEPARATOR));
+  }
 
-    while (index < raw.length) {
-      const char = raw[index];
+  const segments: Array<string> = [];
+  let current = "";
+  let index = 0;
 
-      if (char === CUSTOM_ID_ESCAPE) {
-        const next = raw[index + 1];
+  while (index < raw.length) {
+    const char = raw[index];
 
-        if (next === undefined) {
-          return Effect.fail(
-            new CustomIdDecodeError({
-              raw,
-              reason: "Trailing escape character in custom_id",
-            }),
-          );
-        }
+    if (char === CUSTOM_ID_ESCAPE) {
+      const next = raw[index + 1];
 
-        current += next;
-        index += 2;
-      } else if (char === CUSTOM_ID_SEPARATOR) {
-        segments.push(current);
-        current = "";
-        index += 1;
-      } else {
-        current += char ?? "";
-        index += 1;
+      if (next === undefined) {
+        return Result.fail(
+          new CustomIdDecodeError({
+            raw,
+            reason: "Trailing escape character in custom_id",
+          }),
+        );
       }
+
+      current += next;
+      index += 2;
+    } else if (char === CUSTOM_ID_SEPARATOR) {
+      segments.push(current);
+      current = "";
+      index += 1;
+    } else {
+      current += char ?? "";
+      index += 1;
     }
+  }
 
-    segments.push(current);
+  segments.push(current);
 
-    return Effect.succeed(segments);
-  });
+  return Result.succeed(segments);
+};
 
 export const encodeCustomId = (
   routeKey: string,
@@ -365,37 +418,46 @@ export const encodeCustomId = (
     return Effect.succeed(encoded);
   });
 
+export const decodeCustomIdSync = (
+  raw: string,
+): Result.Result<DecodedCustomId, CustomIdDecodeError> => {
+  const segmentsRes = splitEscapedSegmentsSync(raw);
+
+  if (Result.isFailure(segmentsRes)) {
+    return Result.fail(segmentsRes.failure);
+  }
+
+  const segments = segmentsRes.success;
+  const version = segments[0];
+  const routeKey = segments[1];
+
+  if (version !== CUSTOM_ID_VERSION) {
+    return Result.fail(
+      new CustomIdDecodeError({
+        raw,
+        reason: `Unsupported custom_id version: ${version ?? ""}`,
+      }),
+    );
+  }
+
+  if (routeKey === undefined || routeKey.length === 0) {
+    return Result.fail(
+      new CustomIdDecodeError({
+        raw,
+        reason: "Missing routeKey in custom_id",
+      }),
+    );
+  }
+
+  return Result.succeed({
+    version: CUSTOM_ID_VERSION,
+    routeKey,
+    params: segments.length > 2 ? segments.slice(2) : EMPTY_PARAMS,
+  });
+};
+
 export const decodeCustomId = (raw: string): Effect.Effect<DecodedCustomId, CustomIdDecodeError> =>
-  splitEscapedSegments(raw).pipe(
-    Effect.flatMap((segments) => {
-      const version = segments[0];
-      const routeKey = segments[1];
-
-      if (version !== CUSTOM_ID_VERSION) {
-        return Effect.fail(
-          new CustomIdDecodeError({
-            raw,
-            reason: `Unsupported custom_id version: ${version ?? ""}`,
-          }),
-        );
-      }
-
-      if (routeKey === undefined || routeKey.length === 0) {
-        return Effect.fail(
-          new CustomIdDecodeError({
-            raw,
-            reason: "Missing routeKey in custom_id",
-          }),
-        );
-      }
-
-      return Effect.succeed({
-        version: CUSTOM_ID_VERSION,
-        routeKey,
-        params: segments.slice(2),
-      });
-    }),
-  );
+  Effect.fromResult(decodeCustomIdSync(raw));
 
 export const Base62 = {
   encode: encodeBase62,

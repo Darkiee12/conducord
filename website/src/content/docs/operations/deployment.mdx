@@ -1,0 +1,79 @@
+---
+title: Deployment
+description: Deploy Conducord bots to Cloudflare Workers or a Bun/Node VPS with command syncing and zero-bloat bundles.
+---
+
+## Cloudflare Workers
+
+### 1. Configure `wrangler.jsonc`
+
+Scaffolded Worker projects include a `wrangler.jsonc` pointing to `src/index.ts`. Set your Discord public key as a Wrangler secret:
+
+```bash
+bunx wrangler secret put DISCORD_PUBLIC_KEY
+```
+
+### 2. Sync Commands & Deploy
+
+```bash
+bunx conducord generate
+bunx conducord sync --app ./src/app.ts --global
+bunx wrangler deploy
+```
+
+### 3. Configure Discord Interactions Endpoint URL
+
+In the Discord Developer Portal under **General Information**, set **Interactions Endpoint URL** to:
+
+```text
+https://<your-worker>.workers.dev/interactions
+```
+
+Discord will send a signed `PING` interaction that `WorkerHandler` / `HttpEdge` verifies automatically using `DISCORD_PUBLIC_KEY`.
+
+### Bundle Isolation
+
+Conducord's `"workerd"` export conditions and `"sideEffects": false` ensure that `BotRunner`, `conducord/prefix`, and `conducord/tasks/bullmq` are never bundled into Cloudflare Workers.
+
+---
+
+## Bun / Node VPS
+
+### 1. Environment Variables
+
+Provide at minimum:
+- `DISCORD_TOKEN` (or `DISCORD_BOT_TOKEN`)
+- `DISCORD_APPLICATION_ID`
+- Optional: `REDIS_URL` if using `CacheDriver.redis` or `BullMQTaskDriver`
+
+### 2. Generate, Sync & Start
+
+```bash
+bun install --frozen-lockfile
+bunx conducord generate
+bunx conducord sync --app ./src/app.ts --global
+bun run src/index.ts
+```
+
+### 3. Graceful Shutdown
+
+`BotRunner.make(app)` runs inside an Effect `Scope` and tracks deferred Phase 2 followups in a scoped `FiberSet`. Paired with `TasksPlugin` (`BullMQTaskDriver` closes its `Worker` and `Queue` in LIFO order on scope finalization), sending `SIGTERM` or `SIGINT` drains in-flight interactions and background jobs cleanly.
+
+### Example `systemd` Service
+
+```ini
+[Unit]
+Description=Conducord Bot
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/my-bot
+EnvironmentFile=/srv/my-bot/.env
+ExecStart=/usr/local/bin/bun run src/index.ts
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```

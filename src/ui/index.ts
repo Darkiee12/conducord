@@ -199,6 +199,7 @@ export {
   type EditMessageResult,
   type EditWebhookMessageResult,
   type SerializedUiMessage,
+  type UiSerializeOptions,
 } from "#ui/serialize";
 
 export type { ButtonCustomId, ModalCustomId, SelectCustomId, SelectKind } from "#custom-id/codec";

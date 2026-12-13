@@ -1,12 +1,12 @@
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { Console, Data, Effect, Option, Schema } from "effect";
+import { Data, Effect, Option, Schema } from "effect";
 import type { CommandHierarchyError, RouteCollisionError } from "#errors";
-import { type CodegenIoError, RouteCodegen } from "./generate";
-import { InitTemplate, renderTemplateFiles } from "./templates/index";
+import { type CodegenIoError, RouteCodegen } from "./generate.ts";
+import { InitTemplate, renderTemplateFiles } from "./templates/index.ts";
 
-export { InitTemplate } from "./templates/index";
+export { InitTemplate } from "./templates/index.ts";
 
 export class InitCliError extends Data.TaggedError("InitCliError")<{
   readonly reason: string;
@@ -27,6 +27,7 @@ export interface ProjectInitResult {
   readonly filesWritten: ReadonlyArray<string>;
   readonly botManifestPath: string;
   readonly apiManifestPath: string;
+  readonly actionsManifestPath: string;
 }
 
 const EnoentErrorSchema = Schema.Struct({
@@ -184,31 +185,11 @@ export const scaffoldProject = (
       filesWritten,
       botManifestPath: generated.botManifestPath,
       apiManifestPath: generated.apiManifestPath,
+      actionsManifestPath: generated.actionsManifestPath,
     };
-  });
-
-export const runInit = (
-  options: ProjectInitOptions,
-): Effect.Effect<
-  ProjectInitResult,
-  InitCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError
-> =>
-  Effect.gen(function* () {
-    const result = yield* scaffoldProject(options);
-
-    yield* Console.log(
-      `Initialized Conducord (${result.template}) project "${result.projectName}" in ${result.targetDir}`,
-    );
-
-    yield* Console.log(
-      `Created ${String(result.filesWritten.length)} file(s) and emitted route manifests.`,
-    );
-
-    return result;
   });
 
 export const ProjectInit = {
   parseTemplate: parseInitTemplate,
   scaffold: scaffoldProject,
-  run: runInit,
 } as const;

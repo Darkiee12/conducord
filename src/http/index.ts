@@ -1,22 +1,24 @@
-import type { Effect, Scope } from "effect";
-import { Context, Layer, Predicate, type Struct } from "effect";
-import type {
-  FindMyWay,
-  HttpServerError,
-  HttpServerRequest,
-  HttpServerResponse,
+import { Context, Layer, Predicate, type Effect, type Scope, type Struct } from "effect";
+import {
+  HttpRouter,
+  type FindMyWay,
+  type HttpServerError,
+  type HttpServerRequest,
+  type HttpServerResponse,
 } from "effect/http";
-import { HttpRouter } from "effect/http";
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import type { WebFetchExecutionContext } from "effecord/interactions";
 import {
+  extractPathname,
   makeDiscordWorkerFetch,
   normalizeHttpPath,
   type ConducordApp,
   type WorkerHandlerBaseOptions,
+  type WorkerRequestProvisionOption,
   type WorkerScheduledController,
 } from "#app";
 import { RouteCollisionError } from "#errors";
+import type { RpcEndpointSignature } from "#client";
 
 export { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -31,11 +33,7 @@ export class CloudflareExecutionContext extends Context.Service<
   WebFetchExecutionContext
 >()("conducord/CloudflareExecutionContext") {}
 
-export interface RpcEndpointSignature<Payload, Success, Error> {
-  readonly payload: Payload;
-  readonly success: Success;
-  readonly error: Error;
-}
+export type { RpcEndpointSignature };
 
 export type RpcContractEntry<R extends Rpc.Any> =
   R extends Rpc.Rpc<
@@ -140,24 +138,6 @@ function callWebHandler(
   return handler(request, context);
 }
 
-type FromAppRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE> = {
-  readonly requestLayer?:
-    | ((
-        request: Request,
-        env: Env,
-        executionCtx?: WebFetchExecutionContext,
-      ) => Layer.Layer<ReqR, ReqE, AppR>)
-    | undefined;
-} & ([Exclude<RouteR, AppR | ReqR>] extends [never]
-  ? unknown
-  : {
-      readonly requestLayer: (
-        request: Request,
-        env: Env,
-        executionCtx?: WebFetchExecutionContext,
-      ) => Layer.Layer<Exclude<RouteR, AppR>, ReqE, AppR>;
-    });
-
 function fromApp<
   Env = unknown,
   E = never,
@@ -172,7 +152,7 @@ function fromApp<
 >(
   app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
   options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE> &
-    FromAppRequestLayerOption<Env, AppR, RouteR, ReqR, ReqE>,
+    WorkerRequestProvisionOption<Env, AppR, RouteR, ReqR, ReqE>,
 ): HttpEdgeAppHandler<Env>;
 function fromApp<
   Env = unknown,
@@ -193,6 +173,13 @@ function fromApp<
           env: Env,
           executionCtx?: WebFetchExecutionContext,
         ) => Layer.Layer<ReqR, ReqE, AppR>)
+      | undefined;
+    readonly requestContext?:
+      | ((
+          request: Request,
+          env: Env,
+          executionCtx?: WebFetchExecutionContext,
+        ) => Context.Context<ReqR>)
       | undefined;
   },
 ): HttpEdgeAppHandler<Env> {
@@ -222,16 +209,9 @@ function fromApp<
 
   const memoMap = Layer.makeMemoMapUnsafe();
 
-  const workerOptions: Struct.Mutable<
+  const baseWorkerOptions: Struct.Mutable<
     WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
       readonly memoMap: Layer.MemoMap;
-      readonly requestLayer?:
-        | ((
-            request: Request,
-            env: Env,
-            executionCtx?: WebFetchExecutionContext,
-          ) => Layer.Layer<ReqR, ReqE, AppR>)
-        | undefined;
     }
   > = {
     publicKey: options.publicKey,
@@ -239,24 +219,34 @@ function fromApp<
   };
 
   if (Predicate.isNotUndefined(options.autocompleteTimeoutMs)) {
-    workerOptions.autocompleteTimeoutMs = options.autocompleteTimeoutMs;
+    baseWorkerOptions.autocompleteTimeoutMs = options.autocompleteTimeoutMs;
+  }
+
+  if (Predicate.isNotUndefined(options.codec)) {
+    baseWorkerOptions.codec = options.codec;
   }
 
   if (Predicate.isNotUndefined(options.onScheduled)) {
-    workerOptions.onScheduled = options.onScheduled;
+    baseWorkerOptions.onScheduled = options.onScheduled;
   }
 
-  if (Predicate.isNotUndefined(options.requestLayer)) {
-    workerOptions.requestLayer = options.requestLayer;
-  }
-
-  const discordWorker = makeDiscordWorkerFetch(app, workerOptions);
+  const discordWorker = Predicate.isNotUndefined(options.requestLayer)
+    ? makeDiscordWorkerFetch(app, {
+        ...baseWorkerOptions,
+        requestLayer: options.requestLayer,
+      })
+    : Predicate.isNotUndefined(options.requestContext)
+      ? makeDiscordWorkerFetch(app, {
+          ...baseWorkerOptions,
+          requestContext: options.requestContext,
+        })
+      : makeDiscordWorkerFetch(app, baseWorkerOptions);
 
   const hasHttp = app.rpcGroups.length > 0 || app.rawRoutes.length > 0;
 
   if (!hasHttp) {
     const fetch: HttpEdgeAppHandler<Env>["fetch"] = (request, env, executionCtx) => {
-      const pathname = normalizeHttpPath(new URL(request.url).pathname);
+      const pathname = normalizeHttpPath(extractPathname(request.url));
 
       if (pathname === interactionsPath) {
         return discordWorker.fetch(request, env, executionCtx);
@@ -308,7 +298,7 @@ function fromApp<
   });
 
   const fetch: HttpEdgeAppHandler<Env>["fetch"] = (request, env, executionCtx) => {
-    const pathname = normalizeHttpPath(new URL(request.url).pathname);
+    const pathname = normalizeHttpPath(extractPathname(request.url));
 
     if (pathname === interactionsPath) {
       return discordWorker.fetch(request, env, executionCtx);

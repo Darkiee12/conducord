@@ -1,5 +1,6 @@
+import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { Effect, Option } from "effect";
 import { RouteCodegen } from "../src/cli/generate";
@@ -13,6 +14,42 @@ const withTempProject = <A, E>(fn: (rootDir: string) => Effect.Effect<A, E>): Pr
       (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
     ),
   );
+
+const runOxfmtCheck = (
+  files: ReadonlyArray<string>,
+): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> =>
+  new Promise((resolvePromise, rejectPromise) => {
+    const oxfmtBin = resolve(process.cwd(), "node_modules/.bin/oxfmt");
+
+    const child = spawn(oxfmtBin, ["--check", ...files], {
+      cwd: process.cwd(),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const stdoutChunks: Array<string> = [];
+    const stderrChunks: Array<string> = [];
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+
+    child.stdout.on("data", (chunk: string) => {
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr.on("data", (chunk: string) => {
+      stderrChunks.push(chunk);
+    });
+
+    child.on("error", rejectPromise);
+
+    child.on("close", (code) => {
+      resolvePromise({
+        exitCode: Option.getOrElse(Option.fromNullOr(code), () => 1),
+        stdout: stdoutChunks.join(""),
+        stderr: stderrChunks.join(""),
+      });
+    });
+  });
 
 describe("RouteCodegen & CommandSync", () => {
   it("emits split bot and api manifests with camelCase RpcContract", async () => {
@@ -67,6 +104,125 @@ describe("RouteCodegen & CommandSync", () => {
         expect(apiDisk).toContain("readonly welcomeMessage: {");
         expect(apiDisk).toContain("readonly updateConfig: RpcContractEntry<typeof apiRoute0>;");
         expect(apiDisk).toContain("readonly healthCheck: RpcContractEntry<typeof apiRoute1>;");
+      }),
+    );
+  });
+
+  it("emits oxfmt-clean bot, api, and actions manifests across empty, single-line, and wrapped cases", async () => {
+    await withTempProject((rootDir) =>
+      Effect.gen(function* () {
+        const emptyOutDir = join(rootDir, "empty-case", "src");
+        const emptyRoutesDir = join(emptyOutDir, "routes");
+
+        yield* Effect.promise(async () => {
+          await mkdir(join(emptyRoutesDir, "bot"), { recursive: true });
+          await mkdir(join(emptyRoutesDir, "api"), { recursive: true });
+        });
+
+        const emptyResult = yield* RouteCodegen.emit({
+          routesDir: emptyRoutesDir,
+          outDir: emptyOutDir,
+        });
+
+        expect(emptyResult.botManifestContent).toContain("export const botRoutes = [] as const;");
+        expect(emptyResult.apiManifestContent).toContain("export const apiRoutes = [] as const;");
+        expect(emptyResult.actionsManifestContent).toContain(
+          "export const ActionLinks = {} as const;",
+        );
+
+        const richOutDir = join(rootDir, "rich-case", "src");
+        const richRoutesDir = join(richOutDir, "routes");
+
+        yield* Effect.promise(async () => {
+          await mkdir(join(richRoutesDir, "bot", "commands", "admin", "moderation-tools"), {
+            recursive: true,
+          });
+          await mkdir(join(richRoutesDir, "bot", "commands", "util"), { recursive: true });
+          await mkdir(
+            join(
+              richRoutesDir,
+              "bot",
+              "actions",
+              "deeply-nested",
+              "interactive-workflow",
+              "confirmation-dialog",
+            ),
+            { recursive: true },
+          );
+          await mkdir(join(richRoutesDir, "api"), { recursive: true });
+
+          await writeFile(
+            join(richRoutesDir, "bot", "commands", "ping.ts"),
+            "export default {};\n",
+          );
+          await writeFile(
+            join(richRoutesDir, "bot", "commands", "util", "info.ts"),
+            "export default {};\n",
+          );
+          await writeFile(
+            join(
+              richRoutesDir,
+              "bot",
+              "commands",
+              "admin",
+              "moderation-tools",
+              "archive-everything-immediately.ts",
+            ),
+            "export default {};\n",
+          );
+          await writeFile(
+            join(
+              richRoutesDir,
+              "bot",
+              "commands",
+              "admin",
+              "moderation-tools",
+              "audit-permissions-configuration.ts",
+            ),
+            "export default {};\n",
+          );
+          await writeFile(
+            join(richRoutesDir, "bot", "actions", "confirm.tsx"),
+            "export default {};\n",
+          );
+          await writeFile(
+            join(
+              richRoutesDir,
+              "bot",
+              "actions",
+              "deeply-nested",
+              "interactive-workflow",
+              "confirmation-dialog",
+              "accept-extremely-long-action-payload.tsx",
+            ),
+            "export default {};\n",
+          );
+          await writeFile(join(richRoutesDir, "api", "health.ts"), "export default {};\n");
+          await writeFile(join(richRoutesDir, "api", "status.ts"), "export default {};\n");
+        });
+
+        const richResult = yield* RouteCodegen.emit({
+          routesDir: richRoutesDir,
+          outDir: richOutDir,
+        });
+
+        expect(richResult.apiManifestContent).toContain(
+          "export const apiRoutes = [apiRoute0, apiRoute1] as const;",
+        );
+
+        const check = yield* Effect.promise(() =>
+          runOxfmtCheck([
+            emptyResult.botManifestPath,
+            emptyResult.apiManifestPath,
+            emptyResult.actionsManifestPath,
+            richResult.botManifestPath,
+            richResult.apiManifestPath,
+            richResult.actionsManifestPath,
+          ]),
+        );
+
+        expect(check.stderr).toBe("");
+        expect(check.exitCode).toBe(0);
       }),
     );
   });

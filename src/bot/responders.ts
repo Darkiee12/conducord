@@ -2,7 +2,6 @@ import {
   Context,
   Data,
   Effect,
-  Match,
   Option,
   Predicate,
   Record as EffectRecord,
@@ -23,9 +22,18 @@ import type {
 import type { AllowedMentions } from "effecord/model/message";
 import type { InteractionModalCallbackData, UploadFile } from "effecord/rest";
 import { UiValidationError, type AckPolicyViolationError, type ResponderError } from "#errors";
-import { UiSerializeSymbol, type SerializedUiPayload, type UiSerializable } from "#bot/ui-protocol";
+import {
+  getDefaultUiSerializer,
+  UiSerializeSymbol,
+  type SerializedUiPayload,
+  type UiSerializable,
+} from "#bot/ui-protocol";
 
 export const DEFAULT_ALLOWED_MENTIONS: AllowedMentions = { parse: [] };
+
+export const ValidateUi = Context.Reference<boolean>("conducord/ValidateUi", {
+  defaultValue: () => true,
+});
 
 export type AllowedMentionsPolicy = Data.TaggedEnum<{
   readonly None: {};
@@ -39,12 +47,14 @@ export type RenderableMessageOptions = InteractionResponseMessageOptions;
 
 export type RenderableMessagePayload = InteractionResponseInput;
 
-const resolveAllowedMentions = (policy: AllowedMentionsPolicy): Option.Option<AllowedMentions> =>
-  Match.valueTags(policy, {
-    None: () => Option.some(DEFAULT_ALLOWED_MENTIONS),
-    Unrestricted: () => Option.none(),
-    Custom: ({ allowedMentions }) => Option.some(allowedMentions),
-  });
+const NONE_ALLOWED_MENTIONS_OPTION: Option.Option<AllowedMentions> =
+  Option.some(DEFAULT_ALLOWED_MENTIONS);
+
+const resolveAllowedMentions = AllowedMentionsPolicy.$match({
+  None: () => NONE_ALLOWED_MENTIONS_OPTION,
+  Unrestricted: () => Option.none<AllowedMentions>(),
+  Custom: ({ allowedMentions }) => Option.some(allowedMentions),
+});
 
 const withFallbackMentions = <T extends { readonly allowedMentions?: AllowedMentions | null }>(
   payload: T,
@@ -67,29 +77,33 @@ const normalizePayload = <T extends { readonly allowedMentions?: AllowedMentions
   | string
   | MessageBuilder
   | T
-  | { readonly content: string; readonly allowedMentions: AllowedMentions } =>
-  Option.match(resolveAllowedMentions(policy), {
-    onNone: () => payload,
-    onSome: (fallback) => {
-      if (Predicate.isString(payload)) {
-        return { content: payload, allowedMentions: fallback };
-      }
+  | { readonly content: string; readonly allowedMentions: AllowedMentions } => {
+  const resolved = resolveAllowedMentions(policy);
 
-      if (isMessageBuilder(payload)) {
-        return normalizeBuilder(payload, fallback);
-      }
+  if (Option.isNone(resolved)) {
+    return payload;
+  }
 
-      if (
-        skipEmpty &&
-        Predicate.isObject(payload) &&
-        EffectRecord.isEmptyRecord<string, unknown>(payload)
-      ) {
-        return payload;
-      }
+  const fallback = resolved.value;
 
-      return withFallbackMentions(payload, fallback);
-    },
-  });
+  if (Predicate.isString(payload)) {
+    return { content: payload, allowedMentions: fallback };
+  }
+
+  if (isMessageBuilder(payload)) {
+    return normalizeBuilder(payload, fallback);
+  }
+
+  if (
+    skipEmpty &&
+    Predicate.isObject(payload) &&
+    EffectRecord.isEmptyRecord<string, unknown>(payload)
+  ) {
+    return payload;
+  }
+
+  return withFallbackMentions(payload, fallback);
+};
 
 export const normalizeResponsePayload = (
   payload: InteractionResponseInput,
@@ -131,25 +145,44 @@ export const normalizeFollowupSendPayload = (
   policy: AllowedMentionsPolicy,
 ): FollowupSendInput => normalizePayload(payload, policy);
 
+const SKIP_VALIDATION_OPTIONS = { skipComponentValidation: true } as const;
+
 const serializeUiMessageForResponder = (
   node: UiSerializable,
   operation: string,
 ): Effect.Effect<SerializedUiPayload, UiValidationError> => {
   const serializer = node[UiSerializeSymbol];
+  let serializeEffect: Effect.Effect<SerializedUiPayload, UiValidationError>;
 
-  if (serializer === undefined) {
-    return Effect.fail(
-      new UiValidationError({
-        code: "BUILDER_VALIDATION",
-        path: "root",
-        limit: Option.none(),
-        actual: Option.none(),
-        message: "Expected a Conducord UI element created with conducord/ui.",
-      }),
+  if (serializer !== undefined) {
+    const toMessageWith = serializer.toMessageWith;
+    serializeEffect =
+      toMessageWith !== undefined
+        ? Effect.flatMap(ValidateUi, (validateUi) =>
+            validateUi ? serializer.toMessage : toMessageWith(SKIP_VALIDATION_OPTIONS),
+          )
+        : serializer.toMessage;
+  } else {
+    const fallback = getDefaultUiSerializer();
+
+    if (fallback === undefined || !fallback.isSupported(node)) {
+      return Effect.fail(
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: "root",
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Expected a Conducord UI element created with conducord/ui.",
+        }),
+      );
+    }
+
+    serializeEffect = Effect.flatMap(ValidateUi, (validateUi) =>
+      validateUi ? fallback.toMessage(node) : fallback.toMessage(node, SKIP_VALIDATION_OPTIONS),
     );
   }
 
-  return serializer.toMessage.pipe(
+  return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {
       attributes: {
         "conducord.ui.operation": operation,
@@ -162,20 +195,37 @@ const serializeUiModalForResponder = (
   node: UiSerializable,
 ): Effect.Effect<InteractionModalCallbackData, UiValidationError> => {
   const serializer = node[UiSerializeSymbol];
+  let serializeEffect: Effect.Effect<InteractionModalCallbackData, UiValidationError>;
 
-  if (serializer === undefined) {
-    return Effect.fail(
-      new UiValidationError({
-        code: "BUILDER_VALIDATION",
-        path: "root",
-        limit: Option.none(),
-        actual: Option.none(),
-        message: "Expected a Conducord Modal element created with conducord/ui.",
-      }),
+  if (serializer !== undefined) {
+    const toModalWith = serializer.toModalWith;
+    serializeEffect =
+      toModalWith !== undefined
+        ? Effect.flatMap(ValidateUi, (validateUi) =>
+            validateUi ? serializer.toModal : toModalWith(SKIP_VALIDATION_OPTIONS),
+          )
+        : serializer.toModal;
+  } else {
+    const fallback = getDefaultUiSerializer();
+
+    if (fallback === undefined || !fallback.isSupported(node)) {
+      return Effect.fail(
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: "root",
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Expected a Conducord Modal element created with conducord/ui.",
+        }),
+      );
+    }
+
+    serializeEffect = Effect.flatMap(ValidateUi, (validateUi) =>
+      validateUi ? fallback.toModal(node) : fallback.toModal(node, SKIP_VALIDATION_OPTIONS),
     );
   }
 
-  return serializer.toModal.pipe(
+  return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {
       attributes: {
         "conducord.ui.operation": "modal",
@@ -208,9 +258,15 @@ const mergeFollowupFiles = (
   autoFiles: ReadonlyArray<UploadFile> | undefined,
   callerFiles: ReadonlyArray<UploadFile> | undefined,
 ): ReadonlyArray<UploadFile> | undefined => {
-  const combined = [...(autoFiles ?? []), ...(callerFiles ?? [])];
+  if (autoFiles === undefined || autoFiles.length === 0) {
+    return callerFiles !== undefined && callerFiles.length > 0 ? callerFiles : undefined;
+  }
 
-  return combined.length > 0 ? combined : undefined;
+  if (callerFiles === undefined || callerFiles.length === 0) {
+    return autoFiles;
+  }
+
+  return [...autoFiles, ...callerFiles];
 };
 
 const toFollowupEditPayload = (serialized: SerializedUiPayload): FollowupEditInput => {

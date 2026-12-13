@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Cause, Effect, Logger, Option } from "effect";
+import { Cause, Effect, Layer, Logger, Option } from "effect";
 import {
   ConsoleLogger,
   Observability,
@@ -228,5 +228,85 @@ describe("observability", () => {
     expect(mergedLines[0]).toContain('"Authorization":"[REDACTED]"');
     expect(mergedLines[0]).toContain('"custom_key":"[REDACTED]"');
     expect(mergedLines[0]).not.toContain("custom-secret");
+  });
+
+  it("emits top-level environment and service_version in JSON logs only when defined", async () => {
+    const withMetaLines: Array<string> = [];
+    const withoutMetaLines: Array<string> = [];
+
+    const withMetaLogger = StructuredJsonLogger.make({
+      service: "conducord-test",
+      environment: "production",
+      version: "0.4.2",
+    });
+
+    const withoutMetaLogger = StructuredJsonLogger.make({
+      service: "conducord-test",
+    });
+
+    const runWith = (logger: Logger.Logger<unknown, string>, out: Array<string>) =>
+      Effect.logInfo("metadata check").pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make((options) => {
+              out.push(logger.log(options));
+            }),
+          ]),
+        ),
+      );
+
+    await Effect.runPromise(runWith(withMetaLogger, withMetaLines));
+    await Effect.runPromise(runWith(withoutMetaLogger, withoutMetaLines));
+
+    expect(withMetaLines[0]).toContain('"environment":"production"');
+    expect(withMetaLines[0]).toContain('"service_version":"0.4.2"');
+
+    expect(withoutMetaLines[0]).not.toContain('"environment"');
+    expect(withoutMetaLines[0]).not.toContain('"service_version"');
+  });
+
+  it("configures MinimumLogLevel via Observability.layer minLevel", async () => {
+    const traceMessages: Array<string> = [];
+    const infoMessages: Array<string> = [];
+
+    const makeCollector = (out: Array<string>) =>
+      Logger.layer([
+        Logger.make((options) => {
+          out.push(String(options.message));
+        }),
+      ]);
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.logTrace("trace-visible");
+        yield* Effect.logInfo("info-visible");
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            Observability.layer({ mode: "prod", minLevel: "Trace" }),
+            makeCollector(traceMessages),
+          ),
+        ),
+      ),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.logTrace("trace-filtered");
+        yield* Effect.logInfo("info-only");
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            Observability.layer({ mode: "prod", minLevel: "Info" }),
+            makeCollector(infoMessages),
+          ),
+        ),
+      ),
+    );
+
+    expect(traceMessages).toContain("trace-visible");
+    expect(traceMessages).toContain("info-visible");
+    expect(infoMessages).not.toContain("trace-filtered");
+    expect(infoMessages).toContain("info-only");
   });
 });

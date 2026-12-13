@@ -1,4 +1,4 @@
-# conducord v0.4.1
+# conducord v0.4.2
 
 Effect v4 Discord framework built on Effecord with typed file-based routes (including nested subcommand trees), strict Discord JSX (`conducord/ui`), branded `CustomId`s, stateless `Guards`, static JSX linting (`conducord/lint`), full-stack plugins (`Plugin.make` + `HttpEdge.fromApp`), phased/scoped middleware, typed autocomplete, Vite Gateway HMR (`conducord dev --hmr`), VPS Gateway (`BotRunner`), and Cloudflare Workers HTTP interactions (`WorkerHandler`).
 
@@ -11,7 +11,12 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
 - `conducord/lint/recommended.json`: Static JSON preset for `.oxlintrc.json` `"extends"`.
 - `conducord/http`: `HttpEdge.fromApp`, `HttpEdge.layer`, `HttpEdge.toWebHandler`, `CloudflareEnv`, `CloudflareExecutionContext`, `RpcContractEntry`, and `effect/http` + `effect/rpc` re-exports.
 - `conducord/client`: Zero-Effect browser JSON-RPC proxy `Client.make<RpcContract>({ url })` for non-Effect dashboards (React/TanStack/Svelte). For Effect-based clients, use `effect/rpc`'s `RpcClient.make(group)` directly.
-- `conducord/observability`: `Observability.layer({ mode: "dev" | "prod", verbosity?, colors?, service?, redactKeys? })`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`.
+- `conducord/cache`: `Cache.read`, `Cache.readWrite`, `CacheDriver.memory`, `CacheDriver.redis`, `CachePlugin.make`, `CacheStore`, `CacheStoreError` (edge-safe).
+- `conducord/rate-limit`: `RateLimitPlugin.make`, `RateLimit.guard`, `RateLimitStore.memory`, `RateLimitPolicyEvaluator`, `RateLimitKey`, `RateLimitStoreError` (edge-safe).
+- `conducord/tasks`: `Task.make`, `TaskSchedule` (`Once` / `Cron`), `TaskScheduler`, `TaskDriver`, `MemoryTaskDriver`, `TasksPlugin.make`, `TasksPlugin.gateway`, `TaskRetry` (edge-safe, supports Worker `triggerCron`).
+- `conducord/tasks/bullmq`: `BullMQTaskDriver.layer` (optional `bullmq` peer dependency; Node/Bun only, BullMQ v6 `upsertJobScheduler` + LIFO `Scope` shutdown + `UnrecoverableError` for non-retryable failures).
+- `conducord/prefix`: `PrefixPlugin.make`, `PrefixCommand.make`, `PrefixOption` (`string`, `integer`, `number`, `boolean`, `user`, `channel`, `role`, `rest`), `PrefixMiddleware.make`, `PrefixGuards` (`guildOnly`, `dmOnly`, `ownersOnly`, `deny`), `PrefixResponder` (`reply`, `replyUi`, `send`, `react`), `PrefixInvocation` (Gateway only; `@bot` mention default + per-server `resolvePrefix`, zero `#ui/*` imports).
+- `conducord/observability`: `Observability.layer({ mode: "dev" | "prod", verbosity?, colors?, service?, environment?, version?, minLevel?, redactKeys? })`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`.
 
 ## Core APIs (Effect v4)
 
@@ -33,7 +38,7 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
 - `Action.select({ id?, routePath?, kind, params?, ackPolicy?, middleware?, handler })`
   - `kind`: `"string" | "user" | "role" | "channel" | "mentionable"`. Handler receives typed `values` (and `resolved` for entity selects). Returns branded `SelectCustomId<Kind>` from `yield* action.customId(paramsTuple)`.
 - `Action.modal({ id?, routePath?, fields, params?, ackPolicy?, middleware?, handler })`
-  - `fields`: `readonly string[]` (`as const`). Default `ackPolicy`: `"DeferEphemeral"`. Handler receives typed `fields: Record<F, string>` and `action.fields` provides field-ID constants for `<TextInput customId={action.fields.reason} />`. Returns branded `ModalCustomId` from `yield* action.customId(paramsTuple)`.
+  - `fields`: `readonly string[]` (`as const`) or `Record<string, ModalFieldDescriptor>`. Default `ackPolicy`: `"DeferEphemeral"`. Handler receives typed `fields` and `action.fields` provides typed `ModalFieldHandle`s for Modal V2 controls (`<ShortInput field={action.fields.reason} />`, `<ParagraphInput field={...} />`, `<ModalStringSelect field={...} />`). Returns branded `ModalCustomId` from `yield* action.customId(paramsTuple)`.
   - For manual custom IDs outside `Action.*`, use `CustomId.unsafeButton(...)`, `CustomId.unsafeSelect<Kind>(...)`, or `CustomId.unsafeModal(...)`.
 - `Guards`: Stateless pre-ack middleware (`Guards.guildOnly(message?)`, `Guards.dmOnly(message?)`, `Guards.requirePermissions(perms, message?)`, `Guards.ownersOnly(idsOrEffect, message?)`, and `Guards.deny(code, message, { retryAfterMs? })`). Fails with `GuardError` (logged at `Debug` with `rate_limited`/`guard_denied` outcome, routed through `onError`, defaulting to an ephemeral reply).
 - `CommandSync`: Workerd-safe programmatic sync (`CommandSync.syncGlobal(app, options?)` and `CommandSync.syncGuild(app, guildId, options?)` with `includeGlobal`, `filter`, `allowEmpty`, `withLocalizations`). Fails with `CommandSyncEmptyError` if 0 commands match unless `allowEmpty: true`.
@@ -145,8 +150,8 @@ Serialize JSX trees with `const payload = yield* Ui.serialize(<Message>...</Mess
   - `<Separator divider? spacing?: "small" | "large" />`
   - `<MediaGallery items={[{ url, description?, spoiler? }]} />`
   - `<File url="attachment://report.pdf" spoiler? />`
-- **Modals:**
-  - `<Modal customId title><ActionRow><TextInput customId label style?: "short" | "paragraph" ... /></ActionRow></Modal>` (requires branded `ModalCustomId`).
+- **Modals (Modal V2):**
+  - `<Modal customId title><Label label="Summary"><ShortInput field={modalAction.fields.summary} required maxLength={100} /></Label></Modal>` (requires branded `ModalCustomId`). All 11 Modal V2 controls (`ShortInput`, `ParagraphInput`, `ModalStringSelect`, `ModalUserSelect`, `ModalRoleSelect`, `ModalChannelSelect`, `ModalMentionableSelect`, `FileUpload`, `Checkbox`, `CheckboxGroup`, `RadioGroup`) accept `field={modalAction.fields.<name>}` (or string field ID) — never `customId` — and must each be wrapped in a `<Label label="...">`.
 - **Discord Limits (validated statically by `conducord/lint` and at runtime by `Ui.serialize`):**
   - Max 5 `<Button>`s per `<ActionRow>`.
   - Max 1 select menu per `<ActionRow>`; never mix buttons and selects in the same `<ActionRow>`.
@@ -181,7 +186,16 @@ Rules:
 - `conducord init [dir] [--template vps|worker] [--yes] [--force]`: Scaffold a VPS or Cloudflare Worker project and emit initial manifests.
 - `conducord dev [--routes ./src/routes] [--out ./src] [--entry <path>] [--target vps|worker] [--hmr] [--sync-guild <id>]`: Run debounced write-if-changed route codegen alongside `bun --watch`, `wrangler dev`, or Vite Gateway HMR (`--hmr`, requires optional peer dep `vite` `^7 || ^8`) with optional diff-gated guild command auto-sync (`--sync-guild`).
 - `conducord generate [--routes ./src/routes] [--out ./src] [--watch]`: Generate `src/conducord.bot.gen.ts`, `src/conducord.api.gen.ts`, and `src/conducord.actions.gen.ts` (`ActionLinks`).
-- `conducord sync [--manifest ./src/conducord.bot.gen.ts | --app ./src/app.ts] [--dry-run] [--global | --guild <id>] [--allow-empty]`: Sync Discord application commands (use `--app` when `commandDefaults` or plugins contribute commands).
+- `conducord sync [--manifest ./src/conducord.bot.gen.ts | --app ./src/app.ts] [--dry-run] [--global | --guild <id>] [--allow-empty] [--actor human|ai]`: Sync Discord application commands (use `--app` when `commandDefaults` or plugins contribute commands).
+- `conducord skills sync [dir] [--out .agents/skills/conducord] [--actor human|ai]`: Copy the version-matched Conducord Agent Skill offline from the installed package into your project.
+- **Output modes**: All CLI commands accept `--actor human` (default, colorful ANSI + route tree) or `--actor ai` (compact single-line, zero ANSI; also configurable via `CONDUCORD_ACTOR=ai`).
+
+## Plugin Quick Reference (Full guides in `website/src/content/docs/plugins/`)
+
+- **`conducord/cache`**: `CachePlugin.make({ driver: CacheDriver.memory() | CacheDriver.redis(client, { keyPrefix? }) })`; `const c = Cache.read({ name, version?, key, schema, ttl?, tags?, failOpen?, read })` -> `yield* c.get(input)` / `yield* c.invalidate(input)`; `Cache.readWrite({ ...read, mutate, mutationTags? })` -> `yield* c.mutate(input)`; `yield* Cache.invalidateTag(tag)` / `Cache.invalidateTags(tags)`.
+- **`conducord/rate-limit`**: `RateLimitPlugin.make({ store: RateLimitStore.memory() })`; middleware `RateLimit.guard({ name, key: RateLimitKey.user | RateLimitKey.guild | RateLimitKey.channel | RateLimitKey.custom(fn), limit, window, message? })`.
+- **`conducord/tasks`**: `Task.make({ name, payload: Schema, retry?, handler })`; `TasksPlugin.make({ driver, tasks })` or `TasksPlugin.gateway({ driver, tasks })`; schedule via `const scheduler = yield* TaskScheduler; yield* scheduler.schedule(myTask, payload, TaskSchedule.Once({ runAt }) | TaskSchedule.Cron({ expression }))`.
+- **`conducord/prefix`** (Gateway/VPS only): `PrefixOption.<kind>(name, { required?, description? })` (`string`, `integer`, `number`, `boolean`, `user`, `channel`, `role`, `rest` — positional `name` first, `rest` must be last); `PrefixCommand.make({ name, aliases?, description, args: [...] as const, middleware?, handler: ({ args }) => ... })` where `args` is a named record `{ [name]: Value | Option<Value> }` (not a tuple); `PrefixPlugin.make({ commands, allowMention?, resolvePrefix?, onMentionOnly?, middleware?, onError?: (error, context) => ... })` where `context.invocation` is `Option<PrefixInvocationData>`.
 
 ## Hard Invariants
 
@@ -189,4 +203,4 @@ Rules:
 2. **Never edit `*.gen.ts`:** `src/conducord.bot.gen.ts`, `src/conducord.api.gen.ts`, and `src/conducord.actions.gen.ts` are generated by `conducord generate` / `conducord dev`.
 3. **Zero `console.*`:** Use `Effect.logInfo`, `Effect.logWarn`, `Effect.logError`, or `Console.log` from `"effect"`.
 4. **No HTML tags in TSX:** `jsxImportSource` is `conducord/ui`. Only render `conducord/ui` components or user-defined wrapper components returning `UiChild`.
-5. **Action IDs & `ActionLinks`:** Omit `id` on modal and ephemeral actions so `Action.bindPath` auto-hashes their file path; provide an explicit `id` only on persistent public-card actions that must stay valid across file moves. Prefer `ActionLinks.<group>.<action>(...params)` from `src/conducord.actions.gen.ts` in components and handlers to avoid circular imports.
+5. **Action IDs & `ActionLinks`:** Omit `id` on modal and ephemeral actions so `Action.bindPath` auto-hashes their file path; provide an explicit `id` only on persistent public-card actions that must stay valid across file moves. Prefer `ActionLinks.<group>.<action>(...params)` from `src/conducord.actions.gen.ts` in components and handlers to avoid circular imports (`ActionLinks` calls are always synchronous — no `yield*` — and encode params with the route's `Schema` codecs once `Action.bindPath` runs).

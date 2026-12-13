@@ -30,6 +30,7 @@ import {
   DeferredResponder,
   Event,
   InitialResponder,
+  Plugin,
   RouteRegistry,
   RuntimeBindings,
   WorkerHandler,
@@ -178,9 +179,9 @@ describe("WorkerHandler AppLayer / RequestLayer split", () => {
         publicKey: "00".repeat(32),
       });
 
-      // @ts-expect-error requestLayer must satisfy Exclude<RouteR, AppR>
       WorkerHandler.make(envApp, {
         publicKey: "00".repeat(32),
+        // @ts-expect-error requestLayer must satisfy Exclude<RouteR, AppR>
         requestLayer: () => Layer.empty,
       });
     };
@@ -351,5 +352,77 @@ describe("RouteRegistry.requiredGatewayEvents", () => {
     const mixedBitSet = mixedRegistry.requiredGatewayEvents();
     expect(mixedBitSet.has("InteractionCreate")).toBe(true);
     expect(mixedBitSet.has("MessageCreate")).toBe(true);
+  });
+
+  it("infers heterogeneous error and service unions across mixed routes in Conducord.make, RouteRegistry.make, and Plugin.make", async () => {
+    class AlphaService extends Context.Service<AlphaService, { readonly alpha: string }>()(
+      "test/AlphaService",
+    ) {}
+
+    class BetaService extends Context.Service<BetaService, { readonly beta: number }>()(
+      "test/BetaService",
+    ) {}
+
+    class AlphaError extends Data.TaggedError("AlphaError")<{ readonly message: string }> {}
+
+    class BetaError extends Data.TaggedError("BetaError")<{ readonly code: number }> {}
+
+    const immediateCommand = Command.make({
+      name: "alpha",
+      description: "Immediate command with AlphaService and AlphaError",
+      ackPolicy: "Immediate",
+      handler: () =>
+        Effect.gen(function* () {
+          const alpha = yield* AlphaService;
+
+          if (alpha.alpha.length === 0) {
+            return yield* new AlphaError({ message: "empty" });
+          }
+
+          const responder = yield* InitialResponder;
+          yield* responder.reply(alpha.alpha);
+        }),
+    });
+
+    const deferredModal = Action.modal({
+      id: "beta-modal",
+      fields: ["note"] as const,
+      handler: ({ fields }) =>
+        Effect.gen(function* () {
+          const beta = yield* BetaService;
+
+          if (beta.beta < 0) {
+            return yield* new BetaError({ code: beta.beta });
+          }
+
+          const deferred = yield* DeferredResponder;
+          yield* deferred.editReply(`${fields.note}:${String(beta.beta)}`);
+        }),
+    });
+
+    const mixedRoutes = [immediateCommand, deferredModal] as const;
+
+    const registry = await Effect.runPromise(RouteRegistry.make(mixedRoutes));
+    expect(registry.toApplicationCommands().map((c) => c.name)).toEqual(["alpha"]);
+
+    const plugin = Plugin.make({
+      name: "heterogeneous-plugin",
+      routes: mixedRoutes,
+    });
+
+    expect(plugin.routes.length).toBe(2);
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: mixedRoutes,
+        appLayer: Layer.merge(
+          Layer.succeed(AlphaService, { alpha: "ok" }),
+          Layer.succeed(BetaService, { beta: 42 }),
+        ),
+        onError: ({ cause }) => Effect.succeed({ content: String(cause), ephemeral: true }),
+      }),
+    );
+
+    expect(app.registry.toApplicationCommands().map((c) => c.name)).toEqual(["alpha"]);
   });
 });

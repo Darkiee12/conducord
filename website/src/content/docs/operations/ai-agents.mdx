@@ -1,0 +1,45 @@
+---
+title: AI Agents & llms.txt
+description: Use Conducord's bundled Agent Skill, offline skills sync, --actor ai CLI mode, and llms.txt endpoints for high-accuracy AI-assisted development.
+---
+
+Conducord is built to be AI-native out of the box so coding agents generate accurate Effect v4, Effecord, and Discord JSX code on the first try without guessing APIs or grepping `node_modules`.
+
+## Bundled Agent Skill (`.agents/skills/conducord/`)
+
+Every release of `conducord` ships a verified, multi-file Agent Skill directly inside the package:
+
+- `SKILL.md` — core workflow, public API map, `AckPolicy` / responder matrix, synchronous `ActionLinks`, `Context.Service` `appLayer` wiring, and `Option<T>` / `bigint` snowflake gotchas.
+- `references/ui-and-modals.md` — strict `conducord/ui` JSX syntax (`<Message>`, Components v2, `<Thumbnail />`, `<Embed>`, `<Poll>`, Modal V2) and the 10 `conducord/lint` Oxlint rules.
+- `references/plugins-and-observability.md` — `CachePlugin`, `RateLimitPlugin`, `TasksPlugin` (`BullMQ`), `PrefixPlugin`, `Plugin.make`, `HttpEdge.fromApp`, and `Observability.layer`.
+
+### Install or Sync the Skill
+
+```bash
+# Install via the skills CLI (works with Claude Code, Cursor, Codex, Windsurf, etc.)
+bunx skills add Darkiee12/conducord
+
+# Or sync offline from your installed node_modules/conducord version
+bunx conducord skills sync
+```
+
+`bunx conducord init` also scaffolds both `AGENTS.md` and `.agents/skills/conducord/` automatically for every new project.
+
+## Compact Agent CLI Mode (`--actor ai`)
+
+Pass `--actor ai` (or set `CONDUCORD_ACTOR=ai`) on any `conducord` CLI command (`init`, `generate`, `dev`, `sync`, `skills sync`) to emit compact, deterministic output with no ANSI escape codes or decorative banners:
+
+```bash
+CONDUCORD_ACTOR=ai bunx conducord generate
+```
+
+## Documentation Endpoints (`llms.txt` & `llms-full.txt`)
+
+This Starlight documentation site generates clean, agent-ready Markdown endpoints at build time:
+
+- **Compact index**: [`/conducord/llms.txt`](/conducord/llms.txt) — structured table of contents with links and descriptions for every guide and the TypeDoc API Reference.
+- **Full corpus + Skill**: [`/conducord/llms-full.txt`](/conducord/llms-full.txt) — every documentation guide **plus** the complete `.agents/skills/conducord/` reference bundled into a single Markdown file for one-shot context loading.
+
+## Package-Bundled `llms.txt`
+
+Every npm release of `conducord` also includes a version-pinned `llms.txt` at `node_modules/conducord/llms.txt` for offline local lookup.

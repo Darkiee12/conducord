@@ -1,0 +1,50 @@
+---
+title: Observability
+description: Configure structured JSON or colorized console logging, log levels including Trace, redaction, and correlation spans with conducord/observability.
+---
+
+`conducord/observability` integrates with Effect's built-in logger and tracer so every command, action, prefix command, and background task emits correlated spans and redacted structured logs.
+
+## `Observability.layer`
+
+Pass `Observability.layer(...)` to `Conducord.make({ appLayer })`:
+
+```ts
+import { Conducord } from "conducord";
+import { Observability } from "conducord/observability";
+import { botRoutes } from "./conducord.bot.gen";
+
+const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: Observability.layer({
+    mode: process.env.NODE_ENV === "production" ? "prod" : "dev",
+    service: "my-discord-bot",
+    environment: process.env.APP_ENV ?? "production",
+    version: "1.2.0",
+    minLevel: "Trace",
+    verbosity: "concise",
+  }),
+});
+```
+
+### Options Reference
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `mode` | `"dev"` \| `"prod"` | `"dev"` uses colorized `ConsoleLogger`; `"prod"` uses newline-delimited `StructuredJsonLogger`. |
+| `service` | `string` | Emitted as `service` in structured logs. |
+| `environment` | `string` | Emitted as top-level `environment` when provided (v0.4.2+). |
+| `version` | `string` | Emitted as top-level `service_version` when provided (v0.4.2+). |
+| `minLevel` | `LogLevel.LogLevel` | Sets Effect's `References.MinimumLogLevel` (e.g., `"Trace"`, `"Debug"`, `"Info"`, `"Warn"`, `"Error"`). |
+| `verbosity` | `"concise"` \| `"verbose"` | Controls annotation detail in dev console output. |
+| `colors` | `boolean` | Enable or disable ANSI colors in dev mode. |
+| `redactKeys` | `ReadonlyArray<string>` | Additional annotation keys to redact alongside built-in secret keys (`token`, `authorization`, `cookie`, `secret`, `password`, `api_key`, `bot_token`, `interaction_token`, `discord_token`, etc.). |
+
+## Correlation & Tracing Helpers
+
+- `currentTraceId`: Effect that reads the active span's trace ID (`Option.Option<string>`).
+- `withCorrelation(fields)`: Attaches structured correlation annotations (`string | number | boolean`) to all logs emitted within the wrapped Effect.
+
+:::tip
+Never use `console.log` or `console.error` in Conducord handlers. Always use `Effect.logInfo`, `Effect.logDebug`, `Effect.logWarning`, or `Effect.logError` so logs inherit trace IDs, redaction, and your configured `minLevel`.
+:::
