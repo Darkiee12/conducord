@@ -1,10 +1,9 @@
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { Console, Data, Effect, Option, Schema } from "effect";
+import { Data, Effect, Option, Schema } from "effect";
 import type { CommandHierarchyError, RouteCollisionError } from "#errors";
 import { type CodegenIoError, RouteCodegen } from "./generate.ts";
-import { type CliActor, formatInitOutput } from "./output.ts";
 import { InitTemplate, renderTemplateFiles } from "./templates/index.ts";
 
 export { InitTemplate } from "./templates/index.ts";
@@ -19,7 +18,6 @@ export interface ProjectInitOptions {
   readonly yes: boolean;
   readonly force: boolean;
   readonly cwd?: string;
-  readonly actor?: CliActor;
 }
 
 export interface ProjectInitResult {
@@ -191,22 +189,7 @@ export const scaffoldProject = (
     };
   });
 
-export const runInit = (
-  options: ProjectInitOptions,
-): Effect.Effect<
-  ProjectInitResult,
-  InitCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError
-> =>
-  Effect.gen(function* () {
-    const result = yield* scaffoldProject(options);
-
-    yield* Console.log(formatInitOutput(result, options.actor ?? "human"));
-
-    return result;
-  });
-
 export const ProjectInit = {
   parseTemplate: parseInitTemplate,
   scaffold: scaffoldProject,
-  run: runInit,
 } as const;

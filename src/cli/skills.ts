@@ -1,8 +1,7 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Console, Data, Effect } from "effect";
-import { type CliActor, formatSkillsSyncOutput } from "./output.ts";
+import { Data, Effect } from "effect";
 
 export class SkillsCliError extends Data.TaggedError("SkillsCliError")<{
   readonly reason: string;
@@ -13,7 +12,6 @@ export interface SkillsSyncOptions {
   readonly out: string;
   readonly cwd?: string;
   readonly sourceDir?: string;
-  readonly actor?: CliActor;
 }
 
 export interface SkillsSyncResult {
@@ -87,20 +85,7 @@ export const syncSkills = (
       }),
   });
 
-export const runSkillsSync = (
-  options: SkillsSyncOptions,
-): Effect.Effect<SkillsSyncResult, SkillsCliError> =>
-  Effect.gen(function* () {
-    const result = yield* syncSkills(options);
-    const actor = options.actor ?? "human";
-
-    yield* Console.log(formatSkillsSyncOutput(result, actor));
-
-    return result;
-  });
-
 export const SkillsCli = {
   resolveBundledSkillDir,
   sync: syncSkills,
-  runSync: runSkillsSync,
 } as const;
