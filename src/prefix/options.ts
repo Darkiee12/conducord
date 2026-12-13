@@ -5,27 +5,63 @@ import { UserId } from "effecord/model/user";
 import type { ConducordTypeError } from "#bot/metadata";
 import { PrefixArgumentError } from "./errors.ts";
 
-export type PrefixOptionKind =
-  | "string"
-  | "integer"
-  | "number"
-  | "boolean"
-  | "user"
-  | "channel"
-  | "role"
-  | "rest";
+const USER_MENTION_PATTERN = /^<@!?(\d+)>$/;
+const CHANNEL_MENTION_PATTERN = /^<#(\d+)>$/;
+const ROLE_MENTION_PATTERN = /^<@&(\d+)>$/;
 
-export type PrefixOptionBaseValue<K extends PrefixOptionKind> = K extends "string" | "rest"
-  ? string
-  : K extends "integer" | "number"
-    ? number
-    : K extends "boolean"
-      ? boolean
-      : K extends "user"
-        ? UserId
-        : K extends "channel"
-          ? ChannelId
-          : RoleId;
+const extractMentionOrId = (pattern: RegExp) =>
+  SchemaTransformation.transform<string, string>({
+    decode: (input) => {
+      const trimmed = input.trim();
+      const match = pattern.exec(trimmed);
+
+      return match?.[1] ?? trimmed;
+    },
+    encode: (id) => id,
+  });
+
+const NonEmptyTrimmedString = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty());
+
+const BooleanToken = Schema.Literals(["true", "1", "yes", "on", "false", "0", "no", "off"]);
+
+const PrefixBooleanSchema = NonEmptyTrimmedString.pipe(
+  Schema.decodeTo(Schema.String, SchemaTransformation.toLowerCase()),
+  Schema.decodeTo(BooleanToken),
+  Schema.decodeTo(
+    Schema.Boolean,
+    SchemaTransformation.transform<boolean, typeof BooleanToken.Type>({
+      decode: (token) => token === "true" || token === "1" || token === "yes" || token === "on",
+      encode: (value) => (value ? "true" : "false"),
+    }),
+  ),
+);
+
+const PREFIX_OPTION_SCHEMAS = {
+  string: NonEmptyTrimmedString,
+  integer: NonEmptyTrimmedString.pipe(
+    Schema.decodeTo(Schema.FiniteFromString.check(Schema.isInt())),
+  ),
+  number: NonEmptyTrimmedString.pipe(Schema.decodeTo(Schema.FiniteFromString)),
+  boolean: PrefixBooleanSchema,
+  user: NonEmptyTrimmedString.pipe(
+    Schema.decodeTo(Schema.String, extractMentionOrId(USER_MENTION_PATTERN)),
+    Schema.decodeTo(UserId),
+  ),
+  channel: NonEmptyTrimmedString.pipe(
+    Schema.decodeTo(Schema.String, extractMentionOrId(CHANNEL_MENTION_PATTERN)),
+    Schema.decodeTo(ChannelId),
+  ),
+  role: NonEmptyTrimmedString.pipe(
+    Schema.decodeTo(Schema.String, extractMentionOrId(ROLE_MENTION_PATTERN)),
+    Schema.decodeTo(RoleId),
+  ),
+  rest: NonEmptyTrimmedString,
+} as const;
+
+export type PrefixOptionKind = keyof typeof PREFIX_OPTION_SCHEMAS;
+
+export type PrefixOptionBaseValue<K extends PrefixOptionKind> =
+  (typeof PREFIX_OPTION_SCHEMAS)[K]["Type"];
 
 export interface PrefixOptionConfig<Required extends boolean = true> {
   readonly required?: Required;
@@ -34,6 +70,8 @@ export interface PrefixOptionConfig<Required extends boolean = true> {
 
 type ResolveRequired<Required extends boolean> = boolean extends Required ? true : Required;
 
+declare const PrefixRequiredVariance: unique symbol;
+
 export interface PrefixOptionDescriptor<
   Name extends string = string,
   Kind extends PrefixOptionKind = PrefixOptionKind,
@@ -41,19 +79,14 @@ export interface PrefixOptionDescriptor<
 > {
   readonly name: Name;
   readonly kind: Kind;
-  readonly required: Required;
+  readonly required: boolean;
   readonly description: Option.Option<string>;
+  readonly [PrefixRequiredVariance]?: () => Required;
 }
 
-export type AnyPrefixOptionDescriptor =
-  | PrefixOptionDescriptor<string, "string", boolean>
-  | PrefixOptionDescriptor<string, "integer", boolean>
-  | PrefixOptionDescriptor<string, "number", boolean>
-  | PrefixOptionDescriptor<string, "boolean", boolean>
-  | PrefixOptionDescriptor<string, "user", boolean>
-  | PrefixOptionDescriptor<string, "channel", boolean>
-  | PrefixOptionDescriptor<string, "role", boolean>
-  | PrefixOptionDescriptor<string, "rest", boolean>;
+export type AnyPrefixOptionDescriptor = {
+  readonly [K in PrefixOptionKind]: PrefixOptionDescriptor<string, K, boolean>;
+}[PrefixOptionKind];
 
 export type ValidatePrefixArgs<Args extends ReadonlyArray<AnyPrefixOptionDescriptor>> =
   Args extends readonly []
@@ -72,9 +105,15 @@ export type ValidatePrefixArgs<Args extends ReadonlyArray<AnyPrefixOptionDescrip
       : Args;
 
 export type InferPrefixArgs<Args extends ReadonlyArray<AnyPrefixOptionDescriptor>> = {
-  readonly [Item in Args[number] as Item["name"]]: Item["required"] extends true
-    ? PrefixOptionBaseValue<Item["kind"]>
-    : Option.Option<PrefixOptionBaseValue<Item["kind"]>>;
+  readonly [Item in Args[number] as Item["name"]]: Item extends PrefixOptionDescriptor<
+    string,
+    infer Kind,
+    infer Required
+  >
+    ? [Required] extends [true]
+      ? PrefixOptionBaseValue<Kind>
+      : Option.Option<PrefixOptionBaseValue<Kind>>
+    : never;
 };
 
 export const validatePrefixArgs = (args: ReadonlyArray<AnyPrefixOptionDescriptor>): void => {
@@ -89,174 +128,59 @@ export const validatePrefixArgs = (args: ReadonlyArray<AnyPrefixOptionDescriptor
   }
 };
 
-const USER_MENTION_PATTERN = /^<@!?(\d+)>$/;
-const CHANNEL_MENTION_PATTERN = /^<#(\d+)>$/;
-const ROLE_MENTION_PATTERN = /^<@&(\d+)>$/;
-
-const extractMentionOrId = (pattern: RegExp) =>
-  SchemaTransformation.transform<string, string>({
-    decode: (input) => {
-      const trimmed = input.trim();
-      const match = pattern.exec(trimmed);
-
-      return match?.[1] ?? trimmed;
-    },
-    encode: (id) => id,
-  });
-
-const NonEmptyTrimmedString = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty());
-
-const PrefixStringSchema = NonEmptyTrimmedString;
-
-const PrefixNumberSchema = NonEmptyTrimmedString.pipe(Schema.decodeTo(Schema.FiniteFromString));
-
-const PrefixIntegerSchema = NonEmptyTrimmedString.pipe(
-  Schema.decodeTo(Schema.FiniteFromString.check(Schema.isInt())),
-);
-
-const BooleanToken = Schema.Literals(["true", "1", "yes", "on", "false", "0", "no", "off"]);
-
-const LowerCaseTransform = SchemaTransformation.transform<string, string>({
-  decode: (input) => input.toLowerCase(),
-  encode: (value) => value,
-});
-
-const PrefixBooleanSchema = NonEmptyTrimmedString.pipe(
-  Schema.decodeTo(Schema.String, LowerCaseTransform),
-  Schema.decodeTo(BooleanToken),
-  Schema.decodeTo(
-    Schema.Boolean,
-    SchemaTransformation.transform<boolean, typeof BooleanToken.Type>({
-      decode: (token) => token === "true" || token === "1" || token === "yes" || token === "on",
-      encode: (value) => (value ? "true" : "false"),
-    }),
-  ),
-);
-
-const PrefixUserSchema = NonEmptyTrimmedString.pipe(
-  Schema.decodeTo(Schema.String, extractMentionOrId(USER_MENTION_PATTERN)),
-  Schema.decodeTo(UserId),
-);
-
-const PrefixChannelSchema = NonEmptyTrimmedString.pipe(
-  Schema.decodeTo(Schema.String, extractMentionOrId(CHANNEL_MENTION_PATTERN)),
-  Schema.decodeTo(ChannelId),
-);
-
-const PrefixRoleSchema = NonEmptyTrimmedString.pipe(
-  Schema.decodeTo(Schema.String, extractMentionOrId(ROLE_MENTION_PATTERN)),
-  Schema.decodeTo(RoleId),
-);
-
-const decodeString = Schema.decodeUnknownEffect(PrefixStringSchema);
-const decodeInteger = Schema.decodeUnknownEffect(PrefixIntegerSchema);
-const decodeNumber = Schema.decodeUnknownEffect(PrefixNumberSchema);
-const decodeBoolean = Schema.decodeUnknownEffect(PrefixBooleanSchema);
-const decodeUser = Schema.decodeUnknownEffect(PrefixUserSchema);
-const decodeChannel = Schema.decodeUnknownEffect(PrefixChannelSchema);
-const decodeRole = Schema.decodeUnknownEffect(PrefixRoleSchema);
-
-function makeOption<
-  const Name extends string,
-  const Kind extends PrefixOptionKind,
-  const Required extends boolean = true,
->(
-  name: Name,
-  kind: Kind,
-  config?: PrefixOptionConfig<Required>,
-): PrefixOptionDescriptor<Name, Kind, ResolveRequired<Required>>;
-function makeOption(
-  name: string,
-  kind: PrefixOptionKind,
-  config?: PrefixOptionConfig<boolean>,
-): PrefixOptionDescriptor<string, PrefixOptionKind, boolean> {
-  return {
-    name,
-    kind,
-    required: config?.required ?? true,
-    description: Option.fromUndefinedOr(config?.description),
-  };
-}
+const PREFIX_OPTION_DECODERS: Readonly<
+  Record<
+    PrefixOptionKind,
+    (input: string) => Effect.Effect<PrefixOptionBaseValue<PrefixOptionKind>, Schema.SchemaError>
+  >
+> = {
+  string: Schema.decodeEffect(PREFIX_OPTION_SCHEMAS.string),
+  integer: Schema.decodeEffect(PREFIX_OPTION_SCHEMAS.integer),
+  number: Schema.decodeEffect(PREFIX_OPTION_SCHEMAS.number),
+  boolean: Schema.decodeEffect(PREFIX_OPTION_SCHEMAS.boolean),
+  user: Schema.decodeEffect(PREFIX_OPTION_SCHEMAS.user),
+  channel: Schema.decodeEffect(PREFIX_OPTION_SCHEMAS.channel),
+  role: Schema.decodeEffect(PREFIX_OPTION_SCHEMAS.role),
+  rest: Schema.decodeEffect(PREFIX_OPTION_SCHEMAS.rest),
+};
 
 export const decodePrefixOptionValue = (
   commandName: string,
   descriptor: AnyPrefixOptionDescriptor,
   raw: string,
-): Effect.Effect<PrefixOptionBaseValue<PrefixOptionKind>, PrefixArgumentError> => {
-  const mapFailure = (error: Schema.SchemaError): PrefixArgumentError =>
-    new PrefixArgumentError({
-      commandName,
-      argName: descriptor.name,
-      expected: descriptor.kind,
-      raw: Option.some(raw),
-      reason: String(error),
-    });
+): Effect.Effect<PrefixOptionBaseValue<PrefixOptionKind>, PrefixArgumentError> =>
+  PREFIX_OPTION_DECODERS[descriptor.kind](raw).pipe(
+    Effect.mapError(
+      (error) =>
+        new PrefixArgumentError({
+          commandName,
+          argName: descriptor.name,
+          expected: descriptor.kind,
+          raw: Option.some(raw),
+          reason: String(error),
+        }),
+    ),
+  );
 
-  switch (descriptor.kind) {
-    case "string":
-    case "rest":
-      return decodeString(raw).pipe(Effect.mapError(mapFailure));
-    case "integer":
-      return decodeInteger(raw).pipe(Effect.mapError(mapFailure));
-    case "number":
-      return decodeNumber(raw).pipe(Effect.mapError(mapFailure));
-    case "boolean":
-      return decodeBoolean(raw).pipe(Effect.mapError(mapFailure));
-    case "user":
-      return decodeUser(raw).pipe(Effect.mapError(mapFailure));
-    case "channel":
-      return decodeChannel(raw).pipe(Effect.mapError(mapFailure));
-    case "role":
-      return decodeRole(raw).pipe(Effect.mapError(mapFailure));
-  }
-};
+const makeOption =
+  <const Kind extends PrefixOptionKind>(kind: Kind) =>
+  <const Name extends string, const Required extends boolean = true>(
+    name: Name,
+    config?: PrefixOptionConfig<Required>,
+  ): PrefixOptionDescriptor<Name, Kind, ResolveRequired<Required>> => ({
+    name,
+    kind,
+    required: config?.required ?? true,
+    description: Option.fromUndefinedOr(config?.description),
+  });
 
 export const PrefixOption = {
-  string: <const Name extends string, const Required extends boolean = true>(
-    name: Name,
-    config?: PrefixOptionConfig<Required>,
-  ): PrefixOptionDescriptor<Name, "string", ResolveRequired<Required>> =>
-    makeOption(name, "string", config),
-
-  integer: <const Name extends string, const Required extends boolean = true>(
-    name: Name,
-    config?: PrefixOptionConfig<Required>,
-  ): PrefixOptionDescriptor<Name, "integer", ResolveRequired<Required>> =>
-    makeOption(name, "integer", config),
-
-  number: <const Name extends string, const Required extends boolean = true>(
-    name: Name,
-    config?: PrefixOptionConfig<Required>,
-  ): PrefixOptionDescriptor<Name, "number", ResolveRequired<Required>> =>
-    makeOption(name, "number", config),
-
-  boolean: <const Name extends string, const Required extends boolean = true>(
-    name: Name,
-    config?: PrefixOptionConfig<Required>,
-  ): PrefixOptionDescriptor<Name, "boolean", ResolveRequired<Required>> =>
-    makeOption(name, "boolean", config),
-
-  user: <const Name extends string, const Required extends boolean = true>(
-    name: Name,
-    config?: PrefixOptionConfig<Required>,
-  ): PrefixOptionDescriptor<Name, "user", ResolveRequired<Required>> =>
-    makeOption(name, "user", config),
-
-  channel: <const Name extends string, const Required extends boolean = true>(
-    name: Name,
-    config?: PrefixOptionConfig<Required>,
-  ): PrefixOptionDescriptor<Name, "channel", ResolveRequired<Required>> =>
-    makeOption(name, "channel", config),
-
-  role: <const Name extends string, const Required extends boolean = true>(
-    name: Name,
-    config?: PrefixOptionConfig<Required>,
-  ): PrefixOptionDescriptor<Name, "role", ResolveRequired<Required>> =>
-    makeOption(name, "role", config),
-
-  rest: <const Name extends string, const Required extends boolean = true>(
-    name: Name,
-    config?: PrefixOptionConfig<Required>,
-  ): PrefixOptionDescriptor<Name, "rest", ResolveRequired<Required>> =>
-    makeOption(name, "rest", config),
+  string: makeOption("string"),
+  integer: makeOption("integer"),
+  number: makeOption("number"),
+  boolean: makeOption("boolean"),
+  user: makeOption("user"),
+  channel: makeOption("channel"),
+  role: makeOption("role"),
+  rest: makeOption("rest"),
 } as const;
