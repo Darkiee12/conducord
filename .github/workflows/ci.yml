@@ -79,7 +79,7 @@ jobs:
           bun run build
 
       - name: Runtime smoke test (Deno)
-        run: deno run --allow-read --node-modules-dir=auto scripts/runtime-smoke.mjs
+        run: deno run --allow-read --node-modules-dir=manual scripts/runtime-smoke.mjs
 
   workerd:
     name: Cloudflare Workers (workerd)
@@ -117,9 +117,13 @@ jobs:
             import assert from "node:assert/strict";
             import { Miniflare } from "/tmp/mf-runner/node_modules/miniflare/dist/src/index.js";
             const mf = new Miniflare({
-              modules: true,
-              scriptPath: "/tmp/workerd-smoke.bundle.mjs",
-              compatibilityDate: "2025-01-01",
+              workers: [
+                {
+                  modules: true,
+                  scriptPath: "/tmp/workerd-smoke.bundle.mjs",
+                  compatibilityDate: "2025-01-01",
+                },
+              ],
             });
             try {
               const res = await mf.dispatchFetch("https://example.com/");
