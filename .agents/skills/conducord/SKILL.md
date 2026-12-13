@@ -63,6 +63,7 @@ export default Command.make({
 });
 ```
 - `triggers`: default `["slash"]`; supports `"user-menu"` (`invocation.targetUser`/`targetMember`) and `"message-menu"` (`invocation.targetMessage`).
+- `required: false` on any `CommandOption` types that field as Effect `Option.Option<T>` in `options` (unwrap with `Option.getOrElse` / `Option.match`; required options default to `required: true` and unwrap directly to `T`).
 - `autocomplete: true` on `string`/`integer`/`number` options requires a matching `autocomplete: { [optName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>> }`.
 
 ### `Action.button`, `Action.select`, `Action.modal`

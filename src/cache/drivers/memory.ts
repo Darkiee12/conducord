@@ -7,7 +7,7 @@ export interface MemoryCacheDriverOptions {
 
 interface MemoryEntry {
   readonly value: string;
-  readonly expiresAt: Option.Option<number>;
+  readonly expiresAt: number;
   readonly tags: ReadonlyArray<string>;
 }
 
@@ -28,9 +28,15 @@ export const makeMemoryCacheStore = (
     const maxEntries = resolveMaxEntries(options?.maxEntries);
     const entries = new Map<string, MemoryEntry>();
     const tagIndex = new Map<string, Set<string>>();
+    let lastKey: string | undefined = undefined;
 
-    const unlinkEntryTags = (key: string, entry: MemoryEntry): void => {
-      for (const tag of entry.tags) {
+    const unlinkEntryTags = (key: string, entry: MemoryEntry, skipTag?: string): void => {
+      const tags = entry.tags;
+      for (let i = 0; i < tags.length; i += 1) {
+        const tag = tags[i];
+        if (tag === undefined || tag === skipTag) {
+          continue;
+        }
         const indexedKeys = tagIndex.get(tag);
 
         if (indexedKeys !== undefined) {
@@ -43,12 +49,15 @@ export const makeMemoryCacheStore = (
       }
     };
 
-    const removeKey = (key: string): void => {
+    const removeKey = (key: string, skipTag?: string): void => {
       const existing = entries.get(key);
 
       if (existing !== undefined) {
         entries.delete(key);
-        unlinkEntryTags(key, existing);
+        if (lastKey === key) {
+          lastKey = undefined;
+        }
+        unlinkEntryTags(key, existing, skipTag);
       }
     };
 
@@ -64,60 +73,97 @@ export const makeMemoryCacheStore = (
       }
     };
 
+    const promoteLru = (key: string, entry: MemoryEntry): void => {
+      if (lastKey !== key) {
+        entries.delete(key);
+        entries.set(key, entry);
+        lastKey = key;
+      }
+    };
+
+    const writeEntry = (
+      key: string,
+      value: string,
+      expiresAt: number,
+      tags: ReadonlyArray<string>,
+    ): void => {
+      const uniqueTags = tags.length <= 1 ? tags : deduplicateStrings(tags);
+
+      removeKey(key);
+      evictOldestIfFull();
+
+      entries.set(key, {
+        value,
+        expiresAt,
+        tags: uniqueTags,
+      });
+      lastKey = key;
+
+      for (let i = 0; i < uniqueTags.length; i += 1) {
+        const tag = uniqueTags[i];
+        if (tag === undefined) {
+          continue;
+        }
+        const indexedKeys = tagIndex.get(tag);
+
+        if (indexedKeys !== undefined) {
+          indexedKeys.add(key);
+        } else {
+          tagIndex.set(tag, new Set([key]));
+        }
+      }
+    };
+
     const store: CacheStoreService = {
       get: (key) =>
-        Effect.gen(function* () {
+        Effect.suspend(() => {
           const entry = entries.get(key);
 
           if (entry === undefined) {
-            return Option.none();
+            return Effect.succeedNone;
           }
 
-          const now = yield* Clock.currentTimeMillis;
-
-          if (Option.isSome(entry.expiresAt) && now >= entry.expiresAt.value) {
-            removeKey(key);
-
-            return Option.none();
+          if (entry.expiresAt === Infinity) {
+            promoteLru(key, entry);
+            return Effect.succeedSome(entry.value);
           }
 
-          entries.delete(key);
-          entries.set(key, entry);
+          return Effect.map(Clock.currentTimeMillis, (now) => {
+            const current = entries.get(key);
 
-          return Option.some(entry.value);
+            if (current === undefined) {
+              return Option.none();
+            }
+
+            if (now >= current.expiresAt) {
+              removeKey(key);
+
+              return Option.none();
+            }
+
+            promoteLru(key, current);
+
+            return Option.some(current.value);
+          });
         }),
 
       set: (key, value, setOptions) =>
-        Effect.gen(function* () {
-          if (Option.isSome(setOptions.ttlMs) && setOptions.ttlMs.value <= 0) {
+        Effect.suspend(() => {
+          if (Option.isNone(setOptions.ttlMs)) {
+            writeEntry(key, value, Infinity, setOptions.tags);
+            return Effect.void;
+          }
+
+          const ttlMs = setOptions.ttlMs.value;
+
+          if (ttlMs <= 0) {
             removeKey(key);
-
-            return;
+            return Effect.void;
           }
 
-          const now = yield* Clock.currentTimeMillis;
-          const uniqueTags = deduplicateStrings(setOptions.tags);
-
-          removeKey(key);
-          evictOldestIfFull();
-
-          const expiresAt = Option.map(setOptions.ttlMs, (ms) => now + ms);
-
-          entries.set(key, {
-            value,
-            expiresAt,
-            tags: uniqueTags,
+          return Effect.map(Clock.currentTimeMillis, (now) => {
+            writeEntry(key, value, now + ttlMs, setOptions.tags);
           });
-
-          for (const tag of uniqueTags) {
-            const indexedKeys = tagIndex.get(tag);
-
-            if (indexedKeys !== undefined) {
-              indexedKeys.add(key);
-            } else {
-              tagIndex.set(tag, new Set([key]));
-            }
-          }
         }),
 
       delete: (key) =>
@@ -133,13 +179,11 @@ export const makeMemoryCacheStore = (
             return;
           }
 
-          const keysToRemove = Array.from(indexedKeys);
-
-          for (const key of keysToRemove) {
-            removeKey(key);
-          }
-
           tagIndex.delete(tag);
+
+          for (const key of indexedKeys) {
+            removeKey(key, tag);
+          }
         }),
     };
 

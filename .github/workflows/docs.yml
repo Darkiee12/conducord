@@ -6,6 +6,8 @@ on:
       - master
     paths:
       - "website/**"
+      - "src/**"
+      - ".agents/skills/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -23,6 +25,7 @@ env:
 
 jobs:
   build:
+    name: Build docs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -31,9 +34,12 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Install dependencies
+      - name: Install root dependencies (for TypeDoc source resolution)
+        run: bun install --frozen-lockfile
+
+      - name: Install docs dependencies
         working-directory: website
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Build documentation
         working-directory: website
@@ -45,6 +51,7 @@ jobs:
           path: website/dist
 
   deploy:
+    name: Deploy to GitHub Pages
     needs: build
     runs-on: ubuntu-latest
     environment:

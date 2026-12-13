@@ -11,57 +11,213 @@ hero:
     - text: Get Started
       link: /conducord/getting-started/quickstart/
       icon: right-arrow
-    - text: AI Agents (llms.txt)
-      link: /conducord/operations/ai-agents/
-      icon: document
+    - text: API Reference
+      link: /conducord/api/
+      icon: seti:json
       variant: secondary
     - text: GitHub
       link: https://github.com/Darkiee12/conducord
-      icon: external
+      icon: github
       variant: minimal
 ---
 
-import { Badge, Card, CardGrid, TabItem, Tabs } from "@astrojs/starlight/components";
+import { CardGrid, LinkCard, TabItem, Tabs } from "@astrojs/starlight/components";
+import SubpathTree from "../../components/SubpathTree.astro";
+import TypeHoverPreview from "../../components/TypeHoverPreview.astro";
 
-<Badge text="v0.4.2" variant="tip" /> <Badge text="Effect v4.2+" variant="note" /> <Badge text="Workers + Bun/Node" variant="default" />
-
-## Scaffold in Seconds
-
-<Tabs>
-  <TabItem label="Interactive">
-    ```bash
-    bunx conducord init .
-    ```
-  </TabItem>
-  <TabItem label="Bun / Node VPS">
-    ```bash
-    bunx conducord init my-bot --template vps --yes
-    ```
-  </TabItem>
-  <TabItem label="Cloudflare Worker">
-    ```bash
-    bunx conducord init my-worker-bot --template worker --yes
-    ```
-  </TabItem>
-</Tabs>
+<div class="quick-install-box">
+  <Tabs syncKey="audience">
+    <TabItem label="For humans">
+      <Tabs syncKey="pkg">
+        <TabItem label="Bun">
+          ```bash
+          bunx conducord init my-bot
+          ```
+        </TabItem>
+        <TabItem label="npm">
+          ```bash
+          npx conducord init my-bot
+          ```
+        </TabItem>
+        <TabItem label="pnpm">
+          ```bash
+          pnpm dlx conducord init my-bot
+          ```
+        </TabItem>
+        <TabItem label="Yarn">
+          ```bash
+          yarn dlx conducord init my-bot
+          ```
+        </TabItem>
+      </Tabs>
+      <p class="quick-install-note">
+        Conducord v0.4.2 &middot; Built on <code>effect</code> v4.2+ &amp; <code>effecord</code> &middot; runs on Cloudflare Workers, Bun 1.2+, and Node 22+.
+      </p>
+    </TabItem>
+    <TabItem label="For agents">
+      <Tabs syncKey="pkg">
+        <TabItem label="Bun">
+          ```bash
+          bunx skills add Darkiee12/conducord
+          ```
+        </TabItem>
+        <TabItem label="npm">
+          ```bash
+          npx skills add Darkiee12/conducord
+          ```
+        </TabItem>
+        <TabItem label="pnpm">
+          ```bash
+          pnpm dlx skills add Darkiee12/conducord
+          ```
+        </TabItem>
+        <TabItem label="Offline sync">
+          ```bash
+          bunx conducord skills sync
+          ```
+        </TabItem>
+      </Tabs>
+      <p class="quick-install-note">
+        Or point your agent directly at <a href="/conducord/llms.txt"><code>llms.txt</code></a> and{" "}
+        <a href="/conducord/llms-full.txt"><code>llms-full.txt</code></a> (includes the bundled Agent Skill).
+      </p>
+    </TabItem>
+  </Tabs>
+</div>
 
 ## Why Conducord?
 
-<CardGrid stagger>
-  <Card title="Dual-Runtime Architecture" icon="rocket">
-    Write commands, actions, and middleware once. Deploy to serverless Cloudflare Workers via
-    `WorkerHandler` or long-running Bun/Node VPS via `BotRunner` with Vite Gateway HMR.
-  </Card>
-  <Card title="Strict Discord JSX & Oxlint" icon="laptop">
-    Author classic ActionRows, Embeds, Polls, Components v2, and Modal V2 with `conducord/ui`,
-    validated statically by 10 import-aware `conducord/lint` Oxlint rules.
-  </Card>
-  <Card title="Type-Driven Builders & Errors" icon="approve-check">
-    Single-signature Effect v4 builders enforce ack policies, responder capabilities, and Discord
-    limits at compile time with readable `ConducordTypeError` diagnostics.
-  </Card>
-  <Card title="First-Party Plugin Suite" icon="puzzle">
-    Drop in `conducord/cache` (Memory/Redis), `conducord/rate-limit`, `conducord/tasks`
-    (Memory/BullMQ), `conducord/prefix` Gateway commands, and `HttpEdge` RPC dashboards.
-  </Card>
+Conducord gives you file-based routing, typed responders, strict Discord JSX, static Oxlint validation, and first-party plugins on top of Effect v4 and Effecord—without locking you into a single hosting model.
+
+<div class="feature-showcase">
+  <section class="feature-row">
+    <div class="feature-copy">
+      <h3>Write Once. Deploy to Workers or a VPS.</h3>
+      <p>
+        Author your commands, interactive actions, middleware, and plugins once. Serve them over
+        stateless HTTP on Cloudflare Workers with <code>WorkerHandler</code> or run a persistent
+        multi-shard Gateway bot on Bun/Node with <code>BotRunner</code> and Vite HMR.
+      </p>
+    </div>
+    <div class="feature-visual">
+      <Tabs>
+        <TabItem label="Cloudflare Worker">
+          ```ts {6-11}
+          import { Effect } from "effect";
+          import { WorkerHandler } from "conducord";
+          import { app } from "./app";
+
+          const builtApp = Effect.runSync(app);
+
+          const worker = WorkerHandler.make(builtApp, {
+            publicKey: (env: { DISCORD_PUBLIC_KEY: string }) =>
+              env.DISCORD_PUBLIC_KEY,
+          });
+
+          export default { fetch: worker.fetch };
+          ```
+        </TabItem>
+        <TabItem label="Bun / Node VPS">
+          ```ts {6-11}
+          import { Effect } from "effect";
+          import { BotRunner } from "conducord";
+          import { GatewayIntentBitSet } from "effecord/model/gateway";
+          import { app } from "./app";
+
+          await Effect.runPromise(
+            Effect.flatMap(app, (builtApp) =>
+              BotRunner.run(builtApp, {
+                intents: GatewayIntentBitSet.of("Guilds"),
+              }),
+            ),
+          );
+          ```
+        </TabItem>
+      </Tabs>
+    </div>
+  </section>
+
+  <section class="feature-row">
+    <div class="feature-copy">
+      <h3>Tree-Shakeable Full-Stack Subpaths</h3>
+      <p>
+        Keep Worker bundles lean by importing only what you use. Core routing, strict JSX UI,
+        Oxlint rules, <code>HttpEdge</code> RPC servers, zero-Effect browser clients, caching, rate
+        limiting, and background tasks all live under dedicated entry points.
+      </p>
+    </div>
+    <div class="feature-visual">
+      <SubpathTree />
+    </div>
+  </section>
+
+  <section class="feature-row">
+    <div class="feature-copy">
+      <h3>Compile-Time Ack Policies &amp; Readable Errors</h3>
+      <p>
+        Single-signature Effect v4 builders enforce ack policies, responder capabilities, and
+        Discord's metadata limits before your code runs—surfacing readable{" "}
+        <code>ConducordTypeError</code> diagnostics right at the offending field.
+      </p>
+    </div>
+    <div class="feature-visual">
+      <TypeHoverPreview />
+    </div>
+  </section>
+
+  <section class="feature-row">
+    <div class="feature-copy">
+      <h3>Strict Discord JSX + Static Oxlint Rules</h3>
+      <p>
+        Author classic ActionRows, Embeds, Polls, Components v2, and Modal V2 using{" "}
+        <code>conducord/ui</code> with synchronous <code>ActionLinks</code>. Ten import-aware{" "}
+        <code>conducord/lint</code> Oxlint rules catch invalid nesting, missing props, and Discord
+        limits in your editor and CI.
+      </p>
+    </div>
+    <div class="feature-visual">
+      ```tsx {5-12}
+      import { Command, InitialResponder } from "conducord";
+      import { ActionRow, Button, Message } from "conducord/ui";
+      import { ActionLinks } from "../../../conducord.actions.gen";
+
+      export default Command.make({
+        description: "Replies with Pong and an interactive button",
+        handler: () =>
+          InitialResponder.replyUi(
+            <Message content="Pong!" ephemeral>
+              <ActionRow>
+                <Button label="Say Hello" style="primary" customId={ActionLinks.hello(0)} />
+              </ActionRow>
+            </Message>,
+          ),
+      });
+      ```
+    </div>
+  </section>
+</div>
+
+## Explore the Documentation
+
+<CardGrid>
+  <LinkCard
+    title="Quickstart"
+    description="Scaffold a project, build your first command and button action, and sync to Discord."
+    href="/conducord/getting-started/quickstart/"
+  />
+  <LinkCard
+    title="Commands & Actions"
+    description="Typed slash commands, subcommand trees, autocomplete, and synchronous ActionLinks."
+    href="/conducord/core/commands/"
+  />
+  <LinkCard
+    title="JSX Components & Linting"
+    description="Build Embeds, Components v2, and Modal V2 backed by 10 static Oxlint rules."
+    href="/conducord/ui/components/"
+  />
+  <LinkCard
+    title="API Reference"
+    description="Generated TypeDoc reference across every Conducord subpath export."
+    href="/conducord/api/"
+  />
 </CardGrid>

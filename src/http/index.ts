@@ -1,12 +1,11 @@
-import type { Effect, Scope } from "effect";
-import { Context, Layer, Predicate, type Struct } from "effect";
-import type {
-  FindMyWay,
-  HttpServerError,
-  HttpServerRequest,
-  HttpServerResponse,
+import { Context, Layer, Predicate, type Effect, type Scope, type Struct } from "effect";
+import {
+  HttpRouter,
+  type FindMyWay,
+  type HttpServerError,
+  type HttpServerRequest,
+  type HttpServerResponse,
 } from "effect/http";
-import { HttpRouter } from "effect/http";
 import { Rpc, RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 import type { WebFetchExecutionContext } from "effecord/interactions";
 import {
@@ -19,6 +18,7 @@ import {
   type WorkerScheduledController,
 } from "#app";
 import { RouteCollisionError } from "#errors";
+import type { RpcEndpointSignature } from "../client/index.js";
 
 export { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -33,11 +33,7 @@ export class CloudflareExecutionContext extends Context.Service<
   WebFetchExecutionContext
 >()("conducord/CloudflareExecutionContext") {}
 
-export interface RpcEndpointSignature<Payload, Success, Error> {
-  readonly payload: Payload;
-  readonly success: Success;
-  readonly error: Error;
-}
+export type { RpcEndpointSignature };
 
 export type RpcContractEntry<R extends Rpc.Any> =
   R extends Rpc.Rpc<

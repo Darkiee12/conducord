@@ -1,5 +1,4 @@
-import { Effect, Option, Predicate, Result, type Types } from "effect";
-import { validateMessageComponents } from "effecord/builders";
+import { Effect, Option, Result, type Types } from "effect";
 import type { InteractionResponseMessageOptions } from "effecord/interactions";
 import {
   ButtonStyle,
@@ -36,7 +35,12 @@ import type {
   PartialAttachment,
   UploadFile,
 } from "effecord/rest";
-import type { UiSerializeRuntimeOptions, UiSerializerHandle } from "#bot/ui-protocol";
+import {
+  registerDefaultUiSerializer,
+  type UiSerializable,
+  type UiSerializeRuntimeOptions,
+} from "#bot/ui-protocol";
+import { validateMessageComponentsDirect } from "./validate-direct.ts";
 import { UiValidationError } from "#errors";
 import { serializeTextChildrenSync, serializeTextContentSync } from "#ui/format";
 import {
@@ -46,7 +50,6 @@ import {
   UiEmoji,
   UiNode,
   UiPart,
-  UiSerializeSymbol,
   parseEmojiIdSync,
   parseSkuIdSync,
   type ActionRowNode,
@@ -66,7 +69,6 @@ import {
   type SelectOptionNode,
   type SeparatorNode,
   type SeparatorSize,
-  type SerializedUiPayload,
   type StringSelectNode,
   type TextDisplayNode,
   type UserSelectNode,
@@ -1739,18 +1741,10 @@ const buildTopLevelComponentsSync = (
   }
 
   if (!skipComponentValidation && components.length > 0) {
-    const validation = validateMessageComponents(components);
+    const validation = validateMessageComponentsDirect(components);
 
     if (Result.isFailure(validation)) {
-      return Result.fail(
-        new UiValidationError({
-          code: "BUILDER_VALIDATION",
-          path: "components",
-          limit: Option.none(),
-          actual: Option.none(),
-          message: validation.failure.reason,
-        }),
-      );
+      return Result.fail(validation.failure);
     }
   }
 
@@ -1944,18 +1938,10 @@ export const makeComponent = (
   }
 
   if (options?.skipComponentValidation !== true) {
-    const validation = validateMessageComponents([component.success]);
+    const validation = validateMessageComponentsDirect([component.success]);
 
     if (Result.isFailure(validation)) {
-      return Effect.fail(
-        new UiValidationError({
-          code: "BUILDER_VALIDATION",
-          path: "component",
-          limit: Option.none(),
-          actual: Option.none(),
-          message: validation.failure.reason,
-        }),
-      );
+      return Effect.fail(validation.failure);
     }
   }
 
@@ -2099,39 +2085,59 @@ export const toEditWebhookMessageBody = (
 ): Effect.Effect<EditWebhookMessageResult, UiValidationError> =>
   serializeToEditResult(node, options);
 
-class NodeUiSerializer implements UiSerializerHandle {
-  readonly #node: UiNode;
+const UI_NODE_TAGS = new Set<string>([
+  "ActionRow",
+  "Button",
+  "StringSelect",
+  "StringSelectOption",
+  "UserSelect",
+  "RoleSelect",
+  "MentionableSelect",
+  "ChannelSelect",
+  "SelectDefault",
+  "TextInput",
+  "Section",
+  "TextDisplay",
+  "Thumbnail",
+  "MediaGallery",
+  "MediaGalleryItem",
+  "File",
+  "Separator",
+  "Container",
+  "Modal",
+  "Label",
+  "FileUpload",
+  "RadioGroup",
+  "RadioGroupOption",
+  "CheckboxGroup",
+  "CheckboxGroupOption",
+  "Checkbox",
+  "Message",
+  "Fragment",
+  "Embed",
+  "EmbedTitle",
+  "EmbedAuthor",
+  "EmbedField",
+  "EmbedFooter",
+  "EmbedImage",
+  "EmbedThumbnail",
+  "Poll",
+  "PollAnswer",
+  "Format",
+  "CodeBlock",
+  "Mention",
+  "Timestamp",
+]);
 
-  constructor(node: UiNode) {
-    this.#node = node;
-  }
+registerDefaultUiSerializer({
+  isSupported: (node: UiSerializable) => UI_NODE_TAGS.has(node._tag),
+  toMessage: (node: UiSerializable, options?: UiSerializeRuntimeOptions) =>
+    serializeUi(node as UiNode, options),
+  toModal: (node: UiSerializable, options?: UiSerializeRuntimeOptions) =>
+    serializeModal(node as UiNode, options),
+});
 
-  get toMessage(): Effect.Effect<SerializedUiPayload, UiValidationError> {
-    return serializeUi(this.#node);
-  }
-
-  toMessageWith(
-    options?: UiSerializeRuntimeOptions,
-  ): Effect.Effect<SerializedUiPayload, UiValidationError> {
-    return serializeUi(this.#node, options);
-  }
-
-  get toModal(): Effect.Effect<InteractionModalCallbackData, UiValidationError> {
-    return serializeModal(this.#node);
-  }
-}
-
-export const attachUiSerializer = <N extends UiNode>(node: N): N => {
-  if (Predicate.isObject(node)) {
-    Object.defineProperty(node, UiSerializeSymbol, {
-      enumerable: false,
-      configurable: false,
-      value: new NodeUiSerializer(node),
-    });
-  }
-
-  return node;
-};
+export const attachUiSerializer = <N extends UiNode>(node: N): N => node;
 
 export const Ui = {
   make: serializeUi,

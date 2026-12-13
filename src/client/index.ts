@@ -176,31 +176,27 @@ const formatRejection = (reason: PromiseRejectedResult["reason"]): string =>
 
 const callMethod = async <P, A, E>(
   options: ClientOptions,
+  fetchFn: FetchFn,
   nextId: () => string,
   method: string,
   params?: P,
 ): Promise<RpcResult<A, E>> => {
-  const fetchFn: FetchFn = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const id = nextId();
 
   const body =
     params === undefined ? { jsonrpc: "2.0", id, method } : { jsonrpc: "2.0", id, method, params };
 
-  const [settledResponse] = await Promise.allSettled([
-    resolveHeaders(options).then((headers) =>
-      fetchFn(options.url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-      }),
-    ),
-  ]);
-
-  if (settledResponse.status === "rejected") {
-    return transportError(0, formatRejection(settledResponse.reason));
+  let response: Response;
+  try {
+    const headers = await resolveHeaders(options);
+    response = await fetchFn(options.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+  } catch (reason) {
+    return transportError(0, formatRejection(reason));
   }
-
-  const response = settledResponse.value;
 
   if (!response.ok) {
     return transportError(
@@ -209,14 +205,15 @@ const callMethod = async <P, A, E>(
     );
   }
 
-  const parseJson: (text: string) => JsonRpcEnvelope<A, E> | null | undefined = JSON.parse;
-  const [settledPayload] = await Promise.allSettled([response.text().then(parseJson)]);
-
-  if (settledPayload.status === "rejected") {
-    return protocolError(-32700, formatRejection(settledPayload.reason));
+  let payload: JsonRpcEnvelope<A, E> | null | undefined;
+  try {
+    const text = await response.text();
+    payload = JSON.parse(text) as JsonRpcEnvelope<A, E> | null | undefined;
+  } catch (reason) {
+    return protocolError(-32700, formatRejection(reason));
   }
 
-  return decodeWireResponse<A, E>(settledPayload.value, id);
+  return decodeWireResponse<A, E>(payload, id);
 };
 
 interface ProxyCallable {
@@ -225,16 +222,19 @@ interface ProxyCallable {
 
 function createProxy<Contract>(
   options: ClientOptions,
+  fetchFn: FetchFn,
   nextId: () => string,
-  segments: ReadonlyArray<string>,
+  methodPath: string,
 ): ClientProxy<Contract>;
 function createProxy<Contract>(
   options: ClientOptions,
+  fetchFn: FetchFn,
   nextId: () => string,
-  segments: ReadonlyArray<string>,
+  methodPath: string,
 ): ClientProxy<Contract> | ProxyCallable {
+  const children = new Map<string, ClientProxy<Contract> | ProxyCallable>();
   const target: ProxyCallable = (payload) =>
-    callMethod(options, nextId, segments.join("."), payload);
+    callMethod(options, fetchFn, nextId, methodPath, payload);
 
   return new Proxy(target, {
     get(_target, prop) {
@@ -246,13 +246,24 @@ function createProxy<Contract>(
         return undefined;
       }
 
-      return createProxy(options, nextId, [...segments, prop]);
+      const cached = children.get(prop);
+      if (cached !== undefined) {
+        return cached;
+      }
+
+      const nextPath = methodPath.length === 0 ? prop : `${methodPath}.${prop}`;
+      const child = createProxy<Contract>(options, fetchFn, nextId, nextPath);
+      if (children.size < 256) {
+        children.set(prop, child);
+      }
+      return child;
     },
   });
 }
 
 export const Client = {
   make: <Contract>(options: ClientOptions): ClientProxy<Contract> => {
+    const fetchFn: FetchFn = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     let sequence = 0;
 
     const nextId = (): string => {
@@ -261,6 +272,6 @@ export const Client = {
       return String(sequence);
     };
 
-    return createProxy<Contract>(options, nextId, []);
+    return createProxy<Contract>(options, fetchFn, nextId, "");
   },
 } as const;

@@ -1,0 +1,141 @@
+---
+import { Icon } from "@astrojs/starlight/components";
+---
+
+<starlight-theme-select>
+  <button
+    type="button"
+    class="theme-toggle"
+    data-theme-mode="auto"
+    aria-label="Color theme: Auto. Click to switch theme."
+    title="Theme: Auto (click to switch)"
+  >
+    <span class="theme-icons" aria-hidden="true">
+      <Icon name="moon" class="sl-theme-icon sl-theme-icon-dark" />
+      <Icon name="sun" class="sl-theme-icon sl-theme-icon-light" />
+      <Icon name="laptop" class="sl-theme-icon sl-theme-icon-auto" />
+    </span>
+  </button>
+</starlight-theme-select>
+
+<script
+  is:inline
+  set:html={`(() => {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem("starlight-theme") : null;
+    const mode = raw === "dark" || raw === "light" ? raw : "auto";
+    const labels = { dark: "Dark", light: "Light", auto: "Auto" };
+    document.querySelectorAll("starlight-theme-select .theme-toggle").forEach((btn) => {
+      btn.setAttribute("data-theme-mode", mode);
+      btn.setAttribute("title", "Theme: " + labels[mode] + " (click to switch)");
+      btn.setAttribute("aria-label", "Color theme: " + labels[mode] + ". Click to switch theme.");
+    });
+  })();`}
+/>
+
+<style>
+  @layer starlight.components {
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 2.25rem;
+      height: 2.25rem;
+      padding: 0;
+      border: none;
+      border-radius: 0.45rem;
+      background-color: transparent;
+      color: var(--sl-color-gray-1);
+      cursor: pointer;
+      transition: color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .theme-toggle:hover {
+      color: var(--cc-accent, var(--sl-color-white));
+      background-color: var(--cc-hover-bg, var(--sl-color-gray-6));
+    }
+
+    .theme-toggle:focus-visible {
+      outline: 2px solid var(--cc-accent, var(--sl-color-accent));
+      outline-offset: 2px;
+    }
+
+    .theme-icons {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .theme-toggle :global(.sl-theme-icon) {
+      width: 1.35rem;
+      height: 1.35rem;
+      display: none;
+    }
+
+    .theme-toggle[data-theme-mode="dark"] :global(.sl-theme-icon-dark),
+    .theme-toggle[data-theme-mode="light"] :global(.sl-theme-icon-light),
+    .theme-toggle[data-theme-mode="auto"] :global(.sl-theme-icon-auto) {
+      display: block;
+    }
+  }
+</style>
+
+<script>
+  type Theme = "dark" | "light" | "auto";
+
+  const storageKey = "starlight-theme";
+  const cycleOrder: ReadonlyArray<Theme> = ["dark", "light", "auto"];
+  const labels: Record<Theme, string> = {
+    dark: "Dark",
+    light: "Light",
+    auto: "Auto",
+  };
+
+  const parseTheme = (theme: unknown): Theme =>
+    theme === "dark" || theme === "light" || theme === "auto" ? theme : "auto";
+
+  const loadTheme = (): Theme =>
+    parseTheme(typeof localStorage !== "undefined" && localStorage.getItem(storageKey));
+
+  const storeTheme = (theme: Theme): void => {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(storageKey, theme === "light" || theme === "dark" ? theme : "");
+    }
+  };
+
+  const getPreferredColorScheme = (): "light" | "dark" =>
+    matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+
+  const nextTheme = (current: Theme): Theme => {
+    const idx = cycleOrder.indexOf(current);
+    return cycleOrder[(idx + 1) % cycleOrder.length] ?? "auto";
+  };
+
+  const onThemeChange = (theme: Theme): void => {
+    document
+      .querySelectorAll<HTMLButtonElement>("starlight-theme-select .theme-toggle")
+      .forEach((btn) => {
+        btn.setAttribute("data-theme-mode", theme);
+        btn.setAttribute("title", `Theme: ${labels[theme]} (click to switch)`);
+        btn.setAttribute("aria-label", `Color theme: ${labels[theme]}. Click to switch theme.`);
+      });
+    document.documentElement.dataset.theme =
+      theme === "auto" ? getPreferredColorScheme() : theme;
+    storeTheme(theme);
+  };
+
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+    if (loadTheme() === "auto") onThemeChange("auto");
+  });
+
+  class StarlightThemeSelect extends HTMLElement {
+    constructor() {
+      super();
+      onThemeChange(loadTheme());
+      this.querySelector<HTMLButtonElement>(".theme-toggle")?.addEventListener("click", () => {
+        onThemeChange(nextTheme(loadTheme()));
+      });
+    }
+  }
+
+  customElements.define("starlight-theme-select", StarlightThemeSelect);
+</script>

@@ -1,4 +1,14 @@
-import { Array as Arr, Brand, Data, Effect, type Layer, Match, Option, Schema } from "effect";
+import {
+  Context,
+  Array as Arr,
+  Brand,
+  Data,
+  Effect,
+  type Layer,
+  Match,
+  Option,
+  Schema,
+} from "effect";
 import { ModalFields } from "effecord/interactions";
 import type { ChannelId } from "effecord/model/channel";
 import type {
@@ -29,7 +39,7 @@ import {
 import {
   CustomId,
   encodeCustomId,
-  hashRoutePath,
+  hashRoutePathSync,
   type ButtonCustomId,
   type ModalCustomId,
   type SelectCustomId,
@@ -148,7 +158,7 @@ export interface ActionRouteDefinition<
   readonly execute: (
     invocation: Invocation,
     rawParams: ReadonlyArray<string>,
-    responders: Layer.Layer<AllResponders>,
+    responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ) => Effect.Effect<void, E | CustomIdDecodeError | StaleInteractionError, R>;
 }
 
@@ -362,10 +372,20 @@ export interface ModalActionMakeOptions<
 
 interface ActionPathState {
   current: string;
+  cachedPath: string | undefined;
+  cachedKey: string | undefined;
   readonly isExplicit: boolean;
   readonly explicitId: Option.Option<string>;
   readonly encodeParams: ActionParamEncoder;
 }
+
+const provideResponders = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
+): Effect.Effect<A, E, Exclude<R, AllResponders>> =>
+  Context.isContext(responders)
+    ? Effect.provideContext(effect, responders)
+    : Effect.provide(effect, responders);
 
 const actionPathStates = new WeakMap<object, ActionPathState>();
 const explicitActionRouteKeys = new Map<string, string>();
@@ -413,16 +433,23 @@ function makeActionLink(
   };
 }
 
+const resolveHashedRouteKeySync = (pathState: ActionPathState): string => {
+  if (pathState.cachedPath === pathState.current && pathState.cachedKey !== undefined) {
+    return pathState.cachedKey;
+  }
+  const hashed = hashRoutePathSync(pathState.current);
+  pathState.cachedPath = pathState.current;
+  pathState.cachedKey = hashed;
+  return hashed;
+};
+
 const makeActionRouteKey = (
   id: Option.Option<string>,
   pathState: ActionPathState,
 ): Effect.Effect<string> =>
-  Effect.suspend(() =>
-    Option.match(id, {
-      onNone: () => hashRoutePath(pathState.current),
-      onSome: (explicitId) => Effect.succeed(explicitId),
-    }),
-  );
+  Option.isSome(id)
+    ? Effect.succeed(id.value)
+    : Effect.sync(() => resolveHashedRouteKeySync(pathState));
 
 const bindActionPath = <const T extends { readonly kind: string }>(route: T, path: string): T => {
   const state = actionPathStates.get(route);
@@ -503,6 +530,8 @@ function makeButtonAction<
 
   const pathState: ActionPathState = {
     current: routePath,
+    cachedPath: undefined,
+    cachedKey: undefined,
     isExplicit: config.routePath !== undefined || config.id !== undefined,
     explicitId: id,
     encodeParams: (params) => encodeRawActionParams(paramCodecs, params),
@@ -524,7 +553,7 @@ function makeButtonAction<
   const execute = (
     invocation: Invocation,
     rawParams: ReadonlyArray<string>,
-    responders: Layer.Layer<AllResponders>,
+    responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ): Effect.Effect<
     void,
     E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,
@@ -553,10 +582,10 @@ function makeButtonAction<
     });
 
     if (partitioned.postAck.length === 0) {
-      return Effect.provide(terminal, responders);
+      return provideResponders(terminal, responders);
     }
 
-    return Effect.provide(
+    return provideResponders(
       runMiddlewareChain<
         Invocation,
         E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,
@@ -647,6 +676,8 @@ function makeSelectAction<
 
   const pathState: ActionPathState = {
     current: routePath,
+    cachedPath: undefined,
+    cachedKey: undefined,
     isExplicit: config.routePath !== undefined || config.id !== undefined,
     explicitId: id,
     encodeParams: (params) => encodeRawActionParams(paramCodecs, params),
@@ -668,7 +699,7 @@ function makeSelectAction<
   const execute = (
     invocation: Invocation,
     rawParams: ReadonlyArray<string>,
-    responders: Layer.Layer<AllResponders>,
+    responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ): Effect.Effect<
     void,
     E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,
@@ -701,10 +732,10 @@ function makeSelectAction<
     });
 
     if (partitioned.postAck.length === 0) {
-      return Effect.provide(terminal, responders);
+      return provideResponders(terminal, responders);
     }
 
-    return Effect.provide(
+    return provideResponders(
       runMiddlewareChain<
         Invocation,
         E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,
@@ -797,6 +828,8 @@ function makeModalAction<
 
   const pathState: ActionPathState = {
     current: routePath,
+    cachedPath: undefined,
+    cachedKey: undefined,
     isExplicit: config.routePath !== undefined || config.id !== undefined,
     explicitId: id,
     encodeParams: (params) => encodeRawActionParams(paramCodecs, params),
@@ -818,7 +851,7 @@ function makeModalAction<
   const execute = (
     invocation: Invocation,
     rawParams: ReadonlyArray<string>,
-    responders: Layer.Layer<AllResponders>,
+    responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ): Effect.Effect<
     void,
     E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,
@@ -854,10 +887,10 @@ function makeModalAction<
     });
 
     if (partitioned.postAck.length === 0) {
-      return Effect.provide(terminal, responders);
+      return provideResponders(terminal, responders);
     }
 
-    return Effect.provide(
+    return provideResponders(
       runMiddlewareChain<
         Invocation,
         E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,

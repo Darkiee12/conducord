@@ -9,7 +9,12 @@ import {
   type UploadFile,
 } from "effecord/rest";
 import { DEFAULT_ALLOWED_MENTIONS, type AllowedMentionsPolicy } from "#bot/responders";
-import { UiSerializeSymbol, type SerializedUiPayload, type UiSerializable } from "#bot/ui-protocol";
+import {
+  getDefaultUiSerializer,
+  UiSerializeSymbol,
+  type SerializedUiPayload,
+  type UiSerializable,
+} from "#bot/ui-protocol";
 import { UiValidationError } from "#errors";
 import { PrefixResponderError, type PrefixResponderOperation } from "./errors.js";
 import type { PrefixMessage } from "./types.js";
@@ -117,20 +122,25 @@ const serializeUiForPrefix = (
   node: UiSerializable,
 ): Effect.Effect<SerializedUiPayload, UiValidationError> => {
   const serializer = node[UiSerializeSymbol];
+  const serializeEffect =
+    serializer !== undefined
+      ? serializer.toMessage
+      : (() => {
+          const fallback = getDefaultUiSerializer();
+          return fallback !== undefined && fallback.isSupported(node)
+            ? fallback.toMessage(node)
+            : Effect.fail(
+                new UiValidationError({
+                  code: "BUILDER_VALIDATION",
+                  path: "root",
+                  limit: Option.none(),
+                  actual: Option.none(),
+                  message: "Expected a Conducord UI element created with conducord/ui.",
+                }),
+              );
+        })();
 
-  if (serializer === undefined) {
-    return Effect.fail(
-      new UiValidationError({
-        code: "BUILDER_VALIDATION",
-        path: "root",
-        limit: Option.none(),
-        actual: Option.none(),
-        message: "Expected a Conducord UI element created with conducord/ui.",
-      }),
-    );
-  }
-
-  return serializer.toMessage.pipe(
+  return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {
       attributes: {
         "conducord.ui.operation": "prefix.replyUi",

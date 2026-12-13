@@ -31,12 +31,36 @@ export interface UiSerializerHandle {
     options?: UiSerializeRuntimeOptions,
   ) => Effect.Effect<SerializedUiPayload, UiValidationError>;
   readonly toModal: Effect.Effect<InteractionModalCallbackData, UiValidationError>;
+  readonly toModalWith?: (
+    options?: UiSerializeRuntimeOptions,
+  ) => Effect.Effect<InteractionModalCallbackData, UiValidationError>;
 }
 
 export interface UiSerializable {
   readonly _tag: string;
   readonly [UiSerializeSymbol]?: UiSerializerHandle;
 }
+
+export interface DefaultUiSerializer {
+  readonly isSupported: (node: UiSerializable) => boolean;
+  readonly toMessage: (
+    node: UiSerializable,
+    options?: UiSerializeRuntimeOptions,
+  ) => Effect.Effect<SerializedUiPayload, UiValidationError>;
+  readonly toModal: (
+    node: UiSerializable,
+    options?: UiSerializeRuntimeOptions,
+  ) => Effect.Effect<InteractionModalCallbackData, UiValidationError>;
+}
+
+let registeredDefaultUiSerializer: DefaultUiSerializer | undefined = undefined;
+
+export const registerDefaultUiSerializer = (serializer: DefaultUiSerializer): void => {
+  registeredDefaultUiSerializer = serializer;
+};
+
+export const getDefaultUiSerializer = (): DefaultUiSerializer | undefined =>
+  registeredDefaultUiSerializer;
 
 export declare const ModalFieldKindBrand: unique symbol;
 

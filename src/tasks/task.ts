@@ -139,6 +139,8 @@ const buildSchemaTask = <
   options: SchemaTaskMakeOptions<Name, A, I, PrepE, PrepR, ExecE, ExecR>,
 ): TaskDefinition<Name, A, I, PrepE | ExecE, PrepR | ExecR> => {
   const jsonCodec = Schema.fromJsonString(options.schema);
+  const encodeJson = Schema.encodeEffect(jsonCodec);
+  const decodeJson = Schema.decodeEffect(jsonCodec);
   const retryOption = Option.fromUndefinedOr(options.retry);
   const concurrencyOption = Option.fromUndefinedOr(options.concurrency);
   const prepareOption = Option.fromUndefinedOr(options.prepare);
@@ -157,7 +159,7 @@ const buildSchemaTask = <
       );
     }
 
-    return Schema.encodeEffect(jsonCodec)(value).pipe(
+    return encodeJson(value).pipe(
       Effect.asSome,
       Effect.mapError(
         (error) =>
@@ -182,7 +184,7 @@ const buildSchemaTask = <
         });
       }
 
-      const decoded = yield* Schema.decodeEffect(jsonCodec)(rawPayload.value).pipe(
+      const decoded = yield* decodeJson(rawPayload.value).pipe(
         Effect.mapError(
           (error) =>
             new TaskPayloadDecodeError({

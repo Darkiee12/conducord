@@ -29,7 +29,7 @@ export default Action.button({
   handler: ({ params: [count] }) =>
     Effect.gen(function* () {
       const nextCount = count + 1;
-      const customId = yield* ActionLinks.hello(nextCount);
+      const customId = ActionLinks.hello(nextCount);
 
       yield* UpdateResponder.updateUi(
         <Message content={`Clicked ${String(nextCount)} time(s)!`}>
@@ -44,7 +44,7 @@ export default Action.button({
 
 ## 3. Inspect the Starter Command
 
-`src/routes/bot/commands/ping.tsx` uses `ActionLinks` from `src/conducord.actions.gen.ts` to generate a branded `ButtonCustomId` without circular imports:
+`src/routes/bot/commands/ping.tsx` calls `ActionLinks.hello(0)` synchronously from `src/conducord.actions.gen.ts` to produce a branded `ButtonCustomId` without circular imports:
 
 ```tsx
 import { Effect } from "effect";
@@ -56,7 +56,7 @@ export default Command.make({
   description: "Replies with Pong and an interactive button",
   handler: () =>
     Effect.gen(function* () {
-      const customId = yield* ActionLinks.hello(0);
+      const customId = ActionLinks.hello(0);
 
       yield* InitialResponder.replyUi(
         <Message content="Pong!" ephemeral>
@@ -69,7 +69,29 @@ export default Command.make({
 });
 ```
 
-## 4. Generate Manifests & Start Dev Mode
+## 4. Provide App-Wide Services (`appLayer`)
+
+Whenever your commands or actions depend on custom Effect v4 services (database pools, repositories, or external clients), declare them with `Context.Service` and provide them via `appLayer` in `src/app.ts`:
+
+```ts
+import { Context, Layer } from "effect";
+import { Conducord } from "conducord";
+import { botRoutes } from "./conducord.bot.gen";
+
+export class GreetingStore extends Context.Service<
+  GreetingStore,
+  { readonly getGreeting: () => string }
+>()("app/GreetingStore") {}
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: Layer.sync(GreetingStore, () => ({
+    getGreeting: () => "Hello from Conducord!",
+  })),
+});
+```
+
+## 5. Generate Manifests & Start Dev Mode
 
 Run `conducord dev` to watch `src/routes/`, regenerate `conducord.bot.gen.ts`, `conducord.api.gen.ts`, and `conducord.actions.gen.ts`, and start your local runtime:
 
@@ -81,7 +103,7 @@ bunx conducord dev
 bunx conducord dev --hmr --sync-guild YOUR_DEV_GUILD_ID
 ```
 
-## 5. Sync Commands to Discord
+## 6. Sync Commands to Discord
 
 Preview or push your compiled slash commands to a guild or globally:
 

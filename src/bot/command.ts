@@ -1,4 +1,5 @@
 import {
+  Context,
   Array as Arr,
   Data,
   Effect,
@@ -241,6 +242,14 @@ export const CommandRouteScope = Schema.Literals(["leaf", "top-level"]);
 
 export type CommandRouteScope = typeof CommandRouteScope.Type;
 
+const provideResponders = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
+): Effect.Effect<A, E, Exclude<R, AllResponders>> =>
+  Context.isContext(responders)
+    ? Effect.provideContext(effect, responders)
+    : Effect.provide(effect, responders);
+
 export interface CommandRouteDefinition<
   E = never,
   R = never,
@@ -270,7 +279,7 @@ export interface CommandRouteDefinition<
   readonly toSubcommandOption: () => ApplicationCommandOption;
   readonly execute: (
     invocation: Invocation,
-    responders: Layer.Layer<AllResponders>,
+    responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ) => Effect.Effect<void, E | SlashOptionError, R>;
 }
 
@@ -367,7 +376,7 @@ export interface ResolvedSubcommandLeaf<E = never, R = never, AckR = never, Auto
   readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
   readonly execute: (
     invocation: Invocation,
-    responders: Layer.Layer<AllResponders>,
+    responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ) => Effect.Effect<void, E | SlashOptionError, R>;
 }
 
@@ -730,7 +739,7 @@ const buildCommandRoute = <
 
   const execute = (
     invocation: Invocation,
-    responders: Layer.Layer<AllResponders>,
+    responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ): Effect.Effect<void, E | AutoE | MwE | SlashOptionError, Exclude<R | MwR, AllResponders>> => {
     function narrowInvocation(inv: Invocation): InvocationForTriggers<Triggers>;
     function narrowInvocation(inv: Invocation): Invocation {
@@ -761,10 +770,10 @@ const buildCommandRoute = <
     );
 
     if (partitioned.postAck.length === 0) {
-      return Effect.provide(terminal, responders);
+      return provideResponders(terminal, responders);
     }
 
-    return Effect.provide(
+    return provideResponders(
       runMiddlewareChain<Invocation, E | AutoE | MwE | SlashOptionError, R | MwR>(
         partitioned.postAck,
         invocation,
@@ -1515,81 +1524,28 @@ function buildCommandGroupRoute<
     return [body];
   };
 
-  const resolveSubcommand = (
-    subcommandGroup: Option.Option<string>,
-    subcommand: Option.Option<string>,
-  ): Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR, GroupAutoR>> => {
-    if (Option.isNone(subcommand)) {
-      return Option.none();
-    }
+  const directLeaves = new Map<
+    string,
+    Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR, GroupAutoR>>
+  >();
+  const groupedLeaves = new Map<
+    string,
+    Map<string, Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR, GroupAutoR>>>
+  >();
 
-    const leafName = subcommand.value;
-
-    if (Option.isSome(subcommandGroup)) {
-      const groupName = subcommandGroup.value;
-
-      const matchingSubGroup = Arr.findFirst(
-        children,
-        (child): child is SubcommandGroupDefinition<GroupE, GroupR, GroupAckR, GroupAutoR> =>
-          child.kind === "SubcommandGroup" && child.name === groupName,
-      );
-
-      if (Option.isNone(matchingSubGroup)) {
-        return Option.none();
+  for (const child of children) {
+    if (child.kind === "CommandRoute") {
+      if (directLeaves.has(child.name)) {
+        continue;
       }
-
-      const subGroup = matchingSubGroup.value;
-
-      return Option.map(
-        Arr.findFirst(subGroup.subcommands, (leaf) => leaf.name === leafName),
-        (leaf) => {
-          const combinedPre: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> =
-            [...preAckMiddleware, ...subGroup.preAckMiddleware, ...leaf.preAckMiddleware];
-
-          const combinedPost: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR>> = [
-            ...postAckMiddleware,
-            ...subGroup.postAckMiddleware,
-          ];
-
-          return {
-            routeKey: `slash:${name} ${groupName} ${leafName}`,
-            leaf,
-            preAckMiddleware: combinedPre,
-            postAckMiddleware: [...combinedPost, ...leaf.postAckMiddleware],
-            autocompleteMiddleware: [
-              ...autocompleteMiddleware,
-              ...subGroup.autocompleteMiddleware,
-              ...leaf.autocompleteMiddleware,
-            ],
-            executeAutocomplete: leaf.executeAutocomplete,
-            resolveAckPolicy: leaf.resolveAckPolicy,
-            execute: (invocation, responders) =>
-              combinedPost.length === 0
-                ? leaf.execute(invocation, responders)
-                : runMiddlewareChain<Invocation, GroupE | SlashOptionError, GroupR>(
-                    combinedPost,
-                    invocation,
-                    leaf.execute(invocation, responders),
-                  ),
-          };
-        },
-      );
-    }
-
-    return Option.map(
-      Arr.findFirst(
-        children,
-        (child): child is LeafCommandRouteDefinition<GroupE, GroupR, GroupAckR, GroupAutoR> =>
-          child.kind === "CommandRoute" && child.name === leafName,
-      ),
-      (child) => {
-        const combinedPre: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> = [
-          ...preAckMiddleware,
-          ...child.preAckMiddleware,
-        ];
-
-        return {
-          routeKey: `slash:${name} ${leafName}`,
+      const combinedPre: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> = [
+        ...preAckMiddleware,
+        ...child.preAckMiddleware,
+      ];
+      directLeaves.set(
+        child.name,
+        Option.some({
+          routeKey: `slash:${name} ${child.name}`,
           leaf: child,
           preAckMiddleware: combinedPre,
           postAckMiddleware: [...postAckMiddleware, ...child.postAckMiddleware],
@@ -1604,9 +1560,70 @@ function buildCommandGroupRoute<
                   invocation,
                   child.execute(invocation, responders),
                 ),
-        };
-      },
-    );
+        }),
+      );
+    } else if (!groupedLeaves.has(child.name)) {
+      const subMap = new Map<
+        string,
+        Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR, GroupAutoR>>
+      >();
+      const combinedPost: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR>> = [
+        ...postAckMiddleware,
+        ...child.postAckMiddleware,
+      ];
+      for (const leaf of child.subcommands) {
+        if (subMap.has(leaf.name)) {
+          continue;
+        }
+        const combinedPre: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> = [
+          ...preAckMiddleware,
+          ...child.preAckMiddleware,
+          ...leaf.preAckMiddleware,
+        ];
+        subMap.set(
+          leaf.name,
+          Option.some({
+            routeKey: `slash:${name} ${child.name} ${leaf.name}`,
+            leaf,
+            preAckMiddleware: combinedPre,
+            postAckMiddleware: [...combinedPost, ...leaf.postAckMiddleware],
+            autocompleteMiddleware: [
+              ...autocompleteMiddleware,
+              ...child.autocompleteMiddleware,
+              ...leaf.autocompleteMiddleware,
+            ],
+            executeAutocomplete: leaf.executeAutocomplete,
+            resolveAckPolicy: leaf.resolveAckPolicy,
+            execute: (invocation, responders) =>
+              combinedPost.length === 0
+                ? leaf.execute(invocation, responders)
+                : runMiddlewareChain<Invocation, GroupE | SlashOptionError, GroupR>(
+                    combinedPost,
+                    invocation,
+                    leaf.execute(invocation, responders),
+                  ),
+          }),
+        );
+      }
+      groupedLeaves.set(child.name, subMap);
+    }
+  }
+
+  const resolveSubcommand = (
+    subcommandGroup: Option.Option<string>,
+    subcommand: Option.Option<string>,
+  ): Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR, GroupAutoR>> => {
+    if (Option.isNone(subcommand)) {
+      return Option.none();
+    }
+
+    const leafName = subcommand.value;
+
+    if (Option.isSome(subcommandGroup)) {
+      return groupedLeaves.get(subcommandGroup.value)?.get(leafName) ?? Option.none();
+    }
+
+    return directLeaves.get(leafName) ?? Option.none();
   };
 
   return {

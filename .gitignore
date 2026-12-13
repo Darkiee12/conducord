@@ -37,3 +37,5 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .env
 .local
 .astro
+website/src/content/docs/api/
+bench/results/

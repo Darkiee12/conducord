@@ -1,0 +1,225 @@
+---
+---
+
+<div class="vscode-preview not-content" aria-label="Editor type inspection preview">
+  <div class="vscode-tooltip">
+    <div class="vscode-tooltip-bar">
+      <span class="vscode-dot"></span>
+      <span class="vscode-dot"></span>
+      <span class="vscode-dot"></span>
+      <span class="vscode-filename">src/routes/bot/commands/ban.tsx — TypeScript Hover</span>
+    </div>
+    <pre class="vscode-sig"><code><span class="tok-kw">const</span> <span class="tok-fn">handler</span><span class="tok-punc">:</span> <span class="tok-type">Effect</span><span class="tok-punc">.</span><span class="tok-type">Effect</span><span class="tok-punc">&lt;</span>
+  <span class="tok-ok">void</span><span class="tok-punc">,</span>
+  <span class="tok-err">DiscordApiError</span> <span class="tok-punc">|</span> <span class="tok-err">GuardError</span><span class="tok-punc">,</span>
+  <span class="tok-req">DeferredResponder</span> <span class="tok-punc">|</span> <span class="tok-req">DiscordRest</span>
+<span class="tok-punc">&gt;</span></code></pre>
+    <div class="vscode-channels">
+      <span class="vscode-pill vscode-pill-ok"><strong>AckPolicy</strong> DeferEphemeral</span>
+      <span class="vscode-pill vscode-pill-err"><strong>Errors</strong> Typed &amp; catchable</span>
+      <span class="vscode-pill vscode-pill-req"><strong>Responder</strong> DeferredResponder</span>
+    </div>
+  </div>
+
+  <div class="vscode-diagnostic">
+    <div class="vscode-code-line">
+      <code><span class="tok-type">Command</span><span class="tok-punc">.</span><span class="tok-fn">make</span><span class="tok-punc">(&#123;</span> name<span class="tok-punc">:</span> <span class="tok-squiggle">"Bad Name!"</span><span class="tok-punc">,</span> description<span class="tok-punc">:</span> <span class="tok-str">"..."</span> <span class="tok-punc">&#125;)</span></code>
+    </div>
+    <div class="vscode-error-box">
+      <span class="vscode-error-badge">TS</span>
+      <span>ConducordTypeError: Slash command name must be 1–32 lowercase characters with no spaces.</span>
+    </div>
+  </div>
+</div>
+
+<style>
+  .vscode-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    font-family: var(--sl-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.8125rem;
+  }
+
+  .vscode-tooltip,
+  .vscode-diagnostic {
+    border: 1px solid var(--sl-color-hairline-light);
+    border-radius: 0.65rem;
+    background-color: var(--sl-color-gray-6);
+    overflow: hidden;
+  }
+
+  .vscode-tooltip-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.5rem 0.85rem;
+    border-bottom: 1px solid var(--sl-color-hairline-light);
+    background-color: var(--sl-color-black);
+  }
+
+  .vscode-dot {
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 9999px;
+    background-color: var(--sl-color-gray-5);
+  }
+
+  .vscode-filename {
+    margin-inline-start: 0.35rem;
+    font-family: var(--sl-font);
+    font-size: 0.75rem;
+    color: var(--sl-color-gray-3);
+  }
+
+  .vscode-sig {
+    margin: 0;
+    padding: 0.9rem 1rem;
+    overflow-x: auto;
+    line-height: 1.6;
+    background: transparent;
+    border: 0;
+  }
+
+  .vscode-sig code {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font-size: 0.8125rem;
+  }
+
+  .tok-kw {
+    color: #c084fc;
+  }
+  .tok-fn {
+    color: #818cf8;
+  }
+  .tok-type {
+    color: #e4e4e7;
+  }
+  .tok-punc {
+    color: #71717a;
+  }
+  .tok-str {
+    color: #a5b4fc;
+  }
+  .tok-ok {
+    color: #4ade80;
+  }
+  .tok-err {
+    color: #f87171;
+  }
+  .tok-req {
+    color: #38bdf8;
+  }
+
+  :root[data-theme="light"] .tok-kw {
+    color: #7e22ce;
+  }
+  :root[data-theme="light"] .tok-fn {
+    color: #4752c4;
+  }
+  :root[data-theme="light"] .tok-type {
+    color: #18181b;
+  }
+  :root[data-theme="light"] .tok-str {
+    color: #4338ca;
+  }
+  :root[data-theme="light"] .tok-ok {
+    color: #15803d;
+  }
+  :root[data-theme="light"] .tok-err {
+    color: #b91c1c;
+  }
+  :root[data-theme="light"] .tok-req {
+    color: #0369a1;
+  }
+
+  .vscode-channels {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding: 0.65rem 1rem;
+    border-top: 1px solid var(--sl-color-hairline-light);
+    background-color: var(--sl-color-black);
+    font-family: var(--sl-font);
+    font-size: 0.72rem;
+  }
+
+  .vscode-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.2rem 0.55rem;
+    border-radius: 9999px;
+    border: 1px solid var(--sl-color-hairline-light);
+    color: var(--sl-color-gray-2);
+  }
+
+  .vscode-pill-ok strong {
+    color: #4ade80;
+  }
+  .vscode-pill-err strong {
+    color: #f87171;
+  }
+  .vscode-pill-req strong {
+    color: #38bdf8;
+  }
+
+  :root[data-theme="light"] .vscode-pill-ok strong {
+    color: #15803d;
+  }
+  :root[data-theme="light"] .vscode-pill-err strong {
+    color: #b91c1c;
+  }
+  :root[data-theme="light"] .vscode-pill-req strong {
+    color: #0369a1;
+  }
+
+  .vscode-code-line {
+    padding: 0.75rem 1rem;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .vscode-code-line code {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--sl-color-gray-1);
+  }
+
+  .tok-squiggle {
+    color: #fca5a5;
+    text-decoration: underline wavy #ef4444;
+    text-underline-offset: 3px;
+  }
+
+  :root[data-theme="light"] .tok-squiggle {
+    color: #991b1b;
+    text-decoration-color: #dc2626;
+  }
+
+  .vscode-error-box {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.55rem 1rem;
+    border-top: 1px solid var(--sl-color-hairline-light);
+    background-color: rgba(239, 68, 68, 0.08);
+    color: var(--sl-color-gray-1);
+    font-family: var(--sl-font);
+    font-size: 0.78rem;
+  }
+
+  .vscode-error-badge {
+    flex-shrink: 0;
+    padding: 0.08rem 0.35rem;
+    border-radius: 0.25rem;
+    background-color: #ef4444;
+    color: #ffffff;
+    font-family: var(--sl-font-mono, ui-monospace, monospace);
+    font-size: 0.68rem;
+    font-weight: 700;
+  }
+</style>

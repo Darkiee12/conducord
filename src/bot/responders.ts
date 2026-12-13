@@ -22,7 +22,12 @@ import type {
 import type { AllowedMentions } from "effecord/model/message";
 import type { InteractionModalCallbackData, UploadFile } from "effecord/rest";
 import { UiValidationError, type AckPolicyViolationError, type ResponderError } from "#errors";
-import { UiSerializeSymbol, type SerializedUiPayload, type UiSerializable } from "#bot/ui-protocol";
+import {
+  getDefaultUiSerializer,
+  UiSerializeSymbol,
+  type SerializedUiPayload,
+  type UiSerializable,
+} from "#bot/ui-protocol";
 
 export const DEFAULT_ALLOWED_MENTIONS: AllowedMentions = { parse: [] };
 
@@ -147,29 +152,33 @@ const serializeUiMessageForResponder = (
   operation: string,
 ): Effect.Effect<SerializedUiPayload, UiValidationError> => {
   const serializer = node[UiSerializeSymbol];
+  let serializeEffect: Effect.Effect<SerializedUiPayload, UiValidationError>;
 
-  if (serializer === undefined) {
-    return Effect.fail(
-      new UiValidationError({
-        code: "BUILDER_VALIDATION",
-        path: "root",
-        limit: Option.none(),
-        actual: Option.none(),
-        message: "Expected a Conducord UI element created with conducord/ui.",
-      }),
+  if (serializer !== undefined) {
+    const toMessageWith = serializer.toMessageWith;
+    serializeEffect =
+      toMessageWith !== undefined
+        ? Effect.flatMap(ValidateUi, (validateUi) =>
+            validateUi ? serializer.toMessage : toMessageWith(SKIP_VALIDATION_OPTIONS),
+          )
+        : serializer.toMessage;
+  } else {
+    const fallback = getDefaultUiSerializer();
+    if (fallback === undefined || !fallback.isSupported(node)) {
+      return Effect.fail(
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: "root",
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Expected a Conducord UI element created with conducord/ui.",
+        }),
+      );
+    }
+    serializeEffect = Effect.flatMap(ValidateUi, (validateUi) =>
+      validateUi ? fallback.toMessage(node) : fallback.toMessage(node, SKIP_VALIDATION_OPTIONS),
     );
   }
-
-  const serializeEffect =
-    serializer.toMessageWith !== undefined
-      ? Effect.flatMap(ValidateUi, (validateUi) =>
-          validateUi
-            ? serializer.toMessage
-            : serializer.toMessageWith !== undefined
-              ? serializer.toMessageWith(SKIP_VALIDATION_OPTIONS)
-              : serializer.toMessage,
-        )
-      : serializer.toMessage;
 
   return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {
@@ -184,20 +193,35 @@ const serializeUiModalForResponder = (
   node: UiSerializable,
 ): Effect.Effect<InteractionModalCallbackData, UiValidationError> => {
   const serializer = node[UiSerializeSymbol];
+  let serializeEffect: Effect.Effect<InteractionModalCallbackData, UiValidationError>;
 
-  if (serializer === undefined) {
-    return Effect.fail(
-      new UiValidationError({
-        code: "BUILDER_VALIDATION",
-        path: "root",
-        limit: Option.none(),
-        actual: Option.none(),
-        message: "Expected a Conducord Modal element created with conducord/ui.",
-      }),
+  if (serializer !== undefined) {
+    const toModalWith = serializer.toModalWith;
+    serializeEffect =
+      toModalWith !== undefined
+        ? Effect.flatMap(ValidateUi, (validateUi) =>
+            validateUi ? serializer.toModal : toModalWith(SKIP_VALIDATION_OPTIONS),
+          )
+        : serializer.toModal;
+  } else {
+    const fallback = getDefaultUiSerializer();
+    if (fallback === undefined || !fallback.isSupported(node)) {
+      return Effect.fail(
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: "root",
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Expected a Conducord Modal element created with conducord/ui.",
+        }),
+      );
+    }
+    serializeEffect = Effect.flatMap(ValidateUi, (validateUi) =>
+      validateUi ? fallback.toModal(node) : fallback.toModal(node, SKIP_VALIDATION_OPTIONS),
     );
   }
 
-  return serializer.toModal.pipe(
+  return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {
       attributes: {
         "conducord.ui.operation": "modal",

@@ -778,6 +778,6 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
       WorkerHandler.make(app, { publicKey: "00".repeat(32) }),
     );
 
-    expect(true).toBe(true);
+    expect(needsTenantInAutocomplete.name).toBe("scopedcheck");
   });
 });

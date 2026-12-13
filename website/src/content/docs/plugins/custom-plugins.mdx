@@ -8,11 +8,16 @@ description: Bundle Discord routes, Effect Layers, middleware, typed RPC groups,
 ## Authoring a Plugin (`Plugin.make`)
 
 ```ts
-import { Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { Conducord, Plugin } from "conducord";
 import { botRoutes } from "./conducord.bot.gen";
+
+class AuditLog extends Context.Service<
+  AuditLog,
+  { readonly record: (event: string) => Effect.Effect<void> }
+>()("app/AuditLog") {}
 
 const HealthRpc = Rpc.make("healthCheck", {
   success: Schema.Struct({ ok: Schema.Boolean }),
@@ -37,11 +42,13 @@ export const healthPlugin = Plugin.make({
 export const app = Conducord.make({
   routes: botRoutes,
   plugins: [healthPlugin],
-  appLayer: Layer.empty,
+  appLayer: Layer.sync(AuditLog, () => ({
+    record: (event) => Effect.logInfo("audit", { event }),
+  })),
 });
 ```
 
-Use `Layer.scoped` with `Effect.acquireRelease` inside `layer` whenever your plugin manages connections, pools, or background fibers.
+Use `Layer.scoped` with `Effect.acquireRelease` inside `layer` (or `appLayer`) whenever your plugin or application manages connections, pools, or background fibers.
 
 ## Unified Edge Server (`HttpEdge.fromApp`)
 

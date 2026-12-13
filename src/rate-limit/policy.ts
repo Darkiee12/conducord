@@ -3,12 +3,7 @@ import { interactionUser } from "effecord/model/interaction";
 import type { RoleId } from "effecord/model/role";
 import { hasEffectivePermissions } from "effecord/util";
 import type { Invocation } from "#bot/invocation";
-import type {
-  RateLimitBypassConfig,
-  RateLimitOverride,
-  RateLimitPolicy,
-  RateLimitTarget,
-} from "./types.js";
+import type { RateLimitBypassConfig, RateLimitPolicy, RateLimitTarget } from "./types.js";
 
 export interface ResolvedRateLimitBudget {
   readonly windowMs: number;
@@ -27,31 +22,31 @@ const normalizeLimit = (rawLimit: number): number =>
   Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 0;
 
 const pickMoreFavorableBudget = (
-  current: Option.Option<ResolvedRateLimitBudget>,
+  existing: ResolvedRateLimitBudget | undefined,
   candidate: ResolvedRateLimitBudget,
-): Option.Option<ResolvedRateLimitBudget> =>
-  Option.match(current, {
-    onNone: () => Option.some(candidate),
-    onSome: (existing) => {
-      if (candidate.windowMs < existing.windowMs) {
-        return Option.some(candidate);
-      }
+): ResolvedRateLimitBudget => {
+  if (existing === undefined) {
+    return candidate;
+  }
 
-      if (candidate.windowMs > existing.windowMs) {
-        return current;
-      }
+  if (candidate.windowMs < existing.windowMs) {
+    return candidate;
+  }
 
-      if (existing.limit <= 0) {
-        return current;
-      }
+  if (candidate.windowMs > existing.windowMs) {
+    return existing;
+  }
 
-      if (candidate.limit <= 0) {
-        return Option.some(candidate);
-      }
+  if (existing.limit <= 0) {
+    return existing;
+  }
 
-      return candidate.limit > existing.limit ? Option.some(candidate) : current;
-    },
-  });
+  if (candidate.limit <= 0) {
+    return candidate;
+  }
+
+  return candidate.limit > existing.limit ? candidate : existing;
+};
 
 const memberRolesOf = (invocation: Invocation): ReadonlyArray<RoleId> =>
   Option.fromUndefinedOr(invocation.interaction.member).pipe(
@@ -69,51 +64,80 @@ const resolveBudgetForInvocation = (
   invocation: Invocation,
 ): Option.Option<ResolvedRateLimitBudget> => {
   const defaultLimit = normalizeLimit(policy.limit ?? 1);
-  const overrides = policy.overrides ?? [];
-  const userId = Option.map(interactionUser(invocation.interaction), (user) => user.id);
-  const memberRoleIds = memberRolesOf(invocation);
+  const overrides = policy.overrides;
 
-  let bestUser: Option.Option<ResolvedRateLimitBudget> = Option.none();
-  let bestRole: Option.Option<ResolvedRateLimitBudget> = Option.none();
-
-  for (const override of overrides) {
-    const windowMsOption = decodeWindowMillis(override.window);
-
-    if (Option.isNone(windowMsOption)) {
-      continue;
+  if (overrides === undefined || overrides.length === 0) {
+    const windowMsOption = decodeWindowMillis(policy.window);
+    if (Option.isNone(windowMsOption) || windowMsOption.value <= 0 || defaultLimit <= 0) {
+      return Option.none();
     }
+    return Option.some({ windowMs: windowMsOption.value, limit: defaultLimit });
+  }
 
-    const candidate: ResolvedRateLimitBudget = {
-      windowMs: windowMsOption.value,
-      limit: normalizeLimit(override.limit ?? defaultLimit),
-    };
+  const userOption = interactionUser(invocation.interaction);
+  const userId = Option.isSome(userOption) ? userOption.value.id : undefined;
+  const memberRoleIds = memberRolesOf(invocation);
+  let roleSet: Set<RoleId> | undefined = undefined;
 
-    const matched: "user" | "role" | "none" = Match.valueTags(override, {
-      User: (userOverride: Extract<RateLimitOverride, { readonly _tag: "User" }>) =>
-        Option.exists(userId, (id) => id === userOverride.userId) ? "user" : "none",
-      Role: (roleOverride: Extract<RateLimitOverride, { readonly _tag: "Role" }>) =>
-        memberRoleIds.includes(roleOverride.roleId) ? "role" : "none",
-    });
+  let bestUser: ResolvedRateLimitBudget | undefined = undefined;
+  let bestRole: ResolvedRateLimitBudget | undefined = undefined;
 
-    if (matched === "user") {
-      bestUser = pickMoreFavorableBudget(bestUser, candidate);
-    } else if (matched === "role") {
-      bestRole = pickMoreFavorableBudget(bestRole, candidate);
+  for (let i = 0; i < overrides.length; i += 1) {
+    const override = overrides[i];
+    if (override === undefined) continue;
+
+    if (override._tag === "User") {
+      if (userId === undefined || userId !== override.userId) {
+        continue;
+      }
+      const windowMsOption = decodeWindowMillis(override.window);
+      if (Option.isNone(windowMsOption)) {
+        continue;
+      }
+      bestUser = pickMoreFavorableBudget(bestUser, {
+        windowMs: windowMsOption.value,
+        limit: normalizeLimit(override.limit ?? defaultLimit),
+      });
+    } else {
+      if (memberRoleIds.length === 0) {
+        continue;
+      }
+      let hasRole: boolean;
+      if (memberRoleIds.length >= 8) {
+        if (roleSet === undefined) {
+          roleSet = new Set(memberRoleIds);
+        }
+        hasRole = roleSet.has(override.roleId);
+      } else {
+        hasRole = memberRoleIds.includes(override.roleId);
+      }
+      if (!hasRole) {
+        continue;
+      }
+      const windowMsOption = decodeWindowMillis(override.window);
+      if (Option.isNone(windowMsOption)) {
+        continue;
+      }
+      bestRole = pickMoreFavorableBudget(bestRole, {
+        windowMs: windowMsOption.value,
+        limit: normalizeLimit(override.limit ?? defaultLimit),
+      });
     }
   }
 
-  const resolvedOverride = Option.orElse(bestUser, () => bestRole);
+  const resolvedOverride = bestUser ?? bestRole;
 
-  const effectiveBudget = Option.match(resolvedOverride, {
-    onSome: (budget) => Option.some(budget),
-    onNone: () =>
-      Option.map(decodeWindowMillis(policy.window), (windowMs) => ({
-        windowMs,
-        limit: defaultLimit,
-      })),
-  });
+  if (resolvedOverride !== undefined) {
+    return resolvedOverride.windowMs > 0 && resolvedOverride.limit > 0
+      ? Option.some(resolvedOverride)
+      : Option.none();
+  }
 
-  return Option.filter(effectiveBudget, (budget) => budget.windowMs > 0 && budget.limit > 0);
+  const windowMsOption = decodeWindowMillis(policy.window);
+  if (Option.isNone(windowMsOption) || windowMsOption.value <= 0 || defaultLimit <= 0) {
+    return Option.none();
+  }
+  return Option.some({ windowMs: windowMsOption.value, limit: defaultLimit });
 };
 
 const evaluateBypass = <E, R>(

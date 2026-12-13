@@ -1,6 +1,6 @@
-import { type Duration, Effect, Option, Schema } from "effect";
+import { type Duration, Effect, LogLevel, Option, References, Schema } from "effect";
 import { CacheCodecError, type CacheStoreError } from "./errors.js";
-import { CacheStore, buildCacheKey, deduplicateStrings, resolveTtlMs } from "./store.js";
+import { CacheStore, deduplicateStrings, resolveTtlMs } from "./store.js";
 
 const INVALIDATION_CONCURRENCY = 4;
 
@@ -51,10 +51,10 @@ export interface ReadWriteCache<
 }
 
 export const invalidateTag = (tag: string): Effect.Effect<void, CacheStoreError, CacheStore> =>
-  Effect.flatMap(
-    CacheStore.useSync((store) => store),
-    (store) => store.invalidateTag(tag),
-  );
+  Effect.gen(function* () {
+    const store = yield* CacheStore;
+    return yield* store.invalidateTag(tag);
+  });
 
 export const invalidateTags = (
   tags: ReadonlyArray<string>,
@@ -65,15 +65,39 @@ export const invalidateTags = (
     return Effect.void;
   }
 
-  return Effect.flatMap(
-    CacheStore.useSync((store) => store),
-    (store) =>
-      Effect.forEach(uniqueTags, (tag) => store.invalidateTag(tag), {
-        concurrency: INVALIDATION_CONCURRENCY,
-        discard: true,
-      }),
-  );
+  return Effect.gen(function* () {
+    const store = yield* CacheStore;
+    return yield* Effect.forEach(uniqueTags, (tag) => store.invalidateTag(tag), {
+      concurrency: INVALIDATION_CONCURRENCY,
+      discard: true,
+    });
+  });
 };
+
+const buildCacheKeyPrefix = (name: string, version: string | undefined): string => {
+  const encodedName = encodeURIComponent(name);
+  return version !== undefined && version.length > 0
+    ? `${encodedName}:v=${encodeURIComponent(version)}:`
+    : `${encodedName}:`;
+};
+
+const logCacheDebug = (
+  message: string,
+  cacheName: string,
+  storageKey: string,
+  outcome: "hit" | "miss",
+): Effect.Effect<void> =>
+  Effect.flatMap(References.MinimumLogLevel, (minLevel) =>
+    LogLevel.isGreaterThanOrEqualTo("Debug", minLevel)
+      ? Effect.logDebug(message).pipe(
+          Effect.annotateLogs({
+            "cache.name": cacheName,
+            "cache.key": storageKey,
+            "cache.outcome": outcome,
+          }),
+        )
+      : Effect.void,
+  );
 
 const makeFailOpenReadCache = <K, A, I, ReadE, ReadR>(
   definition: ReadCacheDefinition<K, A, I, ReadE, ReadR, boolean>,
@@ -81,7 +105,7 @@ const makeFailOpenReadCache = <K, A, I, ReadE, ReadR>(
   const jsonSchema = Schema.fromJsonString(definition.schema);
   const decode = Schema.decodeEffect(jsonSchema);
   const encode = Schema.encodeEffect(jsonSchema);
-  const version = Option.fromUndefinedOr(definition.version);
+  const keyPrefix = buildCacheKeyPrefix(definition.name, definition.version);
   const ttlMs = resolveTtlMs(definition.ttl);
 
   return {
@@ -90,7 +114,7 @@ const makeFailOpenReadCache = <K, A, I, ReadE, ReadR>(
     get: (input) =>
       Effect.gen(function* () {
         const store = yield* CacheStore;
-        const storageKey = buildCacheKey(definition.name, definition.key(input), version);
+        const storageKey = `${keyPrefix}${encodeURIComponent(definition.key(input))}`;
 
         const cachedOption = yield* store.get(storageKey).pipe(
           Effect.catchTag("CacheStoreError", (error) =>
@@ -123,24 +147,12 @@ const makeFailOpenReadCache = <K, A, I, ReadE, ReadR>(
           );
 
           if (Option.isSome(decodedOption)) {
-            yield* Effect.logDebug("Cache hit").pipe(
-              Effect.annotateLogs({
-                "cache.name": definition.name,
-                "cache.key": storageKey,
-                "cache.outcome": "hit",
-              }),
-            );
+            yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
 
             return decodedOption.value;
           }
         } else {
-          yield* Effect.logDebug("Cache miss").pipe(
-            Effect.annotateLogs({
-              "cache.name": definition.name,
-              "cache.key": storageKey,
-              "cache.outcome": "miss",
-            }),
-          );
+          yield* logCacheDebug("Cache miss", definition.name, storageKey, "miss");
         }
 
         const freshValue = yield* definition.read(input);
@@ -182,7 +194,7 @@ const makeFailOpenReadCache = <K, A, I, ReadE, ReadR>(
     invalidate: (input) =>
       Effect.gen(function* () {
         const store = yield* CacheStore;
-        const storageKey = buildCacheKey(definition.name, definition.key(input), version);
+        const storageKey = `${keyPrefix}${encodeURIComponent(definition.key(input))}`;
 
         yield* store.delete(storageKey).pipe(
           Effect.catchTag("CacheStoreError", (error) =>
@@ -206,7 +218,7 @@ const makeStrictReadCache = <K, A, I, ReadE, ReadR>(
   const jsonSchema = Schema.fromJsonString(definition.schema);
   const decode = Schema.decodeEffect(jsonSchema);
   const encode = Schema.encodeEffect(jsonSchema);
-  const version = Option.fromUndefinedOr(definition.version);
+  const keyPrefix = buildCacheKeyPrefix(definition.name, definition.version);
   const ttlMs = resolveTtlMs(definition.ttl);
 
   return {
@@ -215,7 +227,7 @@ const makeStrictReadCache = <K, A, I, ReadE, ReadR>(
     get: (input) =>
       Effect.gen(function* () {
         const store = yield* CacheStore;
-        const storageKey = buildCacheKey(definition.name, definition.key(input), version);
+        const storageKey = `${keyPrefix}${encodeURIComponent(definition.key(input))}`;
         const cachedOption = yield* store.get(storageKey);
 
         if (Option.isSome(cachedOption)) {
@@ -231,24 +243,12 @@ const makeStrictReadCache = <K, A, I, ReadE, ReadR>(
             ),
           );
 
-          yield* Effect.logDebug("Cache hit").pipe(
-            Effect.annotateLogs({
-              "cache.name": definition.name,
-              "cache.key": storageKey,
-              "cache.outcome": "hit",
-            }),
-          );
+          yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
 
           return decoded;
         }
 
-        yield* Effect.logDebug("Cache miss").pipe(
-          Effect.annotateLogs({
-            "cache.name": definition.name,
-            "cache.key": storageKey,
-            "cache.outcome": "miss",
-          }),
-        );
+        yield* logCacheDebug("Cache miss", definition.name, storageKey, "miss");
 
         const freshValue = yield* definition.read(input);
 
@@ -273,7 +273,7 @@ const makeStrictReadCache = <K, A, I, ReadE, ReadR>(
     invalidate: (input) =>
       Effect.gen(function* () {
         const store = yield* CacheStore;
-        const storageKey = buildCacheKey(definition.name, definition.key(input), version);
+        const storageKey = `${keyPrefix}${encodeURIComponent(definition.key(input))}`;
         yield* store.delete(storageKey);
       }),
   };

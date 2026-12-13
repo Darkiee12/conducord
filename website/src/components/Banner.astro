@@ -1,0 +1,115 @@
+---
+const { banner } = Astro.locals.starlightRoute.entry.data;
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const pathname = Astro.url.pathname;
+const normalizedPath = pathname.startsWith(base) ? pathname.slice(base.length) || "/" : pathname;
+const isHome = normalizedPath === "/";
+const is404 = Astro.locals.starlightRoute.id === "404";
+const pageTitle = Astro.locals.starlightRoute.entry.data.title;
+---
+
+{banner && <div class="sl-banner" data-pagefind-ignore set:html={banner.content} />}
+
+{
+  isHome && (
+    <>
+      <div id="cc-continue-reading" class="cc-continue-reading" data-pagefind-ignore hidden>
+        <a id="cc-continue-reading-link" class="cc-continue-reading-link" href="#">
+          You were reading <span id="cc-continue-reading-title" /> last time. Continue from there?
+        </a>
+      </div>
+      <script is:inline define:vars={{ basePath: `${base}/` }}>
+        (() => {
+          try {
+            const raw = localStorage.getItem("conducord-last-read");
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            if (
+              !parsed ||
+              typeof parsed.title !== "string" ||
+              typeof parsed.url !== "string" ||
+              !parsed.title.trim() ||
+              !parsed.url.startsWith(basePath) ||
+              parsed.url === basePath
+            ) {
+              return;
+            }
+            const bar = document.getElementById("cc-continue-reading");
+            const link = document.getElementById("cc-continue-reading-link");
+            const titleEl = document.getElementById("cc-continue-reading-title");
+            if (!bar || !link || !titleEl) return;
+            titleEl.textContent = parsed.title;
+            link.setAttribute("href", parsed.url);
+            bar.hidden = false;
+          } catch {}
+        })();
+      </script>
+    </>
+  )
+}
+
+{
+  !isHome && !is404 && pageTitle && (
+    <script is:inline define:vars={{ pageTitle, pageUrl: pathname }}>
+      (() => {
+        try {
+          localStorage.setItem(
+            "conducord-last-read",
+            JSON.stringify({ title: pageTitle, url: pageUrl, updatedAt: Date.now() }),
+          );
+        } catch {}
+      })();
+    </script>
+  )
+}
+
+<style>
+  @layer starlight.core {
+    .sl-banner {
+      --__sl-banner-text: var(--sl-color-banner-text, var(--sl-color-text-invert));
+      padding: var(--sl-nav-pad-y) var(--sl-nav-pad-x);
+      background-color: var(--sl-color-banner-bg, var(--sl-color-bg-accent));
+      color: var(--__sl-banner-text);
+      line-height: var(--sl-line-height-headings);
+      text-align: center;
+      text-wrap: balance;
+      box-shadow: var(--sl-shadow-sm);
+    }
+    .sl-banner :global(a) {
+      color: var(--__sl-banner-text);
+    }
+  }
+
+  .cc-continue-reading {
+    width: 100%;
+    background-color: var(--cc-banner-bg);
+    color: var(--cc-banner-text);
+    border-bottom: 1px solid var(--cc-banner-border);
+    transition: background-color var(--cc-duration) var(--cc-ease);
+  }
+
+  .cc-continue-reading[hidden] {
+    display: none;
+  }
+
+  .cc-continue-reading:hover {
+    background-color: var(--cc-banner-bg-hover);
+  }
+
+  .cc-continue-reading-link {
+    display: block;
+    width: 100%;
+    padding: 0.45rem 1rem;
+    text-align: center;
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    font-weight: 500;
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .cc-continue-reading-link span {
+    font-weight: 700;
+  }
+</style>

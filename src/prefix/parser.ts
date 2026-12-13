@@ -35,7 +35,15 @@ export interface ParsedCommandLine {
   readonly rawArgs: ReadonlyArray<string>;
 }
 
-const isWhitespace = (char: string): boolean => char.trim().length === 0;
+const isWhitespaceCode = (code: number): boolean => {
+  if (code === 32 || (code >= 9 && code <= 13)) {
+    return true;
+  }
+  if (code < 128) {
+    return false;
+  }
+  return String.fromCharCode(code).trim().length === 0;
+};
 
 export const matchBotMention = (
   content: string,
@@ -62,9 +70,8 @@ export const matchBotMention = (
   }
 
   const afterMention = leadingTrimmed.slice(matchedPrefix.length);
-  const firstChar = afterMention[0];
 
-  if (firstChar === undefined || !isWhitespace(firstChar)) {
+  if (afterMention.length === 0 || !isWhitespaceCode(afterMention.charCodeAt(0))) {
     return Option.none();
   }
 
@@ -93,7 +100,9 @@ export const normalizePrefixes = (result: PrefixResolverResult): ReadonlyArray<s
     }
   }
 
-  nonEmpty.sort((a, b) => b.length - a.length);
+  if (nonEmpty.length > 1) {
+    nonEmpty.sort((a, b) => b.length - a.length);
+  }
 
   return nonEmpty;
 };
@@ -102,51 +111,57 @@ export const matchCustomPrefix = (
   content: string,
   result: PrefixResolverResult,
 ): Option.Option<CustomPrefixMatch> => {
-  const prefixes = normalizePrefixes(result);
+  let bestPrefix: string | undefined = undefined;
+  let bestLen = 0;
 
-  for (const prefix of prefixes) {
-    if (content.startsWith(prefix)) {
-      const rest = content.slice(prefix.length).trimStart();
-
-      if (rest.length === 0) {
-        return Option.none();
+  if (Option.isOption(result)) {
+    if (Option.isSome(result)) {
+      const prefix = result.value;
+      if (prefix.length > 0 && content.startsWith(prefix)) {
+        bestPrefix = prefix;
+        bestLen = prefix.length;
       }
-
-      return Option.some({ matchedPrefix: prefix, rest });
+    }
+  } else {
+    for (let i = 0; i < result.length; i += 1) {
+      const prefix = result[i];
+      if (prefix !== undefined && prefix.length > bestLen && content.startsWith(prefix)) {
+        bestPrefix = prefix;
+        bestLen = prefix.length;
+      }
     }
   }
 
-  return Option.none();
+  if (bestPrefix === undefined) {
+    return Option.none();
+  }
+
+  const rest = content.slice(bestLen).trimStart();
+
+  if (rest.length === 0) {
+    return Option.none();
+  }
+
+  return Option.some({ matchedPrefix: bestPrefix, rest });
 };
 
 export const tokenizeWithSpans = (input: string): ReadonlyArray<TokenSpan> => {
   const tokens: Array<TokenSpan> = [];
+  const len = input.length;
   let index = 0;
 
-  while (index < input.length) {
-    while (index < input.length) {
-      const char = input[index];
-
-      if (char === undefined || !isWhitespace(char)) {
-        break;
-      }
-
+  while (index < len) {
+    while (index < len && isWhitespaceCode(input.charCodeAt(index))) {
       index += 1;
     }
 
-    if (index >= input.length) {
+    if (index >= len) {
       break;
     }
 
     const start = index;
 
-    while (index < input.length) {
-      const char = input[index];
-
-      if (char === undefined || isWhitespace(char)) {
-        break;
-      }
-
+    while (index < len && !isWhitespaceCode(input.charCodeAt(index))) {
       index += 1;
     }
 
@@ -162,20 +177,15 @@ export const tokenizeWithSpans = (input: string): ReadonlyArray<TokenSpan> => {
 
 export const parseCommandLine = (rest: string): Option.Option<ParsedCommandLine> => {
   const trimmed = rest.trimStart();
+  const len = trimmed.length;
 
-  if (trimmed.length === 0) {
+  if (len === 0) {
     return Option.none();
   }
 
   let endOfCommand = 0;
 
-  while (endOfCommand < trimmed.length) {
-    const char = trimmed[endOfCommand];
-
-    if (char === undefined || isWhitespace(char)) {
-      break;
-    }
-
+  while (endOfCommand < len && !isWhitespaceCode(trimmed.charCodeAt(endOfCommand))) {
     endOfCommand += 1;
   }
 

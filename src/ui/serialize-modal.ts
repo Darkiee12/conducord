@@ -1,4 +1,4 @@
-import { Effect, Option, Result, Schema, type Types } from "effect";
+import { Effect, Option, Result, type Types } from "effect";
 import {
   ComponentType,
   TextInputStyle,
@@ -21,8 +21,9 @@ import {
   type TextInputComponent,
   type UserSelectComponent,
 } from "effecord/model/message";
-import { InteractionModalCallbackData } from "effecord/rest";
+import type { InteractionModalCallbackData } from "effecord/rest";
 import { UiValidationError } from "#errors";
+import { validateModalDataDirect } from "./validate-direct.ts";
 import { serializeTextChildrenSync } from "#ui/format";
 import {
   ModalControlPart,
@@ -47,9 +48,6 @@ const TEXT_INPUT_STYLES: Readonly<Record<TextInputVariant, TextInputStyle>> = {
   short: TextInputStyle.enums.Short,
   paragraph: TextInputStyle.enums.Paragraph,
 };
-
-const encodeModalData = Schema.encodeEffect(InteractionModalCallbackData);
-const decodeModalData = Schema.decodeEffect(InteractionModalCallbackData);
 
 const isFragmentNode = UiNode.$is("Fragment");
 const isSubNode = UiNode.$is("SubNode");
@@ -1054,17 +1052,11 @@ export const serializeModalNode = (
     return Effect.succeed(candidate.success);
   }
 
-  return encodeModalData(candidate.success).pipe(
-    Effect.flatMap(decodeModalData),
-    Effect.mapError(
-      (error) =>
-        new UiValidationError({
-          code: "BUILDER_VALIDATION",
-          path: "Modal",
-          limit: Option.none(),
-          actual: Option.none(),
-          message: error.message,
-        }),
-    ),
-  );
+  const validation = validateModalDataDirect(candidate.success);
+
+  if (Result.isFailure(validation)) {
+    return Effect.fail(validation.failure);
+  }
+
+  return Effect.succeed(candidate.success);
 };

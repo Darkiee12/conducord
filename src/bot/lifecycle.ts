@@ -246,28 +246,6 @@ const toEphemeralResponsePayload = (
   return InteractionResponse.ephemeral(options);
 };
 
-const lookupResolved = <A>(
-  entries: Option.Option<EffectRecord.ReadonlyRecord<string, A>>,
-  id: bigint,
-): Option.Option<A> => Option.flatMap(entries, (record) => EffectRecord.get(record, String(id)));
-
-const resolveUserParts = (resolved: Option.Option<ResolvedData>, id: bigint) => ({
-  user: lookupResolved(
-    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.users)),
-    id,
-  ),
-  member: lookupResolved(
-    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.members)),
-    id,
-  ),
-});
-
-const resolveRolePart = (resolved: Option.Option<ResolvedData>, id: bigint) =>
-  lookupResolved(
-    Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.roles)),
-    id,
-  );
-
 interface ExtractedSubcommandPath {
   readonly subcommandGroup: Option.Option<string>;
   readonly subcommand: Option.Option<string>;
@@ -335,10 +313,18 @@ const extractSubcommandPath = (
       }),
   });
 
+const lookupRecordOption = <A>(
+  record: Readonly<Record<string, A>> | undefined,
+  key: string,
+): Option.Option<A> =>
+  record !== undefined && Object.hasOwn(record, key)
+    ? Option.fromUndefinedOr(record[key])
+    : Option.none();
+
 const appendSlashOptions = (
   target: HashMap.HashMap<string, SlashOptionValue>,
   items: ReadonlyArray<ApplicationCommandInteractionDataOption>,
-  resolved: Option.Option<ResolvedData>,
+  resolvedData: ResolvedData | undefined,
 ): void => {
   for (const option of items) {
     switch (option.type) {
@@ -360,18 +346,21 @@ const appendSlashOptions = (
       case ApplicationCommandOptionType.enums.Boolean:
         HashMap.set(target, option.name, SlashOptionValue.Boolean({ value: option.value }));
         break;
-      case ApplicationCommandOptionType.enums.User:
+      case ApplicationCommandOptionType.enums.User: {
+        const key = String(option.value);
         HashMap.set(
           target,
           option.name,
           SlashOptionValue.User({
             value: {
               id: option.value,
-              ...resolveUserParts(resolved, option.value),
+              user: lookupRecordOption(resolvedData?.users, key),
+              member: lookupRecordOption(resolvedData?.members, key),
             },
           }),
         );
         break;
+      }
       case ApplicationCommandOptionType.enums.Channel:
         HashMap.set(
           target,
@@ -379,10 +368,7 @@ const appendSlashOptions = (
           SlashOptionValue.Channel({
             value: {
               id: option.value,
-              channel: lookupResolved(
-                Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.channels)),
-                option.value,
-              ),
+              channel: lookupRecordOption(resolvedData?.channels, String(option.value)),
             },
           }),
         );
@@ -394,24 +380,27 @@ const appendSlashOptions = (
           SlashOptionValue.Role({
             value: {
               id: option.value,
-              role: resolveRolePart(resolved, option.value),
+              role: lookupRecordOption(resolvedData?.roles, String(option.value)),
             },
           }),
         );
         break;
-      case ApplicationCommandOptionType.enums.Mentionable:
+      case ApplicationCommandOptionType.enums.Mentionable: {
+        const key = String(option.value);
         HashMap.set(
           target,
           option.name,
           SlashOptionValue.Mentionable({
             value: {
               id: option.value,
-              ...resolveUserParts(resolved, option.value),
-              role: resolveRolePart(resolved, option.value),
+              user: lookupRecordOption(resolvedData?.users, key),
+              member: lookupRecordOption(resolvedData?.members, key),
+              role: lookupRecordOption(resolvedData?.roles, key),
             },
           }),
         );
         break;
+      }
       case ApplicationCommandOptionType.enums.Attachment:
         HashMap.set(
           target,
@@ -419,10 +408,7 @@ const appendSlashOptions = (
           SlashOptionValue.Attachment({
             value: {
               id: option.value,
-              attachment: lookupResolved(
-                Option.flatMap(resolved, (data) => Option.fromUndefinedOr(data.attachments)),
-                option.value,
-              ),
+              attachment: lookupRecordOption(resolvedData?.attachments, String(option.value)),
             },
           }),
         );
@@ -430,7 +416,7 @@ const appendSlashOptions = (
       case ApplicationCommandOptionType.enums.SubCommand:
       case ApplicationCommandOptionType.enums.SubCommandGroup:
         if (Predicate.isNotUndefined(option.options)) {
-          appendSlashOptions(target, option.options, resolved);
+          appendSlashOptions(target, option.options, resolvedData);
         }
 
         break;
@@ -441,14 +427,16 @@ const appendSlashOptions = (
 const flattenSlashOptions = (
   options: Option.Option<ReadonlyArray<ApplicationCommandInteractionDataOption>>,
   resolved: Option.Option<ResolvedData>,
-): SlashOptionMap =>
-  Option.match(options, {
-    onNone: () => HashMap.empty(),
-    onSome: (items) =>
-      HashMap.mutate(HashMap.empty<string, SlashOptionValue>(), (mutable) => {
-        appendSlashOptions(mutable, items, resolved);
-      }),
+): SlashOptionMap => {
+  if (Option.isNone(options) || options.value.length === 0) {
+    return HashMap.empty();
+  }
+  const items = options.value;
+  const resolvedData = Option.getOrUndefined(resolved);
+  return HashMap.mutate(HashMap.empty<string, SlashOptionValue>(), (mutable) => {
+    appendSlashOptions(mutable, items, resolvedData);
   });
+};
 
 const COMMAND_TRIGGER_BY_TYPE: Record<ApplicationCommandType, Option.Option<CommandTrigger>> = {
   [ApplicationCommandType.enums.ChatInput]: Option.some("slash"),
@@ -571,28 +559,30 @@ const toImmediateDispatchResult = (
         followup: Option.none(),
       };
 
+interface ResponseSlot {
+  value: InitialResponsePayload | undefined;
+}
+
 const makeInitialResponders = (
-  responseRef: Ref.Ref<Option.Option<InitialResponsePayload>>,
+  responseSlot: ResponseSlot,
   trigger: string,
   allowUpdate: boolean,
   defaultAllowedMentions: AllowedMentionsPolicy,
 ): InitialResponderPair => {
   const setOnce = (payload: InitialResponsePayload): Effect.Effect<void, AckPolicyViolationError> =>
-    Ref.modify(responseRef, (current) =>
-      Option.isSome(current) ? [false, current] : [true, Option.some(payload)],
-    ).pipe(
-      Effect.flatMap((written) =>
-        written
-          ? Effect.void
-          : Effect.fail(
-              new AckPolicyViolationError({
-                trigger,
-                policy: "Immediate",
-                reason: "Initial interaction response was already sent.",
-              }),
-            ),
-      ),
-    );
+    Effect.suspend(() => {
+      if (responseSlot.value !== undefined) {
+        return Effect.fail(
+          new AckPolicyViolationError({
+            trigger,
+            policy: "Immediate",
+            reason: "Initial interaction response was already sent.",
+          }),
+        );
+      }
+      responseSlot.value = payload;
+      return Effect.void;
+    });
 
   return {
     initial: {
@@ -815,7 +805,7 @@ interface ResolvedRouteExecution<E, R> {
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, R>;
   readonly execute: (
-    responders: Layer.Layer<AllResponders>,
+    responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ) => Effect.Effect<void, E | LifecycleError, R>;
 }
 
@@ -1004,7 +994,7 @@ const resolveInteractionRoute = <E, R>(
         invocation,
         preAckMiddleware: route.preAckMiddleware,
         resolveAckPolicy: route.resolveAckPolicy,
-        execute: (responders: Layer.Layer<AllResponders>) =>
+        execute: (responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>) =>
           route.execute(invocation, decoded.params, responders),
       });
     }
@@ -1053,7 +1043,7 @@ const resolveInteractionRoute = <E, R>(
         invocation,
         preAckMiddleware: route.preAckMiddleware,
         resolveAckPolicy: route.resolveAckPolicy,
-        execute: (responders: Layer.Layer<AllResponders>) =>
+        execute: (responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>) =>
           route.execute(invocation, decoded.params, responders),
       });
     }
@@ -1357,31 +1347,33 @@ export const InteractionDispatcher = {
           defaultAllowedMentions,
         );
 
-        const responseRef = yield* Ref.make<Option.Option<InitialResponsePayload>>(Option.none());
-        const preAckOutcomeRef = yield* Ref.make<Option.Option<PreAckOutcome>>(Option.none());
+        const responseSlot: ResponseSlot = { value: undefined };
+        let preAckOutcome: PreAckOutcome | undefined = undefined;
 
         const phase1Terminal: Effect.Effect<void, E | LifecycleError, R> = Effect.gen(function* () {
           const capturedContext = yield* Effect.context<never>();
           const policy = yield* resolved.resolveAckPolicy(resolved.invocation);
 
-          yield* Ref.set(preAckOutcomeRef, Option.some({ policy, capturedContext }));
+          preAckOutcome = { policy, capturedContext };
 
           if (policy === "Immediate") {
             const initialResponders = makeInitialResponders(
-              responseRef,
+              responseSlot,
               resolved.trigger,
               resolved.allowUpdate,
               defaultAllowedMentions,
             );
 
-            const respondersLayer = Layer.mergeAll(
-              Layer.succeed(InitialResponder, initialResponders.initial),
-              Layer.succeed(UpdateResponder, initialResponders.update),
-              Layer.succeed(DeferredResponder, unsupportedDeferredEdit(resolved.trigger)),
-              Layer.succeed(FollowupResponder, deferredResponders.followup),
+            const respondersContext = Context.make(
+              InitialResponder,
+              initialResponders.initial,
+            ).pipe(
+              Context.add(UpdateResponder, initialResponders.update),
+              Context.add(DeferredResponder, unsupportedDeferredEdit(resolved.trigger)),
+              Context.add(FollowupResponder, deferredResponders.followup),
             );
 
-            const immediateExec = resolved.execute(respondersLayer).pipe(
+            const immediateExec = resolved.execute(respondersContext).pipe(
               Effect.withSpan("conducord.handler", {
                 attributes: { route_key: resolved.routeKey },
               }),
@@ -1460,9 +1452,7 @@ export const InteractionDispatcher = {
           return toImmediateDispatchResult(fallbackResponse.value);
         }
 
-        const outcome = yield* Ref.get(preAckOutcomeRef);
-
-        if (Option.isNone(outcome)) {
+        if (preAckOutcome === undefined) {
           return yield* new AckPolicyViolationError({
             trigger: resolved.trigger,
             policy: "Immediate",
@@ -1471,14 +1461,12 @@ export const InteractionDispatcher = {
           });
         }
 
-        const { policy, capturedContext } = outcome.value;
+        const { policy, capturedContext } = preAckOutcome;
 
         if (policy === "Immediate") {
           yield* recordImmediateMetrics;
 
-          const captured = yield* Ref.get(responseRef);
-
-          if (Option.isNone(captured)) {
+          if (responseSlot.value === undefined) {
             return yield* new AckPolicyViolationError({
               trigger: resolved.trigger,
               policy: "Immediate",
@@ -1486,25 +1474,22 @@ export const InteractionDispatcher = {
             });
           }
 
-          return toImmediateDispatchResult(captured.value);
+          return toImmediateDispatchResult(responseSlot.value);
         }
 
         const ackBody = yield* ackBodyForPolicy(policy, resolved.trigger, resolved.allowUpdate);
         const blockedInitial = unsupportedInitialResponders(resolved.trigger, policy);
 
-        const phase2RespondersLayer = Layer.mergeAll(
-          Layer.succeed(InitialResponder, blockedInitial.initial),
-          Layer.succeed(UpdateResponder, blockedInitial.update),
-          Layer.succeed(DeferredResponder, deferredResponders.deferred),
-          Layer.succeed(FollowupResponder, deferredResponders.followup),
+        const phase2RespondersContext = Context.make(InitialResponder, blockedInitial.initial).pipe(
+          Context.add(UpdateResponder, blockedInitial.update),
+          Context.add(DeferredResponder, deferredResponders.deferred),
+          Context.add(FollowupResponder, deferredResponders.followup),
         );
 
-        const phase2ContextLayer = Layer.succeedContext(
-          Context.omit(Tracer.ParentSpan)(capturedContext),
-        );
+        const phase2Context = Context.omit(Tracer.ParentSpan)(capturedContext);
 
         const phase2Terminal = (): Effect.Effect<void, E | LifecycleError, R> => {
-          const exec = resolved.execute(phase2RespondersLayer).pipe(
+          const exec = resolved.execute(phase2RespondersContext).pipe(
             Effect.withSpan("conducord.handler", {
               attributes: { route_key: resolved.routeKey },
             }),
@@ -1570,7 +1555,7 @@ export const InteractionDispatcher = {
               ack_policy: policy,
             },
           }),
-          Effect.provide(phase2ContextLayer),
+          Effect.provide(phase2Context),
         );
 
         return {

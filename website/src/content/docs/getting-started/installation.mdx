@@ -3,36 +3,83 @@ title: Installation
 description: Install Conducord v0.4.2, configure TypeScript JSX, and enable static Oxlint rules.
 ---
 
+import { TabItem, Tabs } from "@astrojs/starlight/components";
+
 ## Requirements
 
 - **Runtime**: Bun `>= 1.2` or Node.js `>= 22` (or Cloudflare Workers `workerd` for HTTP-only edge deployments)
 - **Effect**: `effect` `^4.2.0` (peer dependency)
+- **Effecord**: `effecord` `^0.1.0` (bundled as a direct dependency of `conducord`; install explicitly if you import `effecord/*` subpaths directly under strict package managers such as pnpm)
 - **Optional peers**:
   - `vite` (`^7.0.0 || ^8.0.0`) for Gateway HMR (`conducord dev --hmr`)
   - `bullmq` (`^5.0.0 || ^6.0.0`) for durable Redis-backed background tasks (`conducord/tasks/bullmq`)
 
 ## Scaffold a New Project
 
-The fastest way to start is with `conducord init`, which creates a complete project structure, installs configuration files, and runs initial route codegen:
+The fastest way to start is with `conducord init`, which creates a complete project structure, installs configuration files (`.oxlintrc.json`, `AGENTS.md`, `.agents/skills/conducord/`), and runs initial route codegen:
 
-```bash
-# Interactive template picker (VPS or Cloudflare Worker)
-bunx conducord init my-bot
+<Tabs syncKey="pkg">
+  <TabItem label="Bun">
+    ```bash
+    # Interactive template picker (VPS or Cloudflare Worker)
+    bunx conducord init my-bot
 
-# Non-interactive VPS (Gateway) project
-bunx conducord init my-bot --template vps --yes
+    # Non-interactive VPS (Gateway) project
+    bunx conducord init my-bot --template vps --yes
 
-# Non-interactive Cloudflare Worker (HTTP interactions) project
-bunx conducord init my-worker-bot --template worker --yes
-```
+    # Non-interactive Cloudflare Worker (HTTP interactions) project
+    bunx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+  <TabItem label="npm">
+    ```bash
+    npx conducord init my-bot
+    npx conducord init my-bot --template vps --yes
+    npx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+  <TabItem label="pnpm">
+    ```bash
+    pnpm dlx conducord init my-bot
+    pnpm dlx conducord init my-bot --template vps --yes
+    pnpm dlx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+  <TabItem label="Yarn">
+    ```bash
+    yarn dlx conducord init my-bot
+    yarn dlx conducord init my-bot --template vps --yes
+    yarn dlx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+</Tabs>
 
 ## Manual Installation
 
 To add Conducord to an existing project:
 
-```bash
-bun add conducord effect
-```
+<Tabs syncKey="pkg">
+  <TabItem label="Bun">
+    ```bash
+    bun add conducord effect effecord
+    ```
+  </TabItem>
+  <TabItem label="npm">
+    ```bash
+    npm install conducord effect effecord
+    ```
+  </TabItem>
+  <TabItem label="pnpm">
+    ```bash
+    pnpm add conducord effect effecord
+    ```
+  </TabItem>
+  <TabItem label="Yarn">
+    ```bash
+    yarn add conducord effect effecord
+    ```
+  </TabItem>
+</Tabs>
 
 ### TypeScript JSX Configuration
 

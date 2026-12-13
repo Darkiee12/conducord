@@ -1,15 +1,4 @@
-import {
-  Clock,
-  Context,
-  Duration,
-  Effect,
-  HashMap,
-  Layer,
-  Option,
-  Ref,
-  Schedule,
-  type Scope,
-} from "effect";
+import { Clock, Context, Duration, Effect, Layer, Option, Schedule, type Scope } from "effect";
 import type { RateLimitStoreError } from "./errors.js";
 import { RateLimitResult } from "./types.js";
 
@@ -34,8 +23,8 @@ export interface RateLimitStoreService {
 }
 
 interface FixedWindowEntry {
-  readonly count: number;
-  readonly resetAtMs: number;
+  count: number;
+  resetAtMs: number;
 }
 
 const normalizeCapacity = (maxCapacity: number | undefined): number => {
@@ -46,24 +35,42 @@ const normalizeCapacity = (maxCapacity: number | undefined): number => {
   return Math.max(1, Math.floor(maxCapacity));
 };
 
-const sweepExpiredEntries = (
-  entries: HashMap.HashMap<string, FixedWindowEntry>,
-  now: number,
-): HashMap.HashMap<string, FixedWindowEntry> =>
-  HashMap.filter(entries, (entry) => entry.resetAtMs > now);
+const sweepExpiredInPlace = (entries: Map<string, FixedWindowEntry>, now: number): void => {
+  for (const [entryKey, entryValue] of entries) {
+    if (entryValue.resetAtMs <= now) {
+      entries.delete(entryKey);
+    }
+  }
+};
 
-const evictOldestBatch = (
-  entries: HashMap.HashMap<string, FixedWindowEntry>,
+const evictOldestBatchInPlace = (
+  entries: Map<string, FixedWindowEntry>,
   maxCapacity: number,
   protectedKey: string,
-): HashMap.HashMap<string, FixedWindowEntry> => {
-  const currentSize = HashMap.size(entries);
+): void => {
+  const currentSize = entries.size;
 
   if (currentSize <= maxCapacity) {
-    return entries;
+    return;
   }
 
   const batchTarget = Math.max(currentSize - maxCapacity, Math.ceil(maxCapacity * 0.1));
+
+  if (batchTarget === 1) {
+    let oldestKey: string | undefined = undefined;
+    let oldestReset = Infinity;
+    for (const [entryKey, entryValue] of entries) {
+      if (entryKey !== protectedKey && entryValue.resetAtMs < oldestReset) {
+        oldestReset = entryValue.resetAtMs;
+        oldestKey = entryKey;
+      }
+    }
+    if (oldestKey !== undefined) {
+      entries.delete(oldestKey);
+    }
+    return;
+  }
+
   const candidates: Array<readonly [string, number]> = [];
 
   for (const [entryKey, entryValue] of entries) {
@@ -74,18 +81,15 @@ const evictOldestBatch = (
 
   candidates.sort((left, right) => left[1] - right[1]);
 
-  let next = entries;
   const evictCount = Math.min(batchTarget, candidates.length);
 
   for (let index = 0; index < evictCount; index += 1) {
     const candidate = candidates[index];
 
     if (candidate !== undefined) {
-      next = HashMap.remove(next, candidate[0]);
+      entries.delete(candidate[0]);
     }
   }
-
-  return next;
 };
 
 const buildMemoryStore = (
@@ -93,12 +97,10 @@ const buildMemoryStore = (
 ): Effect.Effect<RateLimitStoreService, never, Scope.Scope> =>
   Effect.gen(function* () {
     const maxCapacity = normalizeCapacity(options?.maxCapacity);
-    const storeRef = yield* Ref.make(HashMap.empty<string, FixedWindowEntry>());
+    const entries = new Map<string, FixedWindowEntry>();
 
-    const sweep = Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-
-      yield* Ref.update(storeRef, (entries) => sweepExpiredEntries(entries, now));
+    const sweep = Effect.map(Clock.currentTimeMillis, (now) => {
+      sweepExpiredInPlace(entries, now);
     });
 
     if (options?.sweepInterval !== undefined) {
@@ -124,9 +126,7 @@ const buildMemoryStore = (
       rawLimit: number,
       windowMs: number,
     ): Effect.Effect<RateLimitResult> =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-
+      Effect.map(Clock.currentTimeMillis, (now): RateLimitResult => {
         if (!Number.isFinite(rawLimit) || !Number.isFinite(windowMs)) {
           return RateLimitResult.Allowed({
             limit: 0,
@@ -145,69 +145,54 @@ const buildMemoryStore = (
           });
         }
 
-        return yield* Ref.modify(
-          storeRef,
-          (entries): [RateLimitResult, HashMap.HashMap<string, FixedWindowEntry>] => {
-            const existing = HashMap.get(entries, key);
+        const existing = entries.get(key);
 
-            if (Option.isSome(existing) && existing.value.resetAtMs > now) {
-              if (existing.value.count >= limit) {
-                return [
-                  RateLimitResult.Limited({
-                    limit,
-                    remaining: 0,
-                    retryAfterMs: existing.value.resetAtMs - now,
-                    resetAtMs: existing.value.resetAtMs,
-                  }),
-                  entries,
-                ];
-              }
-
-              const nextCount = existing.value.count + 1;
-
-              const nextEntries = HashMap.set(entries, key, {
-                count: nextCount,
-                resetAtMs: existing.value.resetAtMs,
-              });
-
-              return [
-                RateLimitResult.Allowed({
-                  limit,
-                  remaining: limit - nextCount,
-                  resetAtMs: existing.value.resetAtMs,
-                }),
-                nextEntries,
-              ];
-            }
-
-            const resetAtMs = now + windowMs;
-
-            let nextEntries = HashMap.set(entries, key, {
-              count: 1,
-              resetAtMs,
+        if (existing !== undefined && existing.resetAtMs > now) {
+          if (existing.count >= limit) {
+            return RateLimitResult.Limited({
+              limit,
+              remaining: 0,
+              retryAfterMs: existing.resetAtMs - now,
+              resetAtMs: existing.resetAtMs,
             });
+          }
 
-            if (HashMap.size(nextEntries) > maxCapacity) {
-              nextEntries = sweepExpiredEntries(nextEntries, now);
-              nextEntries = evictOldestBatch(nextEntries, maxCapacity, key);
-            }
+          const nextCount = existing.count + 1;
+          existing.count = nextCount;
 
-            return [
-              RateLimitResult.Allowed({
-                limit,
-                remaining: Math.max(0, limit - 1),
-                resetAtMs,
-              }),
-              nextEntries,
-            ];
-          },
-        );
+          return RateLimitResult.Allowed({
+            limit,
+            remaining: limit - nextCount,
+            resetAtMs: existing.resetAtMs,
+          });
+        }
+
+        const resetAtMs = now + windowMs;
+
+        if (existing !== undefined) {
+          existing.count = 1;
+          existing.resetAtMs = resetAtMs;
+        } else {
+          entries.set(key, {
+            count: 1,
+            resetAtMs,
+          });
+
+          if (entries.size > maxCapacity) {
+            sweepExpiredInPlace(entries, now);
+            evictOldestBatchInPlace(entries, maxCapacity, key);
+          }
+        }
+
+        return RateLimitResult.Allowed({
+          limit,
+          remaining: Math.max(0, limit - 1),
+          resetAtMs,
+        });
       });
 
     const peek = (key: string, rawLimit: number): Effect.Effect<RateLimitResult> =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-
+      Effect.map(Clock.currentTimeMillis, (now): RateLimitResult => {
         if (!Number.isFinite(rawLimit)) {
           return RateLimitResult.Allowed({
             limit: 0,
@@ -226,10 +211,9 @@ const buildMemoryStore = (
           });
         }
 
-        const entries = yield* Ref.get(storeRef);
-        const existing = HashMap.get(entries, key);
+        const existing = entries.get(key);
 
-        if (Option.isNone(existing) || existing.value.resetAtMs <= now) {
+        if (existing === undefined || existing.resetAtMs <= now) {
           return RateLimitResult.Allowed({
             limit,
             remaining: limit,
@@ -237,24 +221,26 @@ const buildMemoryStore = (
           });
         }
 
-        if (existing.value.count >= limit) {
+        if (existing.count >= limit) {
           return RateLimitResult.Limited({
             limit,
             remaining: 0,
-            retryAfterMs: existing.value.resetAtMs - now,
-            resetAtMs: existing.value.resetAtMs,
+            retryAfterMs: existing.resetAtMs - now,
+            resetAtMs: existing.resetAtMs,
           });
         }
 
         return RateLimitResult.Allowed({
           limit,
-          remaining: limit - existing.value.count,
-          resetAtMs: existing.value.resetAtMs,
+          remaining: limit - existing.count,
+          resetAtMs: existing.resetAtMs,
         });
       });
 
     const reset = (key: string): Effect.Effect<void> =>
-      Ref.update(storeRef, (entries) => HashMap.remove(entries, key));
+      Effect.sync(() => {
+        entries.delete(key);
+      });
 
     return {
       consume,

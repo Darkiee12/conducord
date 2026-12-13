@@ -37,11 +37,18 @@ export default Command.make({
   handler: ({ options }) =>
     Effect.gen(function* () {
       const deferred = yield* DeferredResponder;
+      const limit = Option.getOrElse(options.limit, () => 10);
       const words = options.topic.trim().split(/\s+/).filter(Boolean).length;
-      yield* deferred.editReply(`Word count: ${String(words)}`);
+      yield* deferred.editReply(`Word count: ${String(words)} (limit ${String(limit)})`);
     }),
 });
 ```
+
+### Optional Options & Snowflake Types
+
+- **Optional options use `Option<T>`**: Every `CommandOption` defaults to `required: true` and unwraps directly to `T` in `options`. When you set `required: false`, its handler type is Effect `Option.Option<T>`—unwrap it with `Option.getOrElse`, `Option.match`, or `Option.isSome`.
+- **Interaction accessors return `Option`**: Helpers from `effecord/model/interaction` (`interactionGuildId`, `interactionUser`, `interactionMember`) return `Option<...>`.
+- **Snowflakes are `bigint`**: Effecord `Snowflake` IDs (`user.id`, `guildId`, `channel.id`, `message.id`) are `bigint`. Convert them with `String(id)` when interpolating into template literals or passing to `ActionLinks`.
 
 ### Supported `CommandOption` Builders
 
@@ -78,7 +85,7 @@ export default Command.make({
     Effect.gen(function* () {
       const responder = yield* InitialResponder;
       yield* responder.reply({
-        content: `Message ID: ${invocation.targetMessage.id}`,
+        content: `Message ID: ${String(invocation.targetMessage.id)}`,
         ephemeral: true,
       });
     }),
