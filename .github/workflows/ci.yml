@@ -112,18 +112,14 @@ jobs:
 
       - name: Execute bundled worker in workerd (Miniflare)
         run: |
-          npm --prefix /tmp/mf-runner install --no-save miniflare@latest
+          npm --prefix /tmp/mf-runner install --no-save miniflare@3
           node --input-type=module -e '
             import assert from "node:assert/strict";
             import { Miniflare } from "/tmp/mf-runner/node_modules/miniflare/dist/src/index.js";
             const mf = new Miniflare({
-              workers: [
-                {
-                  modules: true,
-                  scriptPath: "/tmp/workerd-smoke.bundle.mjs",
-                  compatibilityDate: "2025-01-01",
-                },
-              ],
+              modules: true,
+              scriptPath: "/tmp/workerd-smoke.bundle.mjs",
+              compatibilityDate: "2025-01-01",
             });
             try {
               const res = await mf.dispatchFetch("https://example.com/");
