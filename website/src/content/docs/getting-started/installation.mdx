@@ -7,7 +7,7 @@ import { TabItem, Tabs } from "@astrojs/starlight/components";
 
 ## Requirements
 
-- **Runtime**: Bun `>= 1.2` or Node.js `>= 22` (or Cloudflare Workers `workerd` for HTTP-only edge deployments)
+- **Runtime**: Bun `>= 1.2`, Node.js `>= 22` (tested on 22, 24, 26), Deno `>= 2`, or Cloudflare Workers `workerd`
 - **Effect**: `effect` `^4.2.0` (peer dependency)
 - **Effecord**: `effecord` `^0.1.0` (bundled as a direct dependency of `conducord`; install explicitly if you import `effecord/*` subpaths directly under strict package managers such as pnpm)
 - **Optional peers**:
@@ -52,6 +52,20 @@ The fastest way to start is with `conducord init`, which creates a complete proj
     yarn dlx conducord init my-worker-bot --template worker --yes
     ```
   </TabItem>
+  <TabItem label="Deno">
+    ```bash
+    deno run -A npm:conducord init my-bot
+    deno run -A npm:conducord init my-bot --template vps --yes
+    deno run -A npm:conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
+  <TabItem label="vlt">
+    ```bash
+    vlx conducord init my-bot
+    vlx conducord init my-bot --template vps --yes
+    vlx conducord init my-worker-bot --template worker --yes
+    ```
+  </TabItem>
 </Tabs>
 
 ## Manual Installation
@@ -77,6 +91,16 @@ To add Conducord to an existing project:
   <TabItem label="Yarn">
     ```bash
     yarn add conducord effect effecord
+    ```
+  </TabItem>
+  <TabItem label="Deno">
+    ```bash
+    deno add npm:conducord npm:effect npm:effecord
+    ```
+  </TabItem>
+  <TabItem label="vlt">
+    ```bash
+    vlt install conducord effect effecord
     ```
   </TabItem>
 </Tabs>

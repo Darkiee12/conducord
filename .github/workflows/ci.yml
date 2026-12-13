@@ -9,6 +9,7 @@ on:
 
 jobs:
   validate:
+    name: Bun (JSC) — validate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,3 +25,108 @@ jobs:
 
       - name: Validate (build, typecheck, lint, format, test)
         run: bun run validate
+
+      - name: Runtime smoke test (Bun)
+        run: bun scripts/runtime-smoke.mjs
+
+  node:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24", "26"]
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install dependencies & build
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Runtime smoke test (Node ${{ matrix.node }})
+        run: node scripts/runtime-smoke.mjs
+
+  deno:
+    name: Deno 2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Install dependencies & build
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Runtime smoke test (Deno)
+        run: deno run --allow-read --node-modules-dir=auto scripts/runtime-smoke.mjs
+
+  workerd:
+    name: Cloudflare Workers (workerd)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies & build
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Bundle worker & verify edge safety
+        run: |
+          bun build scripts/workerd-smoke.mjs --target=browser --format=esm --conditions=workerd --outfile=/tmp/workerd-smoke.bundle.mjs
+          if grep -q 'from "node:' /tmp/workerd-smoke.bundle.mjs; then
+            echo "Found forbidden node:* import in workerd bundle"
+            exit 1
+          fi
+
+      - name: Execute bundled worker in workerd (Miniflare)
+        run: |
+          npm --prefix /tmp/mf-runner install --no-save miniflare@latest
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { Miniflare } from "/tmp/mf-runner/node_modules/miniflare/dist/src/index.js";
+            const mf = new Miniflare({
+              modules: true,
+              scriptPath: "/tmp/workerd-smoke.bundle.mjs",
+              compatibilityDate: "2025-01-01",
+            });
+            try {
+              const res = await mf.dispatchFetch("https://example.com/");
+              const body = await res.json();
+              assert.equal(res.status, 200);
+              assert.equal(body.ok, true);
+            } finally {
+              await mf.dispose();
+            }
+          '
