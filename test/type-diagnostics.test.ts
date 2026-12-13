@@ -257,6 +257,54 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
       );
     `,
     ],
+    [
+      "invalid-group-meta-widening.ts",
+      `
+      import { Context } from "effect";
+      import { CommandGroup, type CommandGroupMeta } from ${JSON.stringify(SRC_INDEX)};
+
+      class FakeService extends Context.Service<FakeService, { readonly id: string }>()("FakeService") {}
+
+      const emptyMeta = CommandGroup.meta({
+        description: "Moderation commands",
+      });
+
+      export const widened: CommandGroupMeta<never, never, FakeService, never, never> = emptyMeta;
+    `,
+    ],
+    [
+      "invalid-group-guild-user-install.ts",
+      `
+      import { Effect } from "effect";
+      import { Command, CommandGroup } from ${JSON.stringify(SRC_INDEX)};
+
+      const ban = Command.make({
+        name: "ban",
+        description: "Ban a user",
+        handler: () => Effect.void,
+      });
+
+      export const group = CommandGroup.make({
+        name: "mod",
+        description: "Moderation commands",
+        integrationTypes: ["user"],
+        registration: "guild",
+        subcommands: [ban],
+      });
+    `,
+    ],
+    [
+      "invalid-group-meta-guild-user-install.ts",
+      `
+      import { CommandGroup } from ${JSON.stringify(SRC_INDEX)};
+
+      export const meta = CommandGroup.meta({
+        description: "Moderation commands",
+        integrationTypes: ["user"],
+        registration: "guild",
+      });
+    `,
+    ],
   ]);
 
   it("reports ConducordTypeError for overlong description without overload fallthrough on name", () => {
@@ -323,5 +371,25 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
     const output = diagnostics.get("valid-responder-free-default-scope.ts") ?? "";
 
     expect(output).toBe("");
+  });
+
+  it("rejects widening an empty CommandGroupMeta to fabricate provided services", () => {
+    const output = diagnostics.get("invalid-group-meta-widening.ts") ?? "";
+
+    expect(output).toContain("is not assignable to type");
+  });
+
+  it("reports ConducordTypeError for CommandGroup.make with guild registration and user install", () => {
+    const output = diagnostics.get("invalid-group-guild-user-install.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain("Guild registration ('guild') cannot be combined with UserInstall");
+  });
+
+  it("reports ConducordTypeError for CommandGroup.meta with guild registration and user install", () => {
+    const output = diagnostics.get("invalid-group-meta-guild-user-install.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain("Guild registration ('guild') cannot be combined with UserInstall");
   });
 });
