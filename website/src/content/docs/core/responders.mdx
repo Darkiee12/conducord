@@ -16,13 +16,13 @@ Discord requires every interaction to be acknowledged within 3 seconds. Conducor
 
 ### Default `ackPolicy` Values
 
-- `Command.make`: `"Immediate"`
+- `Command.slash` / `Command.subcommand` / `Command.userMenu` / `Command.messageMenu`: `"Immediate"`
 - `Action.button` / `Action.select`: `"DeferUpdate"`
 - `Action.modal`: `"DeferEphemeral"`
 
 ### Dynamic `ackPolicy`
 
-`Command.make` accepts a function `(invocation) => Effect.Effect<AckPolicy, E, AckR>` evaluated after `"pre-ack"` middleware completes:
+All `Command.*` and `Action.*` constructors accept a function `(invocation) => Effect.Effect<AckPolicy, E, AckR>` evaluated after `"pre-ack"` middleware completes:
 
 ```ts
 ackPolicy: (invocation) =>
@@ -40,11 +40,10 @@ Every responder exposes static `*Ui` methods that serialize a `conducord/ui` JSX
 - `FollowupResponder.followupUi(<Message>...</Message>)`
 
 ```tsx
-import { Effect } from "effect";
 import { Command, InitialResponder } from "conducord";
 import { Message } from "conducord/ui";
 
-export default Command.make({
+export default Command.slash({
   description: "Greet the user",
   handler: () =>
     InitialResponder.replyUi(<Message content="Hello from Conducord!" ephemeral />),

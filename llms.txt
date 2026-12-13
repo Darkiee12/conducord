@@ -1,10 +1,10 @@
-# conducord v0.4.2
+# conducord v0.5.0-rc.1
 
-Effect v4 Discord framework built on Effecord with typed file-based routes (including nested subcommand trees), strict Discord JSX (`conducord/ui`), branded `CustomId`s, stateless `Guards`, static JSX linting (`conducord/lint`), full-stack plugins (`Plugin.make` + `HttpEdge.fromApp`), phased/scoped middleware, typed autocomplete, Vite Gateway HMR (`conducord dev --hmr`), VPS Gateway (`BotRunner`), and Cloudflare Workers HTTP interactions (`WorkerHandler`).
+Effect v4 Discord framework built on Effecord with typed file-based routes (including nested subcommand trees and co-located context menus), role-segmented command constructors (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`), left-to-right ordered `MiddlewareStack`, strict Discord JSX (`conducord/ui`), branded `CustomId`s, stateless `Guards`, static JSX linting (`conducord/lint`), full-stack plugins (`Plugin.make` + `HttpEdge.fromApp`), typed autocomplete, Vite Gateway HMR (`conducord dev --hmr`), VPS Gateway (`BotRunner`), and Cloudflare Workers HTTP interactions (`WorkerHandler`).
 
 ## Subpath Exports
 
-- `conducord`: `Conducord`, `BotRunner`, `WorkerHandler`, `Command`, `CommandGroup`, `SubcommandGroup`, `CommandSync`, `CommandOption`, `Action` (`button`/`select`/`modal`), `Guards`, `Event`, `Page`, `Middleware`, `Plugin`, `RouteRegistry`, `Invocation`, `InitialResponder`, `UpdateResponder`, `DeferredResponder`, `FollowupResponder`, `RuntimeBindings`, `GatewayCapability`, `CustomId`, `DEFAULT_ALLOWED_MENTIONS`, errors (`GuardError`, `StaleInteractionError`, `CommandSyncEmptyError`, `RouteCollisionError`, `PluginCollisionError`, `CommandHierarchyError`, `UiValidationError`, `AckPolicyViolationError`, `ResponderError`, `CustomIdDecodeError`, `CustomIdOverflowError`, `RouteNotFoundError`).
+- `conducord`: `Conducord`, `BotRunner`, `WorkerHandler`, `Command` (`slash`, `subcommand`, `userMenu`, `messageMenu`, `bindName`, `collectRouteModule`, `collectContextMenus`), `CommandGroup` (`make`, `meta`), `SubcommandGroup` (`make`, `meta`), `CommandSync`, `CommandOption`, `Action` (`button`/`select`/`modal`), `Guards`, `Event`, `Page`, `Middleware` (`make`, `empty`, `from`, `andThen`, `concat`, `runChain`), `Plugin`, `RouteRegistry`, `Invocation`, `InitialResponder`, `UpdateResponder`, `DeferredResponder`, `FollowupResponder`, `RuntimeBindings`, `GatewayCapability`, `CustomId`, `DEFAULT_ALLOWED_MENTIONS`, errors (`GuardError`, `StaleInteractionError`, `CommandSyncEmptyError`, `RouteCollisionError`, `PluginCollisionError`, `CommandHierarchyError`, `UiValidationError`, `AckPolicyViolationError`, `ResponderError`, `CustomIdDecodeError`, `CustomIdOverflowError`, `RouteNotFoundError`).
   - Note: `WorkerHandler`, `CommandSync`, and `RuntimeBindings` are exported directly from `conducord` (tree-shakeable and workerd/edge-safe; there is no separate `conducord/worker` subpath).
 - `conducord/ui`: JSX components (`Message`, `Format`, `CodeBlock`, `Mention`, `Timestamp`, `Embed`, `EmbedTitle`, `EmbedAuthor`, `EmbedDescription`, `EmbedField`, `EmbedFooter`, `EmbedImage`, `EmbedThumbnail`, `Poll`, `PollQuestion`, `PollAnswer`, `ActionRow`, `Button`, `StringSelect`, `UserSelect`, `RoleSelect`, `ChannelSelect`, `MentionableSelect`, `SelectOption`, `DefaultValue`, `TextInput`, `Modal`, `Label`, `ShortInput`, `ParagraphInput`, `ModalStringSelect`, `ModalUserSelect`, `ModalRoleSelect`, `ModalChannelSelect`, `ModalMentionableSelect`, `FileUpload`, `Checkbox`, `CheckboxGroup`, `CheckboxGroupOption`, `RadioGroup`, `RadioGroupOption`, `Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `MediaGalleryItem`, `File`, `Thumbnail`, `Fragment`) and `Ui.make`, `Ui.makeModal`, `Ui.makeComponent`, `Ui.makeEmbed`, `Ui.makePoll`, `Ui.toEditMessageBody`, `Ui.toEditWebhookMessageBody` (plus `Ui.serialize` / `Ui.serializeModal` aliases). Responders also expose static `InitialResponder.replyUi`, `InitialResponder.modalUi`, `DeferredResponder.editReplyUi`, `UpdateResponder.updateUi`, and `FollowupResponder.followupUi`. Configure `"jsx": "react-jsx"` and `"jsxImportSource": "conducord/ui"` in `tsconfig.json`.
 - `conducord/lint`: Effect-native `oxlint` JS plugin built with `effect-oxlint` (`default` export, `conducordLintPlugin`, `conducordLintPlugin.configs.recommended`, `recommendedRules`) with 10 Discord JSX rules (`no-invalid-child`, `max-action-row-children`, `max-top-level-rows`, `no-v2-with-content`, `no-duplicate-static-custom-id`, `valid-text-slot`, `valid-modal-label`, `valid-responder-root`, `component-bounds` [error], `dynamic-component-bounds` [warn]).
@@ -22,17 +22,22 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
 
 ### Commands, Groups, Autocomplete, Typed Actions, Guards, Events, Middleware
 
-- `Command.make({ name?, description, triggers?, registration?, options?, autocomplete?, ackPolicy?, middleware?, defaultMemberPermissions?, contexts?, integrationTypes?, nsfw?, nameLocalizations?, descriptionLocalizations?, handler })`
-  - Default `triggers`: `["slash"]` (also supports `"user-menu"`, `"message-menu"`). `invocation` is narrowed automatically by `triggers`: `"user-menu"` exposes resolved `invocation.targetUser` / `invocation.targetMember`, `"message-menu"` exposes resolved `invocation.targetMessage`.
-  - `registration`: `"global"` (default) or `"guild"` (cannot be combined with `UserInstall`).
-  - `name` may be omitted on file-routed slash commands (bound from filename by `RouteCodegen` via `Command.bindName(cmd, "name")`).
+- **Role-segmented `Command` constructors:**
+  - `Command.slash({ name?, description, registration?, integrationTypes?, contexts?, defaultMemberPermissions?, nsfw?, nameLocalizations?, descriptionLocalizations?, options?, autocomplete?, ackPolicy?, middleware?, handler })` — top-level slash command (`scope: "top-level"`). Omitting `name` returns an `UnboundCommandRouteDefinition` bound from the filename by `conducord generate` via `Command.collectRouteModule` / `Command.bindName`; supplying `name` returns a `TopLevelCommandRouteDefinition`.
+  - `Command.subcommand({ name?, description, nameLocalizations?, descriptionLocalizations?, options?, autocomplete?, ackPolicy?, middleware?, handler })` — nested slash subcommand leaf (`scope: "leaf"`). Top-level metadata fields (`registration`, `integrationTypes`, `contexts`, `defaultMemberPermissions`, `nsfw`) are excluded at compile time so invalid placement fails directly in the authoring file.
+  - `Command.userMenu({ name, registration?, integrationTypes?, contexts?, defaultMemberPermissions?, nsfw?, nameLocalizations?, ackPolicy?, middleware?, handler })` — top-level Discord User Context Menu (`name` required, 1–32 chars; no `description`, `options`, or `autocomplete`; `handler` receives `{ invocation: UserMenuInvocationValue }` with resolved `targetUser` / `targetMember`).
+  - `Command.messageMenu({ name, registration?, integrationTypes?, contexts?, defaultMemberPermissions?, nsfw?, nameLocalizations?, ackPolicy?, middleware?, handler })` — top-level Discord Message Context Menu (`name` required, 1–32 chars; no `description`, `options`, or `autocomplete`; `handler` receives `{ invocation: MessageMenuInvocationValue }` with resolved `targetMessage`).
+  - `Command.bindName(route, name)` — binds a `ValidSlashName` strictly to an `UnboundCommandRouteDefinition` (passing an already-named command or context menu is a compile-time error).
+  - `Command.collectRouteModule(mod, slug)` & `Command.collectContextMenus(mod)` — namespace-import collectors emitted by `conducord generate` to bind `default` and lift co-located `export const userMenu` / `export const messageMenu` exports to top-level routes.
+  - **Discriminated `RegistrationConfig`**: `{ registration?: "global", integrationTypes?: ReadonlyArray<IntegrationTypeInput> } | { registration: "guild", integrationTypes?: ReadonlyArray<GuildOnlyIntegrationTypeInput> }` shared by `Command.slash`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.make`, and `CommandGroup.meta`. `registration: "guild"` accepts `"guild"` / `GuildInstall` and rejects `"user"` / `UserInstall` at compile time.
   - Default `ackPolicy`: `"Immediate"`. Supports static `"Immediate" | "Defer" | "DeferEphemeral" | "DeferUpdate"` or a dynamic `(invocation) => Effect.Effect<AckPolicy, E, AckR>` function resolved after `pre-ack` middleware.
   - Options use `CommandOption.string`, `CommandOption.integer`, `CommandOption.number`, `CommandOption.boolean`, `CommandOption.user`, `CommandOption.channel`, `CommandOption.role`, `CommandOption.mentionable`, `CommandOption.attachment`.
   - Options with `autocomplete: true` (string/integer/number, mutually exclusive with `choices`) require a matching handler in `autocomplete: { [optionName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>, E, AutoR> }`. Results are automatically sanitized (<=25 choices, <=100 chars, finite numbers) and fail-soft to `[]` on error/timeout.
-- `CommandGroup.make({ name, description, registration?, subcommands, ... })`, `CommandGroup.fromMeta({ name, meta, subcommands })`, and `CommandGroup.meta({ description, registration?, middleware?, defaultMemberPermissions?, contexts?, integrationTypes?, nsfw?, nameLocalizations?, descriptionLocalizations? })`
-  - Composes depth-2 (`/mod ban`) and depth-3 (`/mod role add`) slash command trees.
-- `SubcommandGroup.make({ name, description, subcommands, ... })`, `SubcommandGroup.fromMeta({ name, meta, subcommands })`, and `SubcommandGroup.meta({ description, middleware?, nameLocalizations?, descriptionLocalizations? })`
-  - Defines depth-3 subcommand groups inside a `CommandGroup`.
+- **Unified `CommandGroup` and `SubcommandGroup`:**
+  - `CommandGroup.make({ name, description, registration?, middleware?, subcommands, ... })` or `CommandGroup.make({ name, meta, subcommands })`, plus `CommandGroup.meta({ description, registration?, middleware?, defaultMemberPermissions?, contexts?, integrationTypes?, nsfw?, nameLocalizations?, descriptionLocalizations? })`.
+  - `SubcommandGroup.make({ name, description, middleware?, subcommands, ... })` or `SubcommandGroup.make({ name, meta, subcommands })`, plus `SubcommandGroup.meta({ description, middleware?, nameLocalizations?, descriptionLocalizations? })`.
+  - Composes depth-2 (`/mod ban`) and depth-3 (`/mod role add`) slash command trees with compile-time non-empty `subcommands` validation.
+  - `CommandGroupRouteDefinition.children` and `SubcommandGroupDefinition.subcommands` expose read-only descriptors (`CommandGroupChildDescriptor` = `SubcommandLeafDescriptor | SubcommandGroupDescriptor`, no `.execute()`), and `ResolvedSubcommandLeaf.execute` is the sole execution entry point.
 - `Action.button({ id?, routePath?, params?, ackPolicy?, middleware?, handler })`
   - Default `ackPolicy`: `"DeferUpdate"`. Returns branded `ButtonCustomId` from `yield* action.customId(paramsTuple)` (use `[]` when `params` is omitted).
 - `Action.select({ id?, routePath?, kind, params?, ackPolicy?, middleware?, handler })`
@@ -44,9 +49,14 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
 - `CommandSync`: Workerd-safe programmatic sync (`CommandSync.syncGlobal(app, options?)` and `CommandSync.syncGuild(app, guildId, options?)` with `includeGlobal`, `filter`, `allowEmpty`, `withLocalizations`). Fails with `CommandSyncEmptyError` if 0 commands match unless `allowEmpty: true`.
 - `Event.make({ event, handler })`
   - Subscribes to a typed Effecord Gateway event (e.g. `"Ready"`, `"MessageCreate"`). Requires `GatewayCapability` (provided automatically by `BotRunner`).
-- `Middleware.make({ name, phase?, scope?, run })`
-  - `phase`: `"pre-ack"` (runs before `ackPolicy` / ACK; cannot require responders; provided services flow into `ackPolicy` and Phase 2) or `"post-ack"` (default; runs around handler execution).
-  - `scope`: `"all"` (default when no responder is required; runs on both execute and autocomplete) or `"execute"` (required when yielding any responder; skipped during autocomplete).
+- **`Middleware` & Ordered `MiddlewareStack`:**
+  - `Middleware.make({ name, phase?, scope?, run })`
+    - `phase`: `"pre-ack"` (runs before `ackPolicy` / ACK; cannot require responders; provided services flow into `ackPolicy` and Phase 2) or `"post-ack"` (default; runs around handler execution).
+    - `scope`: `"all"` (default when no responder is required; runs on both execute and autocomplete) or `"execute"` (required when yielding any responder; skipped during autocomplete).
+  - `MiddlewareStack`: Pipeable, left-to-right FIFO ordered middleware composition via `Middleware.empty`, `Middleware.from(mw)`, `Middleware.andThen(mw)`, and `Middleware.concat(otherStack)`:
+    - Example: `Middleware.empty.pipe(Middleware.andThen(mwA), Middleware.andThen(mwB))` or `Middleware.from(mwA).pipe(Middleware.andThen(mwB))`.
+    - Earlier middleware's provided services satisfy later middleware's requirements at compile time (respecting `phase` and `scope` boundaries).
+    - Accepted everywhere `middleware` is accepted (`Command.*`, `CommandGroup.*`, `SubcommandGroup.*`, `Action.*`, `Plugin.make`, `Conducord.make`, `RouteRegistry.make`). Plain middleware tuple arrays (`[mw1, mw2]`) remain supported via `MiddlewareInput` for simple non-dependent chains.
 
 ### AckPolicy & Responder Mapping
 
@@ -58,19 +68,19 @@ Responders are enforced statically by Effect requirements (`R`). `InitialRespond
 ### Full-Stack Plugins & App Composition
 
 - `Plugin.make({ name, routes?, layer?, middleware?, rpcGroup?, rawRoutes? })`
-  - Composes reusable Discord routes, `Layer`s (use `Layer.scoped` + `Effect.acquireRelease` for lifecycle), interaction-scoped global middleware (skips `Event` routes), typed RPC groups (`rpcGroup`), and raw `effect/http` routes (`rawRoutes`).
+  - Composes reusable Discord routes, `Layer`s (use `Layer.scoped` + `Effect.acquireRelease` for lifecycle), interaction-scoped global middleware (`MiddlewareStack` or tuple; skips `Event` routes), typed RPC groups (`rpcGroup`), and raw `effect/http` routes (`rawRoutes`).
 - `Conducord.make({ routes, plugins?, middleware?, commandDefaults?, defaultAllowedMentions?, appLayer, onError? })`
   - `defaultAllowedMentions`: `AllowedMentionsPolicy` (`Data.TaggedEnum`), defaulting to `AllowedMentionsPolicy.None()` (`{ parse: [] }`) to prevent accidental `@everyone`/`@here`/role pings; pass `AllowedMentionsPolicy.Unrestricted()` to opt out or `AllowedMentionsPolicy.Custom({ allowedMentions })` for a custom default.
   - `commandDefaults`: applies default `contexts`, `integrationTypes`, `defaultMemberPermissions`, and `nsfw` across all top-level commands (explicit `defaultMemberPermissions: null` overrides to public).
-  - `middleware`: app-level global middleware executed outer-to-inner before plugin middleware.
+  - `middleware`: app-level global middleware (`MiddlewareStack` or tuple) executed outer-to-inner before plugin middleware.
   - Returns `Effect.Effect<ConducordApp<...>, RouteCollisionError | PluginCollisionError | CommandHierarchyError>`.
 
-### File-Based Tree-Walking Commands (`src/routes/bot/commands/`)
+### File-Based Tree-Walking Commands & Co-Location (`src/routes/bot/commands/`)
 
-`conducord generate` / `conducord dev` walks `src/routes/bot/commands/` up to 3 levels deep:
-- `commands/ping.ts` -> top-level `/ping` (`Command.bindName` if `name` omitted)
-- `commands/mod/_group.ts` (`CommandGroup.meta(...)`) + `commands/mod/ban.ts` -> `/mod ban`
-- `commands/mod/role/_group.ts` (`SubcommandGroup.meta(...)`) + `commands/mod/role/add.ts` -> `/mod role add`
+`conducord generate` / `conducord dev` walks `src/routes/bot/commands/` up to 3 levels deep using filesystem-only namespace imports:
+- `commands/ping.ts` -> top-level `/ping` (`export default Command.slash(...)` or top-level context menu, plus optional co-located `export const userMenu` / `export const messageMenu` collected via `...Command.collectRouteModule(mod, "ping")`)
+- `commands/mod/_group.ts` (`CommandGroup.meta(...)`) + `commands/mod/ban.ts` (`export default Command.subcommand(...)`) -> `/mod ban` (mounted inside `CommandGroup.make({ name: "mod", meta, subcommands: [...] })`; any co-located `export const userMenu` / `export const messageMenu` are automatically lifted to top-level `botRoutes` via `...Command.collectContextMenus(mod)`)
+- `commands/mod/role/_group.ts` (`SubcommandGroup.meta(...)`) + `commands/mod/role/add.ts` (`export default Command.subcommand(...)`) -> `/mod role add`
 
 ### Runtimes: VPS vs Cloudflare Workers vs Unified `HttpEdge.fromApp`
 
@@ -199,7 +209,7 @@ Rules:
 
 ## Hard Invariants
 
-1. **Default exports for file-based routes:** Every route under `src/routes/bot/` or `src/routes/api/` MUST `export default` its `Command.make`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.button`/`Action.select`/`Action.modal`, `Event.make`, or RPC definition. Files or directories prefixed with `_` (except `_group.ts` / `_group.tsx` inside `commands/`) or `.` are ignored.
+1. **Default exports (plus optional co-located context menus) for file-based routes:** Every route under `src/routes/bot/` or `src/routes/api/` MUST `export default` its `Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.button`/`Action.select`/`Action.modal`, `Event.make`, or RPC definition. Command files under `src/routes/bot/commands/` may also co-locate named `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)` exports, which codegen lifts to top-level routes automatically. Files or directories prefixed with `_` (except `_group.ts` / `_group.tsx` inside `commands/`) or `.` are ignored.
 2. **Never edit `*.gen.ts`:** `src/conducord.bot.gen.ts`, `src/conducord.api.gen.ts`, and `src/conducord.actions.gen.ts` are generated by `conducord generate` / `conducord dev`.
 3. **Zero `console.*`:** Use `Effect.logInfo`, `Effect.logWarn`, `Effect.logError`, or `Console.log` from `"effect"`.
 4. **No HTML tags in TSX:** `jsxImportSource` is `conducord/ui`. Only render `conducord/ui` components or user-defined wrapper components returning `UiChild`.

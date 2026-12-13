@@ -1,11 +1,11 @@
 ---
 name: conducord
-description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, Discord JSX UI & Modal V2, typed Actions & ActionLinks, phased Middleware & Guards, Plugins (cache, rate-limit, tasks, prefix), and VPS Gateway or Cloudflare Worker runtimes.
+description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, segmented Command constructors & co-located context menus, ordered MiddlewareStack, Discord JSX UI & Modal V2, typed Actions & ActionLinks, Plugins (cache, rate-limit, tasks, prefix), and VPS Gateway or Cloudflare Worker runtimes.
 ---
 
 # Conducord Agent Skill
 
-Conducord is an Effect v4 Discord bot framework built on Effecord (`effecord@^0.1.0`). Always follow this workflow and check the focused reference files before reading framework source code.
+Conducord is an Effect v4 Discord bot framework built on Effecord (`effecord@^0.2.0`). Always follow this workflow and check the focused reference files before reading framework source code.
 
 ## 1. CLI-First Project Workflow
 
@@ -15,12 +15,13 @@ Pass `--actor ai` (or set `CONDUCORD_ACTOR=ai`) on CLI commands for compact sing
 
 1. **Scaffold**: `conducord init <dir> --template worker --yes --actor ai` (HTTP interactions on Cloudflare Workers) or `--template vps --yes --actor ai` (Gateway on Bun/Node).
 2. **Add routes** as `export default` modules under `src/routes/bot/`:
-   - `commands/<name>.tsx` -> `/<name>` (`Command.make`, `name` optional—bound from filename)
-   - `commands/<group>/_group.ts` (`CommandGroup.meta`) + `commands/<group>/<sub>.tsx` -> `/<group> <sub>`
-   - `commands/<group>/<subgroup>/_group.ts` (`SubcommandGroup.meta`) + `commands/<group>/<subgroup>/<sub>.tsx` -> `/<group> <subgroup> <sub>`
+   - `commands/<name>.tsx` -> `/<name>` (`Command.slash`, `name` optional—bound from filename; or top-level `Command.userMenu` / `Command.messageMenu`)
+   - `commands/<group>/_group.ts` (`CommandGroup.meta`) + `commands/<group>/<sub>.tsx` (`Command.subcommand`) -> `/<group> <sub>`
+   - `commands/<group>/<subgroup>/_group.ts` (`SubcommandGroup.meta`) + `commands/<group>/<subgroup>/<sub>.tsx` (`Command.subcommand`) -> `/<group> <subgroup> <sub>`
+   - Any command file under `commands/` may also export co-located `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)`, which `conducord generate` lifts to top-level routes automatically.
    - `actions/<name>.tsx` -> `Action.button` / `Action.select` / `Action.modal`
    - `events/<name>.ts` -> `Event.make` (VPS Gateway only)
-3. **Regenerate manifests**: `conducord generate` emits `src/conducord.bot.gen.ts`, `src/conducord.api.gen.ts`, and `src/conducord.actions.gen.ts` (`ActionLinks`).
+3. **Regenerate manifests**: `conducord generate` emits `src/conducord.bot.gen.ts` (using namespace imports with `Command.collectRouteModule` / `Command.collectContextMenus`), `src/conducord.api.gen.ts`, and `src/conducord.actions.gen.ts` (`ActionLinks`).
 4. **Verify**:
    - Typecheck: `bun run typecheck` (`tsc -p tsconfig.json --noEmit`)
    - Lint Discord JSX & bounds: `bun run lint` (`oxlint -c .oxlintrc.json src`)
@@ -31,7 +32,7 @@ Pass `--actor ai` (or set `CONDUCORD_ACTOR=ai`) on CLI commands for compact sing
 
 ## 2. Hard Invariants
 
-- **Default exports**: Every file under `src/routes/bot/` or `src/routes/api/` must `export default` its route definition. Prefix helper files with `_` (except `_group.ts`/`.tsx` in `commands/`).
+- **Default exports (+ optional co-located menus)**: Every file under `src/routes/bot/` or `src/routes/api/` must `export default` its route definition (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.*`, `Event.make`, or RPC). Command files may also export named `userMenu` and/or `messageMenu`. Prefix helper files with `_` (except `_group.ts`/`.tsx` in `commands/`).
 - **Never edit `*.gen.ts`**: Always run `conducord generate`.
 - **Zero `console.*`**: Use `Effect.logInfo`, `Effect.logWarn`, `Effect.logError`, or `Console.log` from `"effect"`.
 - **No HTML tags in TSX**: `jsxImportSource` is `"conducord/ui"`. Render only `conducord/ui` components or wrappers returning `UiChild`.
@@ -41,19 +42,20 @@ Pass `--actor ai` (or set `CONDUCORD_ACTOR=ai`) on CLI commands for compact sing
 
 ## 3. Core API Quick Reference
 
-### `Command.make`
+### Role-Segmented `Command` Constructors & Co-Location
 ```tsx
 import { Effect } from "effect";
-import { Command, CommandOption, Guards, InitialResponder } from "conducord";
+import { Command, CommandOption, Guards, InitialResponder, Middleware } from "conducord";
 import { Message, TextDisplay } from "conducord/ui";
 
-export default Command.make({
+export default Command.slash({
   description: "Greet a user",
+  registration: "guild", // discriminated union: "guild" rejects integrationTypes: ["user"] / UserInstall
   options: {
     target: CommandOption.user({ description: "User to greet", required: false }),
   },
   ackPolicy: "Immediate", // default; or "Defer" | "DeferEphemeral" | "DeferUpdate" | (inv) => Effect<AckPolicy>
-  middleware: [Guards.guildOnly()],
+  middleware: Middleware.from(Guards.guildOnly()),
   handler: ({ options }) =>
     InitialResponder.replyUi(
       <Message ephemeral>
@@ -61,13 +63,41 @@ export default Command.make({
       </Message>,
     ),
 });
+
+// Optional co-located User Context Menu in the same route file (lifted to top-level by codegen):
+export const userMenu = Command.userMenu({
+  name: "Greet User",
+  registration: "guild",
+  handler: ({ invocation }) =>
+    InitialResponder.replyUi(
+      <Message ephemeral>
+        <TextDisplay>Hello {invocation.targetUser.username}!</TextDisplay>
+      </Message>,
+    ),
+});
 ```
-- `triggers`: default `["slash"]`; supports `"user-menu"` (`invocation.targetUser`/`targetMember`) and `"message-menu"` (`invocation.targetMessage`).
+- **`Command.slash`**: Top-level slash command (`name` optional for file routing; accepts `registration`, `integrationTypes`, `contexts`, `defaultMemberPermissions`, `nsfw`, localizations, `options`, `autocomplete`).
+- **`Command.subcommand`**: Nested slash subcommand inside a `CommandGroup` or `SubcommandGroup` (`name` optional for file routing; excludes top-level-only metadata like `nsfw`, `contexts`, `registration`, `integrationTypes`, `defaultMemberPermissions` at compile time).
+- **`Command.userMenu` / `Command.messageMenu`**: Top-level context menus (`name` required, 1–32 chars; no `description`, `options`, or `autocomplete`; `invocation` narrows to `UserMenuInvocationValue` with `targetUser`/`targetMember` or `MessageMenuInvocationValue` with `targetMessage`).
+- **`CommandGroup.make` / `SubcommandGroup.make`**: Unified constructors accepting either inline `{ name, description, middleware?, subcommands, ... }` or `{ name, meta, subcommands }` (with `CommandGroup.meta` / `SubcommandGroup.meta` for `_group.ts` files).
 - `required: false` on any `CommandOption` types that field as Effect `Option.Option<T>` in `options` (unwrap with `Option.getOrElse` / `Option.match`; required options default to `required: true` and unwrap directly to `T`).
 - `autocomplete: true` on `string`/`integer`/`number` options requires a matching `autocomplete: { [optName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>> }`.
 
+### Ordered `MiddlewareStack`
+```ts
+import { Guards, Middleware } from "conducord";
+
+const modStack = Middleware.empty.pipe(
+  Middleware.andThen(Guards.guildOnly()),
+  Middleware.andThen(Guards.requirePermissions(["ManageRoles"])),
+);
+// Also supports Middleware.from(mwA).pipe(Middleware.andThen(mwB), Middleware.concat(otherStack))
+```
+- Executes left-to-right (FIFO); earlier middleware's provided services satisfy later middleware's requirements at compile time (respecting `phase: "pre-ack" | "post-ack"` and `scope: "all" | "execute"`).
+- Accepted on `Command.*`, `CommandGroup.*`, `SubcommandGroup.*`, `Action.*`, `Plugin.make`, `Conducord.make`, and `RouteRegistry.make`.
+
 ### `Action.button`, `Action.select`, `Action.modal`
-- Handler context keys: `Command` receives `{ invocation, options }`; `Action.button` receives `{ interaction, invocation, params }`; `Action.select` adds `values`; `Action.modal` adds `fields` & `modalFields`.
+- Handler context keys: `Command.slash` / `Command.subcommand` receive `{ invocation, options }`; `Command.userMenu` / `Command.messageMenu` receive `{ invocation }`; `Action.button` receives `{ interaction, invocation, params }`; `Action.select` adds `values`; `Action.modal` adds `fields` & `modalFields`.
 - `Action.button({ id?, params?: [SnowflakeBase62, Schema.String] as const, ackPolicy?, middleware?, handler })` — default `ackPolicy: "DeferUpdate"`.
 - `Action.select({ id?, kind: "string" | "user" | "role" | "channel" | "mentionable", params?, ackPolicy?, middleware?, handler })` — receives typed `values`.
 - `Action.modal({ id?, fields: ["summary", "details"] as const, params?, ackPolicy?, middleware?, handler })` — default `ackPolicy: "DeferEphemeral"`; receives typed `fields` and exposes `action.fields.<name>` handles for Modal V2 JSX.

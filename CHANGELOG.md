@@ -4,6 +4,44 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0-rc.1] - 2026-12-13
+
+### Breaking Changes
+
+- **Role-Segmented `Command` Constructors (Removed `Command.make`)**:
+  - Removed `Command.make` in favor of four single-role constructors:
+    - `Command.slash(config)` — top-level slash command (`scope: "top-level"`), accepting optional `name`, `description`, `options`, `autocomplete`, `ackPolicy`, `middleware`, `handler`, and top-level metadata (`defaultMemberPermissions`, `nsfw`, `contexts`, localizations, and discriminated `RegistrationConfig`).
+    - `Command.subcommand(config)` — nested slash subcommand leaf (`scope: "leaf"`), accepting only `name?`, `description`, `options`, `autocomplete`, `ackPolicy`, `middleware`, `handler`, and localizations. Top-level metadata fields (`registration`, `integrationTypes`, `contexts`, `defaultMemberPermissions`, `nsfw`) are rejected directly in the authoring file.
+    - `Command.userMenu(config)` — top-level Discord User Context Menu (`name` required, 1–32 chars; no `description`, `options`, or `autocomplete`; `handler` receives `{ invocation: UserMenuInvocationValue }`).
+    - `Command.messageMenu(config)` — top-level Discord Message Context Menu (`name` required, 1–32 chars; no `description`, `options`, or `autocomplete`; `handler` receives `{ invocation: MessageMenuInvocationValue }`).
+  - Restricted `Command.bindName(route, name)` to accept only `UnboundCommandRouteDefinition` (passing an already-named command or context menu is now a compile-time error instead of a silent no-op).
+- **Unified `CommandGroup.make` & `SubcommandGroup.make` (Removed `fromMeta`)**:
+  - Removed `CommandGroup.fromMeta` and `SubcommandGroup.fromMeta`. Both `CommandGroup.make` and `SubcommandGroup.make` now accept either inline options (`{ name, description, middleware?, subcommands, ... }`) or a `_group.ts` metadata descriptor (`{ name, meta, subcommands }`).
+- **Read-Only Group Child Descriptors (Removed `ResolvedSubcommandLeaf.leaf`)**:
+  - Replaced executable child route arrays on `CommandGroupRouteDefinition.children` and `SubcommandGroupDefinition.subcommands` with read-only `CommandGroupChildDescriptor` (`SubcommandLeafDescriptor | SubcommandGroupDescriptor`) objects without `.execute()`.
+  - Removed `ResolvedSubcommandLeaf.leaf` so `ResolvedSubcommandLeaf.execute` is the sole execution entry point (preventing callers from bypassing group middleware).
+
+### Added
+
+- **Left-to-Right Ordered `MiddlewareStack`**:
+  - Added pipeable, FIFO-ordered `MiddlewareStack` combinators on `Middleware`: `Middleware.empty`, `Middleware.from(mw)`, `Middleware.andThen(mw)`, and `Middleware.concat(otherStack)`.
+  - Earlier middleware's provided services satisfy later middleware's requirements at compile time while respecting `phase` (`"pre-ack"` | `"post-ack"`) and `scope` (`"all"` | `"execute"`) boundaries.
+  - Accepted everywhere `MiddlewareInput` is accepted (`Command.*`, `CommandGroup.*`, `SubcommandGroup.*`, `Action.*`, `Plugin.make`, `Conducord.make`, and `RouteRegistry.make`). Plain middleware tuples remain supported for simple non-dependent chains.
+- **Co-Located Context Menus & Filesystem-Driven Codegen**:
+  - Added `Command.collectRouteModule(mod, slug)` and `Command.collectContextMenus(mod)`.
+  - Updated `conducord generate` (`src/cli/generate.ts`) to emit namespace imports (`import * as botRoute0 from "..."`) for command files so any route file under `src/routes/bot/commands/` can co-locate `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)` alongside its `export default` slash command or subcommand—lifting context menus to top-level `botRoutes` automatically with zero parser dependencies and full Cloudflare Workers bundle isolation.
+- **Zero-Generic Discriminated `RegistrationConfig` Union**:
+  - Shared across `Command.slash`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.make`, and `CommandGroup.meta`: `registration: "guild"` accepts `"guild"` / `GuildInstall` and rejects `"user"` / `UserInstall` at compile time without extra generic parameters.
+
+### Migration Guide (v0.4.2 -> v0.5.0-rc.1)
+
+1. **Top-level slash commands** (`src/routes/bot/commands/<name>.ts`): replace `Command.make({ ... })` with `Command.slash({ ... })`.
+2. **Nested subcommands** (`src/routes/bot/commands/<group>/<sub>.ts` or `<group>/<subgroup>/<sub>.ts`): replace `Command.make({ ... })` with `Command.subcommand({ ... })` and remove any top-level-only fields (`registration`, `integrationTypes`, `contexts`, `defaultMemberPermissions`, `nsfw`).
+3. **Context menus**: replace `Command.make({ name, description, triggers: ["user-menu"], ... })` with `Command.userMenu({ name, ... })` (and `"message-menu"` with `Command.messageMenu({ name, ... })`), removing the unused `description` and `triggers` fields.
+4. **Programmatic groups**: replace `CommandGroup.fromMeta({ name, meta, subcommands })` with `CommandGroup.make({ name, meta, subcommands })`, and `SubcommandGroup.fromMeta(...)` with `SubcommandGroup.make(...)`.
+5. **Dependent middleware chains**: compose ordered middleware with `Middleware.empty.pipe(Middleware.andThen(mwA), Middleware.andThen(mwB))` or `Middleware.from(mwA).pipe(Middleware.andThen(mwB))`.
+6. **Regenerate manifests**: run `conducord generate` to update `src/conducord.bot.gen.ts` to the new namespace-import format.
+
 ## [0.4.2] - 2026-12-10
 
 ### Added
@@ -118,40 +156,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - **`conducord/ui` v0.2 & Effect v4 ADTs**:
-  - Discriminated `ButtonProps` (`InteractiveButtonProps | LinkButtonProps | PremiumButtonProps`) backed by `Schema.Literals`, plus `ButtonKind`, `UiEmoji`, `UiNode`, and `ThumbnailAccessory` modeled as `Data.TaggedEnum`.
-  - Entity selects: `RoleSelect`, `ChannelSelect` (`channelTypes`), and `MentionableSelect`, plus `defaultValues` and `required` across all four entity selects.
-  - Components v2 `<File url="attachment://..." spoiler? />` component.
-  - String and custom Snowflake emoji support (`UiEmojiInput`) on `Button` and `StringSelect` options.
-  - `<TextDisplay>` text children (`TextDisplayChild`) with strict compile-time rejection of raw text in non-text containers and `INVALID_TEXT_CHILD` runtime validation.
-  - `<Message>` root component composing `MessageBitSet` (`ephemeral`, `IsComponentsV2`, custom `flags`), rejecting nested/fragment-wrapped `<Message>` (`INVALID_NESTING`) and v2-incompatible `content`/`embeds` (`V2_INCOMPATIBLE_FIELDS`).
-- **`conducord/lint` & `conducord/lint/recommended.json`**:
-  - Zero-dependency `oxlint` JS plugin with import-aware JSX resolution (named, aliased, and namespace imports) and 5 rules: `no-invalid-child`, `max-action-row-children` (including modal 1-`TextInput` cap), `max-top-level-rows`, `no-v2-with-content`, and `no-duplicate-static-custom-id`.
-- **Effect-Native Plugin System (`Plugin.make`)**:
-  - Typed `Plugin.make({ name, routes?, layer?, middleware? })` using Effect's `Layer.scoped` for lifecycle teardown.
-  - Overloaded `Conducord.make({ plugins })` with heterogeneous tuple inference, `Layer.provideMerge` dependency wiring, `PluginCollisionError`, and interaction-scoped global middleware (applied outer-to-inner before route-local middleware, skipping `EventRoute`s).
-- **CLI & Dev Ergonomics**:
-  - `conducord init [dir]` (`--template vps|worker`, `--yes`, `--force`) scaffolding VPS and Cloudflare Worker starters with `AGENTS.md`, `.agents/skills/conducord/SKILL.md`, `.oxlintrc.json`, `.vscode/settings.json`, starter `ping` + `hello` routes, and initial route codegen.
-  - `conducord dev` with auto-detection of `wrangler.jsonc`/`wrangler.json`/`wrangler.toml` vs VPS, write-if-changed `RouteCodegen.emit`, and 100ms debounced single-flight `RouteCodegen.watch`.
-  - `conducord sync --app <path>` to sync plugin-contributed commands from a `ConducordApp` (or `Effect<ConducordApp>`).
-  - Package-level `llms.txt` shipped in npm package `"files"` as the canonical AI reference.
-- **Startup Telemetry & Observability Hardening**:
-  - `BotRunner.start` emits a structured `Conducord bot started` log annotated with `commands`, `actions`, `events`, and `shards`.
-  - `Observability` automatically redacts default sensitive annotation keys (`token`, `authorization`, `cookie`, `secret`, `password`, `interaction_token`, `discord_token`, etc.) merged with custom `redactKeys`.
+  - Migrated `conducord/ui` JSX AST, `Ui.serialize`, and `Ui.serializeModal` to Effect v4 `Data.TaggedEnum` nodes and `Schema` validation.
+  - Added Components v2 (`Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File`, `Thumbnail`) with automatic `IsComponentsV2` flag injection.
+  - Added discriminated `<Button>` union (interactive, link, premium) and entity selects (`UserSelect`, `RoleSelect`, `ChannelSelect`, `MentionableSelect`).
+- **Static Oxlint Plugin (`conducord/lint`)**:
+  - Shipped initial 5 Discord JSX lint rules (`no-invalid-child`, `max-action-row-children`, `max-top-level-rows`, `no-v2-with-content`, `no-duplicate-static-custom-id`) plus `conducord/lint/recommended.json`.
+- **CLI Scaffolding (`conducord init`, `conducord dev`, `conducord generate`, `conducord sync`)**:
+  - Added interactive and non-interactive (`--template vps|worker --yes`) project scaffolding and split static route manifests (`conducord.bot.gen.ts`, `conducord.api.gen.ts`).
+- **Zero-Dep Browser Client (`conducord/client`) & `conducord/observability`**:
+  - Added `Client.make<RpcContract>` zero-dependency JSON-RPC 2.0 proxy and `Observability.layer` (`dev` console + `prod` structured JSON logging).
 
-### Fixed
-
-- `conducord sync` now reads `DISCORD_TOKEN` first and falls back to `DISCORD_BOT_TOKEN` via `Config.orElse`.
-- Eliminated recursive array spread allocations in `flattenFragments` and `normalizeChildren`.
-- `package.json` `"validate"` script now runs `bun run build` before `check` and `test`.
-
-## [0.1.0] - 2026-12-08
+## [0.1.0] - 2026-12-07
 
 ### Added
 
-- Core Effect v4 application model (`Conducord.make`, `Command.make`, `Action.make`, `Page.make`, `Event.make`, `Middleware.make`) with `AppLayer` / `RequestLayer` split and static `AckPolicy` enforcement.
-- Dual-target runtimes: `WorkerHandler.make` (HTTP-only edge Workers with `RuntimeBindings.tag`) and `BotRunner.make` (long-running Bun/Node Gateway with scoped `FiberSet` shutdown).
-- `c1:` Base62 `CustomId` codec with `SnowflakeBase62` and 100-character overflow protection.
-- `conducord/ui` initial TSX runtime and serializer for classic and Components v2 trees plus `<Modal>`.
-- `conducord/http` (`HttpEdge`) and zero-dependency `conducord/client` JSON-RPC 2.0 proxy.
-- `conducord/observability` (`Observability.layer`, `ConsoleLogger`, `StructuredJsonLogger`, `withCorrelation`, `currentTraceId`).
-- `conducord generate` split static manifest codegen and `conducord sync` Discord command sync CLI.
+- Initial release of `conducord` on Effect v4 and Effecord.
+- Core `Conducord.make`, `Command.make`, `Action.make`, `Event.make`, `Middleware.make`, `Plugin.make`, `BotRunner`, and `WorkerHandler`.
+- Branded base62 `CustomId` codec with `SnowflakeBase62` compression.

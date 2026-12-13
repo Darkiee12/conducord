@@ -72,12 +72,11 @@ export default Action.modal({
 When you place actions under `src/routes/bot/actions/`, `conducord generate` emits `src/conducord.actions.gen.ts` with a typed `ActionLinks` tree matching your folder structure. Both zero-parameter (`ActionLinks.hello()`) and parameterized (`ActionLinks.confirm(guildId, page)`) links return their branded `CustomId` synchronously (no `yield*`) and automatically run the route's `Schema` codecs (including `SnowflakeBase62`) once `Action.bindPath` binds the route at startup:
 
 ```tsx
-import { Effect } from "effect";
 import { Command, InitialResponder } from "conducord";
 import { ActionRow, Button, Message } from "conducord/ui";
 import { ActionLinks } from "../../../conducord.actions.gen";
 
-export default Command.make({
+export default Command.slash({
   description: "Open a confirmation card",
   handler: () =>
     InitialResponder.replyUi(

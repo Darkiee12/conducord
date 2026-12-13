@@ -1,6 +1,6 @@
 ---
 title: File-Based Routing
-description: How Conducord discovers commands, nested subcommand trees, actions, events, and RPC routes.
+description: How Conducord discovers commands, co-located context menus, nested subcommand trees, actions, events, and RPC routes.
 ---
 
 Conducord uses static build-time codegen (`conducord generate` / `conducord dev`) instead of runtime directory scanning so bundles stay tree-shakeable and work identically on Cloudflare Workers and Bun/Node VPS.
@@ -12,13 +12,13 @@ src/
 ├── routes/
 │   ├── bot/
 │   │   ├── commands/
-│   │   │   ├── ping.tsx              -> /ping
+│   │   │   ├── ping.tsx              -> /ping (Command.slash)
 │   │   │   └── mod/
 │   │   │       ├── _group.ts         -> CommandGroup.meta(...)
-│   │   │       ├── ban.ts            -> /mod ban
+│   │   │       ├── ban.ts            -> /mod ban (Command.subcommand + optional export const userMenu)
 │   │   │       └── role/
 │   │   │           ├── _group.ts     -> SubcommandGroup.meta(...)
-│   │   │           └── add.ts        -> /mod role add
+│   │   │           └── add.ts        -> /mod role add (Command.subcommand)
 │   │   ├── actions/
 │   │   │   ├── hello.tsx             -> ActionLinks.hello
 │   │   │   └── tickets/
@@ -36,7 +36,7 @@ src/
 
 Running `conducord generate` emits three deterministic, `oxfmt`-compliant files:
 
-1. **`src/conducord.bot.gen.ts`**: Exports `botRoutes` containing all discovered commands, groups, actions, and events.
+1. **`src/conducord.bot.gen.ts`**: Exports `botRoutes` containing all discovered commands, groups, lifted co-located context menus, actions, and events.
 2. **`src/conducord.api.gen.ts`**: Exports API RPC routes and `RpcContract` for `conducord/client`.
 3. **`src/conducord.actions.gen.ts`**: Exports `ActionLinks` so any command, component, or action can encode branded `CustomId`s without importing target action modules directly.
 
@@ -46,11 +46,12 @@ Never edit `*.gen.ts` files manually. They are overwritten on every `conducord g
 
 ## Routing Conventions & Invariants
 
-- **Default exports required**: Every route file under `src/routes/bot/` or `src/routes/api/` must `export default` its route definition (`Command.make`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.*`, `Event.make`, or RPC).
+- **Default exports required (+ optional co-located context menus)**: Every route file under `src/routes/bot/` or `src/routes/api/` must `export default` its route definition (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.*`, `Event.make`, or RPC).
+- **Co-located context menus**: Any command file under `src/routes/bot/commands/` (at root, depth 2, or depth 3) may also export `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)`. Codegen emits filesystem-only namespace imports (`import * as botRoute0 from "..."`) passed to `Command.collectRouteModule` (at root) or `Command.collectContextMenus` (for nested subcommands), automatically lifting co-located context menus to top-level `botRoutes` while keeping Cloudflare Workers bundles isolated.
 - **Ignored files**: Files or directories prefixed with `_` (except `_group.ts` / `_group.tsx` inside `commands/`) or `.` are skipped by codegen. This makes `_shared.ts` or `_components.tsx` safe for colocated helpers.
-- **Automatic slash name binding**: If a file-routed slash command omits `name`, `RouteCodegen` binds the filename automatically via `Command.bindName(cmd, "filename")`.
+- **Automatic slash name binding**: If a file-routed `Command.slash` or `Command.subcommand` omits `name`, `RouteCodegen` binds the filename automatically via `Command.collectRouteModule` / `Command.bindName(mod.default, "filename")`.
 - **Up to 3 command levels**:
-  - Level 1: `commands/ping.tsx` -> `/ping`
-  - Level 2: `commands/mod/_group.ts` + `commands/mod/ban.ts` -> `/mod ban`
-  - Level 3: `commands/mod/role/_group.ts` + `commands/mod/role/add.ts` -> `/mod role add`
+  - Level 1: `commands/ping.tsx` (`Command.slash`, `Command.userMenu`, or `Command.messageMenu`) -> `/ping`
+  - Level 2: `commands/mod/_group.ts` (`CommandGroup.meta`) + `commands/mod/ban.ts` (`Command.subcommand`) -> `/mod ban`
+  - Level 3: `commands/mod/role/_group.ts` (`SubcommandGroup.meta`) + `commands/mod/role/add.ts` (`Command.subcommand`) -> `/mod role add`
 - **Action path binding**: Actions under `src/routes/bot/actions/` that omit an explicit `id` receive a deterministic hashed route path via `Action.bindPath`.

@@ -44,7 +44,7 @@ export default Action.button({
 
 ## 3. Inspect the Starter Command
 
-`src/routes/bot/commands/ping.tsx` calls `ActionLinks.hello(0)` synchronously from `src/conducord.actions.gen.ts` to produce a branded `ButtonCustomId` without circular imports:
+`src/routes/bot/commands/ping.tsx` defines a top-level slash command with `Command.slash` and calls `ActionLinks.hello(0)` synchronously from `src/conducord.actions.gen.ts` to produce a branded `ButtonCustomId` without circular imports:
 
 ```tsx
 import { Effect } from "effect";
@@ -52,7 +52,7 @@ import { Command, InitialResponder } from "conducord";
 import { ActionRow, Button, Message } from "conducord/ui";
 import { ActionLinks } from "../../../conducord.actions.gen";
 
-export default Command.make({
+export default Command.slash({
   description: "Replies with Pong and an interactive button",
   handler: () =>
     Effect.gen(function* () {

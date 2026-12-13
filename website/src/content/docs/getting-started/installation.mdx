@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install Conducord v0.4.2, configure TypeScript JSX, and enable static Oxlint rules.
+description: Install Conducord v0.5.0-rc.1, configure TypeScript JSX, and enable static Oxlint rules.
 ---
 
 import { TabItem, Tabs } from "@astrojs/starlight/components";
@@ -9,7 +9,7 @@ import { TabItem, Tabs } from "@astrojs/starlight/components";
 
 - **Runtime**: Bun `>= 1.2`, Node.js `>= 22` (tested on 22, 24, 26), Deno `>= 2`, or Cloudflare Workers `workerd`
 - **Effect**: `effect` `^4.2.0` (peer dependency)
-- **Effecord**: `effecord` `^0.1.0` (bundled as a direct dependency of `conducord`; install explicitly if you import `effecord/*` subpaths directly under strict package managers such as pnpm)
+- **Effecord**: `effecord` `^0.2.0` (bundled as a direct dependency of `conducord`; install explicitly if you import `effecord/*` subpaths directly under strict package managers such as pnpm)
 - **Optional peers**:
   - `vite` (`^7.0.0 || ^8.0.0`) for Gateway HMR (`conducord dev --hmr`)
   - `bullmq` (`^5.0.0 || ^6.0.0`) for durable Redis-backed background tasks (`conducord/tasks/bullmq`)

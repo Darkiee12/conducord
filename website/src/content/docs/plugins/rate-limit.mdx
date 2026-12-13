@@ -68,20 +68,20 @@ const app = Conducord.make({
 
 Attach rate limits directly to individual commands, groups, or actions:
 
-```ts
-import { Effect } from "effect";
-import { Command, InitialResponder } from "conducord";
+```tsx
+import { Command, InitialResponder, Middleware } from "conducord";
 import { RateLimit } from "conducord/rate-limit";
+import { Message } from "conducord/ui";
 
-export default Command.make({
+export default Command.slash({
   description: "Run an expensive query",
-  middleware: [
+  middleware: Middleware.from(
     RateLimit.guard({
       window: "30 seconds",
       limit: 1,
       scope: "user",
     }),
-  ],
+  ),
   handler: () =>
     InitialResponder.replyUi(<Message content="Query complete!" ephemeral />),
 });

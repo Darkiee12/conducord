@@ -1,18 +1,73 @@
 ---
 title: Middleware & Guards
-description: Compose phased, scoped interaction middleware and stateless pre-ack Guards with compile-time responder checks.
+description: Compose left-to-right ordered MiddlewareStacks, phased/scoped interaction middleware, and stateless pre-ack Guards with compile-time responder checks.
 ---
 
-Conducord middleware wraps interaction execution in an outer-to-inner Effect pipeline. Middleware can run at the app level (`Conducord.make`), plugin level (`Plugin.make`), command group level (`CommandGroup.meta` / `SubcommandGroup.meta`), or individual command/action level.
+Conducord middleware wraps interaction execution in an outer-to-inner Effect pipeline. Middleware can run at the app level (`Conducord.make`), plugin level (`Plugin.make`), command group level (`CommandGroup.meta` / `CommandGroup.make` / `SubcommandGroup.meta` / `SubcommandGroup.make`), or individual command/action level (`Command.*` / `Action.*`).
 
 ## Execution Order
 
 1. **App middleware** (`Conducord.make({ middleware })`)
 2. **Plugin middleware** (`Plugin.make({ middleware })`)
 3. **Command group / subcommand group middleware**
-4. **Route middleware** (`Command.make` / `Action.*`)
+4. **Route middleware** (`Command.slash` / `Command.subcommand` / `Command.userMenu` / `Command.messageMenu` / `Action.*`)
 
 Middleware only runs on Discord interactions (commands, actions, autocomplete); it does not run on Gateway `Event.make` routes.
+
+## Ordered `MiddlewareStack` Composition
+
+Use `Middleware.empty`, `Middleware.from`, `Middleware.andThen`, and `Middleware.concat` to compose pipeable, left-to-right (FIFO) middleware stacks where earlier middleware's provided services satisfy later middleware's requirements at compile time:
+
+```ts
+import { Context, Effect, Layer } from "effect";
+import { Guards, Middleware } from "conducord";
+
+class AuthContext extends Context.Service<AuthContext, { readonly userId: string }>()(
+  "app/AuthContext",
+) {}
+
+class AuditLogger extends Context.Service<
+  AuditLogger,
+  { readonly log: (action: string) => Effect.Effect<void> }
+>()("app/AuditLogger") {}
+
+const authMiddleware = Middleware.make({
+  name: "auth",
+  phase: "pre-ack",
+  scope: "all",
+  run: (_invocation, next) =>
+    Effect.provide(next, Layer.succeed(AuthContext, { userId: "123" })),
+});
+
+const auditMiddleware = Middleware.make({
+  name: "audit",
+  phase: "post-ack",
+  scope: "execute",
+  run: (_invocation, next) =>
+    Effect.gen(function* () {
+      const auth = yield* AuthContext;
+      yield* Effect.provide(
+        next,
+        Layer.succeed(AuditLogger, {
+          log: (action) => Effect.logInfo(`[${auth.userId}] ${action}`),
+        }),
+      );
+    }),
+});
+
+export const modMiddleware = Middleware.empty.pipe(
+  Middleware.andThen(Guards.guildOnly()),
+  Middleware.andThen(authMiddleware),
+  Middleware.andThen(auditMiddleware),
+);
+```
+
+- **`Middleware.empty`**: Starts an empty `MiddlewareStack`.
+- **`Middleware.from(mw)`**: Wraps a single `MiddlewareDefinition` in a `MiddlewareStack`.
+- **`Middleware.andThen(mw)`**: Appends a middleware to the right (FIFO execution) and subtracts previously provided services from its requirements (respecting `phase` and `scope` boundaries).
+- **`Middleware.concat(otherStack)`**: Concatenates two `MiddlewareStack` values in order.
+
+Plain middleware tuple arrays (`[mw1, mw2]`) remain accepted via `MiddlewareInput` for simple non-dependent chains, while `MiddlewareStack` is recommended whenever middleware depend on services provided by earlier middleware or when composing reusable stacks.
 
 ## Phases & Scopes
 
@@ -42,6 +97,7 @@ export const requestIdMiddleware = Middleware.make({
 
 - `"pre-ack"` middleware cannot require any responder (`InitialResponder`, `UpdateResponder`, `DeferredResponder`, `FollowupResponder`) — doing so produces a `ConducordTypeError`.
 - `"all"`-scoped middleware cannot require responders because autocomplete interactions do not have message responders.
+- Global (`Conducord.make`), plugin (`Plugin.make`), and group (`CommandGroup.*` / `SubcommandGroup.*`) middleware cannot require responder services.
 
 ## Built-In `Guards`
 
@@ -54,13 +110,12 @@ export const requestIdMiddleware = Middleware.make({
 - `Guards.deny(code, message, { retryAfterMs? })` — helper to fail with a structured `GuardError` inside custom middleware or plugins (used by `conducord/rate-limit`)
 
 ```ts
-import { CommandGroup, Guards } from "conducord";
+import { CommandGroup, Guards, Middleware } from "conducord";
 
 export default CommandGroup.meta({
   description: "Admin commands",
-  middleware: [
+  middleware: Middleware.from(
     Guards.guildOnly("This command can only be used in a server."),
-    Guards.requirePermissions(["Administrator"]),
-  ],
+  ).pipe(Middleware.andThen(Guards.requirePermissions(["Administrator"]))),
 });
 ```

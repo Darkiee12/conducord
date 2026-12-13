@@ -1,18 +1,23 @@
 ---
 title: Commands & Groups
-description: Define typed slash commands, context menus, nested subcommand trees, autocomplete, and readable ConducordTypeError diagnostics.
+description: Define role-segmented slash commands, subcommands, context menus, co-located menus, nested subcommand trees, autocomplete, and readable ConducordTypeError diagnostics.
 ---
 
-`Command.make` defines slash commands and user/message context menu commands with a single generic signature and compile-time validation.
+Conducord provides four role-segmented command constructors so invalid placement or metadata fails directly in the authoring file at compile time:
 
-## Slash Commands & Options
+- **`Command.slash`** — top-level slash command (`scope: "top-level"`)
+- **`Command.subcommand`** — nested slash leaf inside a `CommandGroup` or `SubcommandGroup` (`scope: "leaf"`)
+- **`Command.userMenu`** — top-level Discord User Context Menu
+- **`Command.messageMenu`** — top-level Discord Message Context Menu
+
+## Top-Level Slash Commands (`Command.slash`)
 
 ```ts
 import { Effect, Option } from "effect";
 import { interactionGuildId } from "effecord/model/interaction";
 import { Command, CommandOption, DeferredResponder } from "conducord";
 
-export default Command.make({
+export default Command.slash({
   description: "Count words in a message",
   options: {
     topic: CommandOption.string({
@@ -44,6 +49,17 @@ export default Command.make({
 });
 ```
 
+Omitting `name` returns an `UnboundCommandRouteDefinition` that `conducord generate` binds from the filename via `Command.collectRouteModule` / `Command.bindName`. Supplying `name` returns a bound `TopLevelCommandRouteDefinition` ready for programmatic registration.
+
+### Discriminated `RegistrationConfig`
+
+Top-level commands (`Command.slash`, `Command.userMenu`, `Command.messageMenu`) and command groups (`CommandGroup.make`, `CommandGroup.meta`) share a zero-generic discriminated `RegistrationConfig` union:
+
+- `{ registration?: "global", integrationTypes?: ReadonlyArray<IntegrationTypeInput> }`
+- `{ registration: "guild", integrationTypes?: ReadonlyArray<GuildOnlyIntegrationTypeInput> }`
+
+Setting `registration: "guild"` accepts `"guild"` or `ApplicationIntegrationType.enums.GuildInstall` and rejects `"user"` / `UserInstall` at compile time.
+
 ### Optional Options & Snowflake Types
 
 - **Optional options use `Option<T>`**: Every `CommandOption` defaults to `required: true` and unwraps directly to `T` in `options`. When you set `required: false`, its handler type is Effect `Option.Option<T>`—unwrap it with `Option.getOrElse`, `Option.match`, or `Option.isSome`.
@@ -65,46 +81,54 @@ export default Command.make({
 
 Any `string`, `integer`, or `number` option with `autocomplete: true` (mutually exclusive with `choices`) requires a matching handler in `autocomplete`. Results are automatically sanitized (`<= 25` choices, `<= 100` chars, finite numbers) and fail-soft to `[]` on error or timeout.
 
-## Context Menu Triggers
+## Nested Subcommands (`Command.subcommand`) & Co-Located Context Menus
 
-Pass `triggers` to register user or message context menus. `invocation` is automatically narrowed by `triggers`:
+Use `Command.subcommand` for files placed inside a command group or subcommand group directory (for example `src/routes/bot/commands/mod/ban.ts`). Top-level-only metadata fields (`registration`, `integrationTypes`, `contexts`, `defaultMemberPermissions`, `nsfw`) are absent from `Command.subcommand`'s config type, so invalid fields fail immediately in the authoring file.
 
-- `"slash"` (default)
-- `"user-menu"` — exposes resolved `invocation.targetUser` and `invocation.targetMember`
-- `"message-menu"` — exposes resolved `invocation.targetMessage`
+Any command file under `src/routes/bot/commands/` can also co-locate named `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)` exports to share domain logic with a slash command or subcommand. `conducord generate` automatically lifts co-located context menus to top-level routes:
 
 ```ts
 import { Effect } from "effect";
-import { Command, InitialResponder } from "conducord";
+import { Command, CommandOption, InitialResponder } from "conducord";
 
-export default Command.make({
+const inspectTarget = (label: string) =>
+  InitialResponder.replyUi(<Message content={`Inspected: ${label}`} ephemeral />);
+
+export default Command.subcommand({
+  description: "Inspect a message by ID",
+  options: {
+    id: CommandOption.string({ description: "Message ID" }),
+  },
+  handler: ({ options }) => inspectTarget(options.id),
+});
+
+export const messageMenu = Command.messageMenu({
   name: "Inspect Message",
-  description: "Inspect a message",
-  triggers: ["message-menu"],
-  handler: ({ invocation }) =>
-    Effect.gen(function* () {
-      const responder = yield* InitialResponder;
-      yield* responder.reply({
-        content: `Message ID: ${String(invocation.targetMessage.id)}`,
-        ephemeral: true,
-      });
-    }),
+  registration: "guild",
+  handler: ({ invocation }) => inspectTarget(String(invocation.targetMessage.id)),
 });
 ```
 
+- `Command.userMenu` requires `name` (1–32 chars), excludes `description`/`options`/`autocomplete`, and narrows `invocation` to `UserMenuInvocationValue` (`targetUser`, `targetMember`).
+- `Command.messageMenu` requires `name` (1–32 chars), excludes `description`/`options`/`autocomplete`, and narrows `invocation` to `MessageMenuInvocationValue` (`targetMessage`).
+- Standalone context menu files can also `export default Command.userMenu(...)` or `export default Command.messageMenu(...)` directly at `src/routes/bot/commands/<file>.ts`.
+
 ## Command Groups & Subcommand Groups
 
-Compose depth-2 (`/mod ban`) and depth-3 (`/mod role add`) command hierarchies via `_group.ts` metadata files or programmatically with `CommandGroup.make` / `SubcommandGroup.make`.
+Compose depth-2 (`/mod ban`) and depth-3 (`/mod role add`) command hierarchies via `_group.ts` metadata files or programmatically with unified `CommandGroup.make` and `SubcommandGroup.make`.
 
 `src/routes/bot/commands/mod/_group.ts`:
 
 ```ts
-import { CommandGroup, Guards } from "conducord";
+import { CommandGroup, Guards, Middleware } from "conducord";
 
 export default CommandGroup.meta({
   description: "Moderation commands",
   defaultMemberPermissions: "ManageRoles",
-  middleware: [Guards.guildOnly(), Guards.requirePermissions(["ManageRoles"])],
+  registration: "guild",
+  middleware: Middleware.from(Guards.guildOnly()).pipe(
+    Middleware.andThen(Guards.requirePermissions(["ManageRoles"])),
+  ),
 });
 ```
 
@@ -117,6 +141,8 @@ export default SubcommandGroup.meta({
   description: "Manage guild roles",
 });
 ```
+
+Programmatically, both `CommandGroup.make` and `SubcommandGroup.make` accept either inline metadata (`{ name, description, middleware?, subcommands, ... }`) or a `meta` descriptor (`{ name, meta, subcommands }`) with compile-time non-empty `subcommands` validation. Built groups expose read-only child descriptors (`CommandGroupChildDescriptor`) without `.execute()` so callers cannot bypass group middleware.
 
 ### App-Wide `commandDefaults`
 
@@ -137,12 +163,12 @@ Individual commands can override `defaultMemberPermissions: null` to make a spec
 
 ## Readable `ConducordTypeError<Message>` Diagnostics
 
-Starting in v0.4.2, all public builders (`Command.make`, `Command.bindName`, `Conducord.make`, `WorkerHandler.make`, `Middleware.make`) use single generic signatures instead of multi-overload signatures.
+Conducord's role-segmented builders (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `Command.bindName`, `CommandGroup.make`, `SubcommandGroup.make`, `Conducord.make`, `WorkerHandler.make`, `Middleware.make`) surface branded, unconstructable `ConducordTypeError<Message>` diagnostics directly at the offending field:
 
-Invalid Discord metadata produces a branded, unconstructable `ConducordTypeError<Message>` directly at the offending field instead of a cryptic `never` or overload fallthrough:
-
-- Invalid slash command names (uppercase, spaces, or `> 32` characters)
+- Invalid slash command names (uppercase, spaces, or `> 32` characters) or context menu names (`> 32` characters)
 - Empty or `> 100`-character command descriptions
+- Top-level metadata placed on `Command.subcommand`, or `description`/`options`/`autocomplete` placed on `Command.userMenu` / `Command.messageMenu`
 - Invalid option names or combining `autocomplete: true` with `choices`
-- Invalid `registration: "guild"` combined with `integrationTypes: ["UserInstall"]`
-- Yielding responders inside `"pre-ack"` or `"all"`-scoped middleware
+- Invalid `registration: "guild"` combined with `integrationTypes: ["user"]` or `["UserInstall"]`
+- Passing an already-named command or context menu to `Command.bindName`
+- Yielding responders inside `"pre-ack"`, `"all"`-scoped, or group/plugin/global middleware
