@@ -139,6 +139,7 @@ describe("conducord/lint", () => {
       "no-duplicate-static-custom-id",
       "no-invalid-child",
       "no-v2-with-content",
+      "text-limits",
       "valid-modal-label",
       "valid-responder-root",
       "valid-text-slot",
@@ -154,6 +155,7 @@ describe("conducord/lint", () => {
       "conducord/valid-responder-root": "error",
       "conducord/component-bounds": "error",
       "conducord/dynamic-component-bounds": "warn",
+      "conducord/text-limits": "error",
     });
     expect(
       conducordLintPlugin.configs.recommended.rules["conducord/dynamic-component-bounds"],

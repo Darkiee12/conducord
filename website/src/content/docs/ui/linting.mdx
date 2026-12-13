@@ -20,7 +20,7 @@ Projects scaffolded with `bunx conducord init` include this configuration automa
 
 ## Rules Reference
 
-`conducord/lint` ships 10 rules (9 errors + 1 warning in the recommended preset):
+`conducord/lint` ships 11 rules (10 errors + 1 warning in the recommended preset):
 
 | Rule | Severity | What It Enforces |
 | --- | --- | --- |
@@ -34,6 +34,7 @@ Projects scaffolded with `bunx conducord init` include this configuration automa
 | `conducord/valid-responder-root` | `error` | Enforces matching `<Message>` or `<Modal>` roots on `*Responder.*Ui` and `Ui.make*` calls, and forbids `<Poll>` on edit responders. |
 | `conducord/component-bounds` | `error` | Flags statically proven Discord underflow/overflow counts (empty `ActionRow`/`Container`/`MediaGallery`/`Modal`, `Section` 1–3 `TextDisplay`, `Container` 1–10, `MediaGallery` 1–10, `StringSelect` 1–25, `CheckboxGroup` 1–10, `RadioGroup` 2–10, `Modal` 1–5, V2 40-component cap, `Embed` 25 fields / 10 per message, `Poll` 1 question + 1–10 answers), duplicate option `value`s, and multiple `default` options on `RadioGroup`. |
 | `conducord/dynamic-component-bounds` | `warn` | Warns when dynamic loops, spreads, prop variables, or conditional branches cannot be statically proven within Discord bounds. |
+| `conducord/text-limits` | `error` | Flags statically proven Discord character-limit overflows across both Conducord JSX UI and `effecord/builders` (`EmbedBuilder`, `ModalBuilder`, `MessageBuilder`, and component helpers) — including embed titles/descriptions/fields/footers/authors, 6,000-char embed budgets, 4,000-char `TextDisplay` budgets, button/select/modal labels, `customId`s, and poll text. |
 
 ## Programmatic Export
 

@@ -9,6 +9,7 @@
     "conducord/valid-modal-label": "error",
     "conducord/valid-responder-root": "error",
     "conducord/component-bounds": "error",
-    "conducord/dynamic-component-bounds": "warn"
+    "conducord/dynamic-component-bounds": "warn",
+    "conducord/text-limits": "error"
   }
 }

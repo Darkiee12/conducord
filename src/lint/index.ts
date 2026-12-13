@@ -11,6 +11,7 @@ import {
   validResponderRootRule,
   validTextSlotRule,
 } from "./rules.js";
+import { textLimitsRule } from "./text-limits.js";
 
 export type {
   AstExpression,
@@ -68,6 +69,7 @@ const rules = {
   "valid-responder-root": validResponderRootRule,
   "component-bounds": componentBoundsRule,
   "dynamic-component-bounds": dynamicComponentBoundsRule,
+  "text-limits": textLimitsRule,
 } as const;
 
 export type RecommendedRulesConfig = Readonly<
@@ -85,6 +87,7 @@ export const recommendedRules: RecommendedRulesConfig = {
   "conducord/valid-responder-root": "error",
   "conducord/component-bounds": "error",
   "conducord/dynamic-component-bounds": "warn",
+  "conducord/text-limits": "error",
 };
 
 const basePlugin = Plugin.define({
