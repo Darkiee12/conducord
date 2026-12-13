@@ -122,11 +122,13 @@ const serializeUiForPrefix = (
   node: UiSerializable,
 ): Effect.Effect<SerializedUiPayload, UiValidationError> => {
   const serializer = node[UiSerializeSymbol];
+
   const serializeEffect =
     serializer !== undefined
       ? serializer.toMessage
       : (() => {
           const fallback = getDefaultUiSerializer();
+
           return fallback !== undefined && fallback.isSupported(node)
             ? fallback.toMessage(node)
             : Effect.fail(

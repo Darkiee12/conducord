@@ -187,6 +187,7 @@ const callMethod = async <P, A, E>(
     params === undefined ? { jsonrpc: "2.0", id, method } : { jsonrpc: "2.0", id, method, params };
 
   let response: Response;
+
   try {
     const headers = await resolveHeaders(options);
     response = await fetchFn(options.url, {
@@ -205,10 +206,12 @@ const callMethod = async <P, A, E>(
     );
   }
 
+  const parseJson: (text: string) => JsonRpcEnvelope<A, E> | null | undefined = JSON.parse;
   let payload: JsonRpcEnvelope<A, E> | null | undefined;
+
   try {
     const text = await response.text();
-    payload = JSON.parse(text) as JsonRpcEnvelope<A, E> | null | undefined;
+    payload = parseJson(text);
   } catch (reason) {
     return protocolError(-32700, formatRejection(reason));
   }
@@ -233,6 +236,7 @@ function createProxy<Contract>(
   methodPath: string,
 ): ClientProxy<Contract> | ProxyCallable {
   const children = new Map<string, ClientProxy<Contract> | ProxyCallable>();
+
   const target: ProxyCallable = (payload) =>
     callMethod(options, fetchFn, nextId, methodPath, payload);
 
@@ -247,15 +251,18 @@ function createProxy<Contract>(
       }
 
       const cached = children.get(prop);
+
       if (cached !== undefined) {
         return cached;
       }
 
       const nextPath = methodPath.length === 0 ? prop : `${methodPath}.${prop}`;
       const child = createProxy<Contract>(options, fetchFn, nextId, nextPath);
+
       if (children.size < 256) {
         children.set(prop, child);
       }
+
       return child;
     },
   });

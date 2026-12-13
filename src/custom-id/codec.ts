@@ -17,9 +17,11 @@ const textEncoder = new TextEncoder();
 
 const BASE62_DECODE_TABLE = (() => {
   const table = new Int8Array(128).fill(-1);
+
   for (let i = 0; i < BASE62_ALPHABET.length; i += 1) {
     table[BASE62_ALPHABET.charCodeAt(i)] = i;
   }
+
   return table;
 })();
 
@@ -39,11 +41,13 @@ export const encodeBase62 = (value: bigint): string => {
   if (value <= MAX_SAFE_BIGINT) {
     let current = Number(value);
     let out = "";
+
     while (current > 0) {
       const remainder = current % 62;
       out = (BASE62_ALPHABET[remainder] ?? "") + out;
       current = Math.floor(current / 62);
     }
+
     return out;
   }
 
@@ -62,6 +66,7 @@ export const encodeBase62 = (value: bigint): string => {
 export const decodeBase62 = (encoded: string): Effect.Effect<bigint, CustomIdDecodeError> =>
   Effect.suspend(() => {
     const len = encoded.length;
+
     if (len === 0) {
       return Effect.fail(
         new CustomIdDecodeError({
@@ -73,9 +78,11 @@ export const decodeBase62 = (encoded: string): Effect.Effect<bigint, CustomIdDec
 
     if (len <= 8) {
       let acc = 0;
+
       for (let index = 0; index < len; index += 1) {
         const code = encoded.charCodeAt(index);
         const digit = code < 128 ? (BASE62_DECODE_TABLE[code] ?? -1) : -1;
+
         if (digit < 0) {
           return Effect.fail(
             new CustomIdDecodeError({
@@ -84,8 +91,10 @@ export const decodeBase62 = (encoded: string): Effect.Effect<bigint, CustomIdDec
             }),
           );
         }
+
         acc = acc * 62 + digit;
       }
+
       return Effect.succeed(BigInt(acc));
     }
 
@@ -290,15 +299,19 @@ export const hashRoutePath = (normalizedPath: string): Effect.Effect<string> =>
 export const escapeCustomIdSegment = (value: string): string => {
   const hasEscape = value.indexOf(CUSTOM_ID_ESCAPE) !== -1;
   const hasSeparator = value.indexOf(CUSTOM_ID_SEPARATOR) !== -1;
+
   if (!hasEscape && !hasSeparator) {
     return value;
   }
+
   let escaped = hasEscape
     ? value.replaceAll(CUSTOM_ID_ESCAPE, `${CUSTOM_ID_ESCAPE}${CUSTOM_ID_ESCAPE}`)
     : value;
+
   if (hasSeparator) {
     escaped = escaped.replaceAll(CUSTOM_ID_SEPARATOR, `${CUSTOM_ID_ESCAPE}${CUSTOM_ID_SEPARATOR}`);
   }
+
   return escaped;
 };
 

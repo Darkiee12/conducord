@@ -59,15 +59,18 @@ const evictOldestBatchInPlace = (
   if (batchTarget === 1) {
     let oldestKey: string | undefined = undefined;
     let oldestReset = Infinity;
+
     for (const [entryKey, entryValue] of entries) {
       if (entryKey !== protectedKey && entryValue.resetAtMs < oldestReset) {
         oldestReset = entryValue.resetAtMs;
         oldestKey = entryKey;
       }
     }
+
     if (oldestKey !== undefined) {
       entries.delete(oldestKey);
     }
+
     return;
   }
 

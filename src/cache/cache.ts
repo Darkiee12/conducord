@@ -53,6 +53,7 @@ export interface ReadWriteCache<
 export const invalidateTag = (tag: string): Effect.Effect<void, CacheStoreError, CacheStore> =>
   Effect.gen(function* () {
     const store = yield* CacheStore;
+
     return yield* store.invalidateTag(tag);
   });
 
@@ -67,6 +68,7 @@ export const invalidateTags = (
 
   return Effect.gen(function* () {
     const store = yield* CacheStore;
+
     return yield* Effect.forEach(uniqueTags, (tag) => store.invalidateTag(tag), {
       concurrency: INVALIDATION_CONCURRENCY,
       discard: true,
@@ -76,6 +78,7 @@ export const invalidateTags = (
 
 const buildCacheKeyPrefix = (name: string, version: string | undefined): string => {
   const encodedName = encodeURIComponent(name);
+
   return version !== undefined && version.length > 0
     ? `${encodedName}:v=${encodeURIComponent(version)}:`
     : `${encodedName}:`;

@@ -39,9 +39,11 @@ const isWhitespaceCode = (code: number): boolean => {
   if (code === 32 || (code >= 9 && code <= 13)) {
     return true;
   }
+
   if (code < 128) {
     return false;
   }
+
   return String.fromCharCode(code).trim().length === 0;
 };
 
@@ -117,6 +119,7 @@ export const matchCustomPrefix = (
   if (Option.isOption(result)) {
     if (Option.isSome(result)) {
       const prefix = result.value;
+
       if (prefix.length > 0 && content.startsWith(prefix)) {
         bestPrefix = prefix;
         bestLen = prefix.length;
@@ -125,6 +128,7 @@ export const matchCustomPrefix = (
   } else {
     for (let i = 0; i < result.length; i += 1) {
       const prefix = result[i];
+
       if (prefix !== undefined && prefix.length > bestLen && content.startsWith(prefix)) {
         bestPrefix = prefix;
         bestLen = prefix.length;

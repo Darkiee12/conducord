@@ -1528,6 +1528,7 @@ function buildCommandGroupRoute<
     string,
     Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR, GroupAutoR>>
   >();
+
   const groupedLeaves = new Map<
     string,
     Map<string, Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR, GroupAutoR>>>
@@ -1538,10 +1539,12 @@ function buildCommandGroupRoute<
       if (directLeaves.has(child.name)) {
         continue;
       }
+
       const combinedPre: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> = [
         ...preAckMiddleware,
         ...child.preAckMiddleware,
       ];
+
       directLeaves.set(
         child.name,
         Option.some({
@@ -1567,19 +1570,23 @@ function buildCommandGroupRoute<
         string,
         Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, GroupAckR, GroupAutoR>>
       >();
+
       const combinedPost: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR>> = [
         ...postAckMiddleware,
         ...child.postAckMiddleware,
       ];
+
       for (const leaf of child.subcommands) {
         if (subMap.has(leaf.name)) {
           continue;
         }
+
         const combinedPre: ReadonlyArray<AnyMiddleware<Invocation, GroupE, GroupR | GroupAckR>> = [
           ...preAckMiddleware,
           ...child.preAckMiddleware,
           ...leaf.preAckMiddleware,
         ];
+
         subMap.set(
           leaf.name,
           Option.some({
@@ -1605,6 +1612,7 @@ function buildCommandGroupRoute<
           }),
         );
       }
+
       groupedLeaves.set(child.name, subMap);
     }
   }

@@ -164,6 +164,7 @@ const serializeUiMessageForResponder = (
         : serializer.toMessage;
   } else {
     const fallback = getDefaultUiSerializer();
+
     if (fallback === undefined || !fallback.isSupported(node)) {
       return Effect.fail(
         new UiValidationError({
@@ -175,6 +176,7 @@ const serializeUiMessageForResponder = (
         }),
       );
     }
+
     serializeEffect = Effect.flatMap(ValidateUi, (validateUi) =>
       validateUi ? fallback.toMessage(node) : fallback.toMessage(node, SKIP_VALIDATION_OPTIONS),
     );
@@ -205,6 +207,7 @@ const serializeUiModalForResponder = (
         : serializer.toModal;
   } else {
     const fallback = getDefaultUiSerializer();
+
     if (fallback === undefined || !fallback.isSupported(node)) {
       return Effect.fail(
         new UiValidationError({
@@ -216,6 +219,7 @@ const serializeUiModalForResponder = (
         }),
       );
     }
+
     serializeEffect = Effect.flatMap(ValidateUi, (validateUi) =>
       validateUi ? fallback.toModal(node) : fallback.toModal(node, SKIP_VALIDATION_OPTIONS),
     );

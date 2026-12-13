@@ -321,6 +321,100 @@ const lookupRecordOption = <A>(
     ? Option.fromUndefinedOr(record[key])
     : Option.none();
 
+type ResolvedSlashOption = Extract<
+  ApplicationCommandInteractionDataOption,
+  {
+    readonly type:
+      | typeof ApplicationCommandOptionType.enums.User
+      | typeof ApplicationCommandOptionType.enums.Channel
+      | typeof ApplicationCommandOptionType.enums.Role
+      | typeof ApplicationCommandOptionType.enums.Mentionable
+      | typeof ApplicationCommandOptionType.enums.Attachment;
+  }
+>;
+
+const appendResolvedSlashOption = (
+  target: HashMap.HashMap<string, SlashOptionValue>,
+  option: ResolvedSlashOption,
+  resolvedData: ResolvedData | undefined,
+): void => {
+  switch (option.type) {
+    case ApplicationCommandOptionType.enums.User: {
+      const key = String(option.value);
+
+      HashMap.set(
+        target,
+        option.name,
+        SlashOptionValue.User({
+          value: {
+            id: option.value,
+            user: lookupRecordOption(resolvedData?.users, key),
+            member: lookupRecordOption(resolvedData?.members, key),
+          },
+        }),
+      );
+      break;
+    }
+
+    case ApplicationCommandOptionType.enums.Channel:
+      HashMap.set(
+        target,
+        option.name,
+        SlashOptionValue.Channel({
+          value: {
+            id: option.value,
+            channel: lookupRecordOption(resolvedData?.channels, String(option.value)),
+          },
+        }),
+      );
+      break;
+
+    case ApplicationCommandOptionType.enums.Role:
+      HashMap.set(
+        target,
+        option.name,
+        SlashOptionValue.Role({
+          value: {
+            id: option.value,
+            role: lookupRecordOption(resolvedData?.roles, String(option.value)),
+          },
+        }),
+      );
+      break;
+
+    case ApplicationCommandOptionType.enums.Mentionable: {
+      const key = String(option.value);
+
+      HashMap.set(
+        target,
+        option.name,
+        SlashOptionValue.Mentionable({
+          value: {
+            id: option.value,
+            user: lookupRecordOption(resolvedData?.users, key),
+            member: lookupRecordOption(resolvedData?.members, key),
+            role: lookupRecordOption(resolvedData?.roles, key),
+          },
+        }),
+      );
+      break;
+    }
+
+    case ApplicationCommandOptionType.enums.Attachment:
+      HashMap.set(
+        target,
+        option.name,
+        SlashOptionValue.Attachment({
+          value: {
+            id: option.value,
+            attachment: lookupRecordOption(resolvedData?.attachments, String(option.value)),
+          },
+        }),
+      );
+      break;
+  }
+};
+
 const appendSlashOptions = (
   target: HashMap.HashMap<string, SlashOptionValue>,
   items: ReadonlyArray<ApplicationCommandInteractionDataOption>,
@@ -346,79 +440,19 @@ const appendSlashOptions = (
       case ApplicationCommandOptionType.enums.Boolean:
         HashMap.set(target, option.name, SlashOptionValue.Boolean({ value: option.value }));
         break;
-      case ApplicationCommandOptionType.enums.User: {
-        const key = String(option.value);
-        HashMap.set(
-          target,
-          option.name,
-          SlashOptionValue.User({
-            value: {
-              id: option.value,
-              user: lookupRecordOption(resolvedData?.users, key),
-              member: lookupRecordOption(resolvedData?.members, key),
-            },
-          }),
-        );
-        break;
-      }
-      case ApplicationCommandOptionType.enums.Channel:
-        HashMap.set(
-          target,
-          option.name,
-          SlashOptionValue.Channel({
-            value: {
-              id: option.value,
-              channel: lookupRecordOption(resolvedData?.channels, String(option.value)),
-            },
-          }),
-        );
-        break;
-      case ApplicationCommandOptionType.enums.Role:
-        HashMap.set(
-          target,
-          option.name,
-          SlashOptionValue.Role({
-            value: {
-              id: option.value,
-              role: lookupRecordOption(resolvedData?.roles, String(option.value)),
-            },
-          }),
-        );
-        break;
-      case ApplicationCommandOptionType.enums.Mentionable: {
-        const key = String(option.value);
-        HashMap.set(
-          target,
-          option.name,
-          SlashOptionValue.Mentionable({
-            value: {
-              id: option.value,
-              user: lookupRecordOption(resolvedData?.users, key),
-              member: lookupRecordOption(resolvedData?.members, key),
-              role: lookupRecordOption(resolvedData?.roles, key),
-            },
-          }),
-        );
-        break;
-      }
-      case ApplicationCommandOptionType.enums.Attachment:
-        HashMap.set(
-          target,
-          option.name,
-          SlashOptionValue.Attachment({
-            value: {
-              id: option.value,
-              attachment: lookupRecordOption(resolvedData?.attachments, String(option.value)),
-            },
-          }),
-        );
-        break;
       case ApplicationCommandOptionType.enums.SubCommand:
       case ApplicationCommandOptionType.enums.SubCommandGroup:
         if (Predicate.isNotUndefined(option.options)) {
           appendSlashOptions(target, option.options, resolvedData);
         }
 
+        break;
+      case ApplicationCommandOptionType.enums.User:
+      case ApplicationCommandOptionType.enums.Channel:
+      case ApplicationCommandOptionType.enums.Role:
+      case ApplicationCommandOptionType.enums.Mentionable:
+      case ApplicationCommandOptionType.enums.Attachment:
+        appendResolvedSlashOption(target, option, resolvedData);
         break;
     }
   }
@@ -431,8 +465,10 @@ const flattenSlashOptions = (
   if (Option.isNone(options) || options.value.length === 0) {
     return HashMap.empty();
   }
+
   const items = options.value;
   const resolvedData = Option.getOrUndefined(resolved);
+
   return HashMap.mutate(HashMap.empty<string, SlashOptionValue>(), (mutable) => {
     appendSlashOptions(mutable, items, resolvedData);
   });
@@ -580,7 +616,9 @@ const makeInitialResponders = (
           }),
         );
       }
+
       responseSlot.value = payload;
+
       return Effect.void;
     });
 
@@ -1269,6 +1307,10 @@ interface PreAckOutcome {
   readonly capturedContext: Context.Context<never>;
 }
 
+interface PreAckOutcomeSlot {
+  value: PreAckOutcome | undefined;
+}
+
 export const InteractionDispatcher = {
   make: <E = never, R = never, ErrR = never>(
     registry: RouteRegistry<E, R>,
@@ -1348,13 +1390,13 @@ export const InteractionDispatcher = {
         );
 
         const responseSlot: ResponseSlot = { value: undefined };
-        let preAckOutcome: PreAckOutcome | undefined = undefined;
+        const preAckOutcomeSlot: PreAckOutcomeSlot = { value: undefined };
 
         const phase1Terminal: Effect.Effect<void, E | LifecycleError, R> = Effect.gen(function* () {
           const capturedContext = yield* Effect.context<never>();
           const policy = yield* resolved.resolveAckPolicy(resolved.invocation);
 
-          preAckOutcome = { policy, capturedContext };
+          preAckOutcomeSlot.value = { policy, capturedContext };
 
           if (policy === "Immediate") {
             const initialResponders = makeInitialResponders(
@@ -1451,6 +1493,8 @@ export const InteractionDispatcher = {
 
           return toImmediateDispatchResult(fallbackResponse.value);
         }
+
+        const preAckOutcome = preAckOutcomeSlot.value;
 
         if (preAckOutcome === undefined) {
           return yield* new AckPolicyViolationError({

@@ -32,11 +32,14 @@ export const makeMemoryCacheStore = (
 
     const unlinkEntryTags = (key: string, entry: MemoryEntry, skipTag?: string): void => {
       const tags = entry.tags;
+
       for (let i = 0; i < tags.length; i += 1) {
         const tag = tags[i];
+
         if (tag === undefined || tag === skipTag) {
           continue;
         }
+
         const indexedKeys = tagIndex.get(tag);
 
         if (indexedKeys !== undefined) {
@@ -54,9 +57,11 @@ export const makeMemoryCacheStore = (
 
       if (existing !== undefined) {
         entries.delete(key);
+
         if (lastKey === key) {
           lastKey = undefined;
         }
+
         unlinkEntryTags(key, existing, skipTag);
       }
     };
@@ -101,9 +106,11 @@ export const makeMemoryCacheStore = (
 
       for (let i = 0; i < uniqueTags.length; i += 1) {
         const tag = uniqueTags[i];
+
         if (tag === undefined) {
           continue;
         }
+
         const indexedKeys = tagIndex.get(tag);
 
         if (indexedKeys !== undefined) {
@@ -125,6 +132,7 @@ export const makeMemoryCacheStore = (
 
           if (entry.expiresAt === Infinity) {
             promoteLru(key, entry);
+
             return Effect.succeedSome(entry.value);
           }
 
@@ -151,6 +159,7 @@ export const makeMemoryCacheStore = (
         Effect.suspend(() => {
           if (Option.isNone(setOptions.ttlMs)) {
             writeEntry(key, value, Infinity, setOptions.tags);
+
             return Effect.void;
           }
 
@@ -158,6 +167,7 @@ export const makeMemoryCacheStore = (
 
           if (ttlMs <= 0) {
             removeKey(key);
+
             return Effect.void;
           }
 

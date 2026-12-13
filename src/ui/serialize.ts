@@ -2129,12 +2129,34 @@ const UI_NODE_TAGS = new Set<string>([
   "Timestamp",
 ]);
 
+const isSupportedUiNode = (node: UiSerializable): node is UiNode => UI_NODE_TAGS.has(node._tag);
+
 registerDefaultUiSerializer({
-  isSupported: (node: UiSerializable) => UI_NODE_TAGS.has(node._tag),
+  isSupported: isSupportedUiNode,
   toMessage: (node: UiSerializable, options?: UiSerializeRuntimeOptions) =>
-    serializeUi(node as UiNode, options),
+    isSupportedUiNode(node)
+      ? serializeUi(node, options)
+      : Effect.fail(
+          new UiValidationError({
+            code: "INVALID_NESTING",
+            path: "ui",
+            limit: Option.none(),
+            actual: Option.none(),
+            message: `Unsupported UI node tag: ${node._tag}`,
+          }),
+        ),
   toModal: (node: UiSerializable, options?: UiSerializeRuntimeOptions) =>
-    serializeModal(node as UiNode, options),
+    isSupportedUiNode(node)
+      ? serializeModal(node, options)
+      : Effect.fail(
+          new UiValidationError({
+            code: "INVALID_NESTING",
+            path: "modal",
+            limit: Option.none(),
+            actual: Option.none(),
+            message: `Unsupported UI node tag: ${node._tag}`,
+          }),
+        ),
 });
 
 export const attachUiSerializer = <N extends UiNode>(node: N): N => node;

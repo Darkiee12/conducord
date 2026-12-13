@@ -8,9 +8,6 @@ import {
 import { UiValidationError } from "#errors";
 import { PollPart, UiEmoji, UiNode, UiPart, parseEmojiIdSync, type PollNode } from "#ui/nodes";
 
-const encodePollRequest = Schema.encodeEffect(PollCreateRequest);
-const decodePollRequest = Schema.decodeEffect(PollCreateRequest);
-
 const isFragmentNode = UiNode.$is("Fragment");
 const isSubNode = UiNode.$is("SubNode");
 const isPollPart = UiPart.$is("Poll");
@@ -205,16 +202,15 @@ export const serializePollNode = (
     return Effect.fail(candidate.failure);
   }
 
-  return encodePollRequest(candidate.success).pipe(
-    Effect.flatMap(decodePollRequest),
+  return PollCreateRequest.makeEffect(candidate.success).pipe(
     Effect.mapError(
-      (error) =>
+      (issue) =>
         new UiValidationError({
           code: "BUILDER_VALIDATION",
           path,
           limit: Option.none(),
           actual: Option.none(),
-          message: error.message,
+          message: new Schema.SchemaError(issue).message,
         }),
     ),
   );

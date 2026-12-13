@@ -437,9 +437,11 @@ const resolveHashedRouteKeySync = (pathState: ActionPathState): string => {
   if (pathState.cachedPath === pathState.current && pathState.cachedKey !== undefined) {
     return pathState.cachedKey;
   }
+
   const hashed = hashRoutePathSync(pathState.current);
   pathState.cachedPath = pathState.current;
   pathState.cachedKey = hashed;
+
   return hashed;
 };
 
