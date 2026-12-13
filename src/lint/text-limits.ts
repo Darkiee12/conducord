@@ -7,7 +7,7 @@ import {
   type CreateRule,
   type ESTree,
 } from "effect-oxlint";
-import { type ConducordUiComponentName } from "../ui/grammar.js";
+import { type ConducordUiComponentName } from "../ui/grammar.ts";
 import {
   collectDirectConducordChildren,
   createImportTracker,
@@ -17,7 +17,7 @@ import {
   resolveJsxElementName,
   unwrapExpression,
   type ConducordImportTracker,
-} from "./imports.js";
+} from "./imports.ts";
 
 const MAX_MESSAGE_CONTENT = 2_000;
 const MAX_EMBED_TITLE = 256;

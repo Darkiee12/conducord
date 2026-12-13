@@ -3,7 +3,7 @@ import { interactionUser } from "effecord/model/interaction";
 import type { RoleId } from "effecord/model/role";
 import { hasEffectivePermissions } from "effecord/util";
 import type { Invocation } from "#bot/invocation";
-import type { RateLimitBypassConfig, RateLimitPolicy, RateLimitTarget } from "./types.js";
+import type { RateLimitBypassConfig, RateLimitPolicy, RateLimitTarget } from "./types.ts";
 
 export interface ResolvedRateLimitBudget {
   readonly windowMs: number;

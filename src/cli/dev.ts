@@ -9,10 +9,10 @@ import type { DiscordRest } from "effecord/rest";
 import type { ConducordApp } from "#app";
 import { CommandSync, type CommandSyncResult } from "#bot/sync";
 import type { CommandHierarchyError, RouteCollisionError } from "#errors";
-import { type CodegenIoError, RouteCodegen, type RouteCodegenWatchOptions } from "./generate.js";
-import { HmrCliError, HmrRunner } from "./hmr.js";
-import { CommandSyncCli } from "./sync.js";
-import { formatRouteTree } from "./tree.js";
+import { type CodegenIoError, RouteCodegen, type RouteCodegenWatchOptions } from "./generate.ts";
+import { HmrCliError, HmrRunner } from "./hmr.ts";
+import { CommandSyncCli } from "./sync.ts";
+import { formatRouteTree } from "./tree.ts";
 
 export const DevTarget = Schema.Literals(["vps", "worker"]);
 

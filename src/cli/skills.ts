@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Console, Data, Effect } from "effect";
-import { type CliActor, formatSkillsSyncOutput } from "./output.js";
+import { type CliActor, formatSkillsSyncOutput } from "./output.ts";
 
 export class SkillsCliError extends Data.TaggedError("SkillsCliError")<{
   readonly reason: string;

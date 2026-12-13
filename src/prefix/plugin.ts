@@ -6,8 +6,8 @@ import { DiscordRest } from "effecord/rest";
 import { Event } from "#bot/event";
 import { Plugin, type PluginDefinition } from "#bot/plugin";
 import { AllowedMentionsPolicy } from "#bot/responders";
-import type { AnyPrefixCommand, PrefixCommandError, PrefixCommandRequirements } from "./command.js";
-import type { PrefixArgumentError, PrefixResponderError } from "./errors.js";
+import type { AnyPrefixCommand, PrefixCommandError, PrefixCommandRequirements } from "./command.ts";
+import type { PrefixArgumentError, PrefixResponderError } from "./errors.ts";
 import {
   runPrefixMiddlewareChain,
   type AnyPrefixMiddleware,
@@ -15,16 +15,16 @@ import {
   type PrefixMiddlewareProvides,
   type PrefixMiddlewareRequirements,
   type PrefixMiddlewareTuple,
-} from "./middleware.js";
-import { matchBotMention, matchCustomPrefix, parseCommandLine } from "./parser.js";
-import { PrefixResponder, type PrefixResponderService } from "./responder.js";
+} from "./middleware.ts";
+import { matchBotMention, matchCustomPrefix, parseCommandLine } from "./parser.ts";
+import { PrefixResponder, type PrefixResponderService } from "./responder.ts";
 import {
   PrefixBotUserState,
   PrefixInvocation,
   type PrefixInvocationData,
   type PrefixMessage,
   type PrefixResolver,
-} from "./types.js";
+} from "./types.ts";
 
 export const DEFAULT_PREFIX_PLUGIN_NAME = "conducord:prefix";
 

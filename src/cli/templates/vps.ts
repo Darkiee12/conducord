@@ -6,7 +6,7 @@ import {
   OXLINT_VERSION,
   type TemplateFile,
   TYPESCRIPT_VERSION,
-} from "./shared.js";
+} from "./shared.ts";
 
 const renderVpsPackageJson = (projectName: string): string =>
   `${JSON.stringify(

@@ -8,7 +8,7 @@ import {
 } from "effecord/model/interaction";
 import type { UserId } from "effecord/model/user";
 import type { Invocation } from "#bot/invocation";
-import type { DmFallbackPolicy, RateLimitScope } from "./types.js";
+import type { DmFallbackPolicy, RateLimitScope } from "./types.ts";
 
 export const DEFAULT_KEY_PREFIX = "rl";
 

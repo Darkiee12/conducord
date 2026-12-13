@@ -3,9 +3,9 @@ import { Guards } from "#bot/guards";
 import type { Invocation } from "#bot/invocation";
 import type { MiddlewareDefinition } from "#bot/middleware";
 import type { GuardError } from "#errors";
-import { RateLimitKey } from "./key.js";
-import { RateLimitPolicyEvaluator } from "./policy.js";
-import { RateLimitStore } from "./store.js";
+import { RateLimitKey } from "./key.ts";
+import { RateLimitPolicyEvaluator } from "./policy.ts";
+import { RateLimitStore } from "./store.ts";
 import {
   RateLimitDecision,
   RateLimitResult,
@@ -15,7 +15,7 @@ import {
   type RateLimitRouteRule,
   type RateLimitTarget,
   type StoreFailureMode,
-} from "./types.js";
+} from "./types.ts";
 
 const DEFAULT_DENIED_MESSAGE = "You are being rate limited.";
 

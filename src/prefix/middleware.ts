@@ -1,5 +1,5 @@
 import { Array as Arr, Effect } from "effect";
-import type { PrefixInvocationData } from "./types.js";
+import type { PrefixInvocationData } from "./types.ts";
 
 const PrefixMiddlewareTypeId: unique symbol = Symbol.for("conducord/PrefixMiddleware");
 

@@ -1,9 +1,9 @@
 import { Cause, Data, Effect, Option, Schema } from "effect";
-import type { RouteCodegenResult } from "./generate.js";
-import type { ProjectInitResult } from "./init.js";
-import type { SkillsSyncResult } from "./skills.js";
-import type { CommandSyncReport } from "./sync.js";
-import { formatRouteTree } from "./tree.js";
+import type { RouteCodegenResult } from "./generate.ts";
+import type { ProjectInitResult } from "./init.ts";
+import type { SkillsSyncResult } from "./skills.ts";
+import type { CommandSyncReport } from "./sync.ts";
+import { formatRouteTree } from "./tree.ts";
 
 export const CliActor = Schema.Literals(["human", "ai"]);
 

@@ -1,10 +1,10 @@
 import { type Duration, Effect, LogLevel, Option, References, Schema } from "effect";
-import { CacheCodecError, type CacheStoreError } from "./errors.js";
-import { CacheStore, deduplicateStrings, resolveTtlMs } from "./store.js";
+import { CacheCodecError, type CacheStoreError } from "./errors.ts";
+import { CacheStore, deduplicateStrings, resolveTtlMs } from "./store.ts";
 
 const INVALIDATION_CONCURRENCY = 4;
 
-export interface ReadCacheDefinition<K, A, I, ReadE, ReadR, FailOpen extends boolean = true> {
+export interface ReadCacheDefinition<K, A, I, ReadE, ReadR> {
   readonly name: string;
   readonly version?: string;
   readonly key: (input: K) => string;
@@ -12,7 +12,6 @@ export interface ReadCacheDefinition<K, A, I, ReadE, ReadR, FailOpen extends boo
   readonly ttl?: Duration.Input;
   readonly tags?: (input: K) => ReadonlyArray<string>;
   readonly read: (input: K) => Effect.Effect<A, ReadE, ReadR>;
-  readonly failOpen?: FailOpen;
 }
 
 export interface ReadWriteCacheDefinition<
@@ -24,8 +23,7 @@ export interface ReadWriteCacheDefinition<
   MutateE,
   ReadR,
   MutateR,
-  FailOpen extends boolean = true,
-> extends ReadCacheDefinition<K, A, I, ReadE, ReadR, FailOpen> {
+> extends ReadCacheDefinition<K, A, I, ReadE, ReadR> {
   readonly mutate: (input: M) => Effect.Effect<A, MutateE, MutateR>;
   readonly mutationTags: (input: M) => ReadonlyArray<string>;
 }
@@ -50,14 +48,14 @@ export interface ReadWriteCache<
   readonly mutate: (input: M) => Effect.Effect<A, MutateE | StoreOnlyE, MutateR | CacheStore>;
 }
 
-export const invalidateTag = (tag: string): Effect.Effect<void, CacheStoreError, CacheStore> =>
+const invalidateTag = (tag: string): Effect.Effect<void, CacheStoreError, CacheStore> =>
   Effect.gen(function* () {
     const store = yield* CacheStore;
 
     return yield* store.invalidateTag(tag);
   });
 
-export const invalidateTags = (
+const invalidateTags = (
   tags: ReadonlyArray<string>,
 ): Effect.Effect<void, CacheStoreError, CacheStore> => {
   const uniqueTags = deduplicateStrings(tags);
@@ -102,8 +100,8 @@ const logCacheDebug = (
       : Effect.void,
   );
 
-const makeFailOpenReadCache = <K, A, I, ReadE, ReadR>(
-  definition: ReadCacheDefinition<K, A, I, ReadE, ReadR, boolean>,
+const makeReadCache = <A, I, ReadE, ReadR, K = void>(
+  definition: ReadCacheDefinition<K, A, I, ReadE, ReadR>,
 ): ReadCache<K, A, ReadE, ReadR, never, never> => {
   const jsonSchema = Schema.fromJsonString(definition.schema);
   const decode = Schema.decodeEffect(jsonSchema);
@@ -215,8 +213,8 @@ const makeFailOpenReadCache = <K, A, I, ReadE, ReadR>(
   };
 };
 
-const makeStrictReadCache = <K, A, I, ReadE, ReadR>(
-  definition: ReadCacheDefinition<K, A, I, ReadE, ReadR, boolean>,
+const makeStrictReadCache = <A, I, ReadE, ReadR, K = void>(
+  definition: ReadCacheDefinition<K, A, I, ReadE, ReadR>,
 ): ReadCache<K, A, ReadE, ReadR, CacheStoreError | CacheCodecError, CacheStoreError> => {
   const jsonSchema = Schema.fromJsonString(definition.schema);
   const decode = Schema.decodeEffect(jsonSchema);
@@ -282,68 +280,10 @@ const makeStrictReadCache = <K, A, I, ReadE, ReadR>(
   };
 };
 
-function makeReadCache<A, I, ReadE, ReadR, K = void>(
-  definition: ReadCacheDefinition<K, A, I, ReadE, ReadR, false>,
-): ReadCache<K, A, ReadE, ReadR, CacheStoreError | CacheCodecError, CacheStoreError>;
-function makeReadCache<A, I, ReadE, ReadR, K = void>(
-  definition: ReadCacheDefinition<K, A, I, ReadE, ReadR, true>,
-): ReadCache<K, A, ReadE, ReadR, never, never>;
-function makeReadCache<A, I, ReadE, ReadR, K = void>(
-  definition: ReadCacheDefinition<K, A, I, ReadE, ReadR, boolean>,
-): ReadCache<K, A, ReadE, ReadR, CacheStoreError | CacheCodecError, CacheStoreError> {
-  if (definition.failOpen === false) {
-    return makeStrictReadCache(definition);
-  }
-
-  return makeFailOpenReadCache(definition);
-}
-
-function makeReadWriteCache<A, I, ReadE, MutateE, ReadR, MutateR, K = void, M = void>(
-  definition: ReadWriteCacheDefinition<K, M, A, I, ReadE, MutateE, ReadR, MutateR, false>,
-): ReadWriteCache<
-  K,
-  M,
-  A,
-  ReadE,
-  MutateE,
-  ReadR,
-  MutateR,
-  CacheStoreError | CacheCodecError,
-  CacheStoreError
->;
-function makeReadWriteCache<A, I, ReadE, MutateE, ReadR, MutateR, K = void, M = void>(
-  definition: ReadWriteCacheDefinition<K, M, A, I, ReadE, MutateE, ReadR, MutateR, true>,
-): ReadWriteCache<K, M, A, ReadE, MutateE, ReadR, MutateR, never, never>;
-function makeReadWriteCache<A, I, ReadE, MutateE, ReadR, MutateR, K = void, M = void>(
-  definition: ReadWriteCacheDefinition<K, M, A, I, ReadE, MutateE, ReadR, MutateR, boolean>,
-): ReadWriteCache<
-  K,
-  M,
-  A,
-  ReadE,
-  MutateE,
-  ReadR,
-  MutateR,
-  CacheStoreError | CacheCodecError,
-  CacheStoreError
-> {
-  if (definition.failOpen === false) {
-    const base = makeStrictReadCache(definition);
-
-    return {
-      ...base,
-      mutate: (input) =>
-        Effect.gen(function* () {
-          const mutated = yield* definition.mutate(input);
-          const tags = definition.mutationTags(input);
-          yield* invalidateTags(tags);
-
-          return mutated;
-        }),
-    };
-  }
-
-  const base = makeFailOpenReadCache(definition);
+const makeReadWriteCache = <A, I, ReadE, MutateE, ReadR, MutateR, K = void, M = void>(
+  definition: ReadWriteCacheDefinition<K, M, A, I, ReadE, MutateE, ReadR, MutateR>,
+): ReadWriteCache<K, M, A, ReadE, MutateE, ReadR, MutateR, never, never> => {
+  const base = makeReadCache(definition);
 
   return {
     ...base,
@@ -376,11 +316,41 @@ function makeReadWriteCache<A, I, ReadE, MutateE, ReadR, MutateR, K = void, M = 
         return mutated;
       }),
   };
-}
+};
+
+const makeStrictReadWriteCache = <A, I, ReadE, MutateE, ReadR, MutateR, K = void, M = void>(
+  definition: ReadWriteCacheDefinition<K, M, A, I, ReadE, MutateE, ReadR, MutateR>,
+): ReadWriteCache<
+  K,
+  M,
+  A,
+  ReadE,
+  MutateE,
+  ReadR,
+  MutateR,
+  CacheStoreError | CacheCodecError,
+  CacheStoreError
+> => {
+  const base = makeStrictReadCache(definition);
+
+  return {
+    ...base,
+    mutate: (input) =>
+      Effect.gen(function* () {
+        const mutated = yield* definition.mutate(input);
+        const tags = definition.mutationTags(input);
+        yield* invalidateTags(tags);
+
+        return mutated;
+      }),
+  };
+};
 
 export const Cache = {
   read: makeReadCache,
+  readStrict: makeStrictReadCache,
   readWrite: makeReadWriteCache,
+  readWriteStrict: makeStrictReadWriteCache,
   invalidateTag,
   invalidateTags,
 } as const;

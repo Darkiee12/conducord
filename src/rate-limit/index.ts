@@ -1,17 +1,17 @@
-export { RateLimitStoreError, RateLimitStoreOperation } from "./errors.js";
+export { RateLimitStoreError, RateLimitStoreOperation } from "./errors.ts";
 
 export {
   DEFAULT_KEY_PREFIX,
   RateLimitKey,
   ROUTE_KEY_PREFIX,
   type RateLimitKeyResolveOptions,
-} from "./key.js";
+} from "./key.ts";
 
 export {
   RateLimit,
   type RateLimitGuardOptions,
   type RateLimitMiddlewareOptions,
-} from "./middleware.js";
+} from "./middleware.ts";
 
 export {
   DEFAULT_RATE_LIMIT_PLUGIN_NAME,
@@ -19,15 +19,15 @@ export {
   type RateLimitExternalStorePluginOptions,
   type RateLimitPluginOptions,
   type RateLimitStoreOnlyPluginOptions,
-} from "./plugin.js";
+} from "./plugin.ts";
 
-export { RateLimitPolicyEvaluator, type ResolvedRateLimitBudget } from "./policy.js";
+export { RateLimitPolicyEvaluator, type ResolvedRateLimitBudget } from "./policy.ts";
 
 export {
   RateLimitStore,
   type MemoryRateLimitStoreOptions,
   type RateLimitStoreService,
-} from "./store.js";
+} from "./store.ts";
 
 export {
   DmFallbackPolicy,
@@ -41,4 +41,4 @@ export {
   type RateLimitDeniedContext,
   type RateLimitPolicy,
   type RateLimitRouteRule,
-} from "./types.js";
+} from "./types.ts";

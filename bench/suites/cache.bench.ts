@@ -8,13 +8,7 @@ import {
   References,
   Schema,
 } from "effect";
-import {
-  Cache,
-  CacheDriver,
-  CacheStore,
-  makeMemoryCacheStore,
-  type CacheStoreService,
-} from "../../src/cache/index.ts";
+import { Cache, CacheDriver, CacheStore, type CacheStoreService } from "../../src/cache/index.ts";
 import { benchAsync, defineSuite } from "../harness.ts";
 
 const GuildConfigSchema = Schema.Struct({
@@ -62,9 +56,24 @@ const silentLogLayer = Layer.merge(
 export const cacheSuite = defineSuite<CacheBenchCtx>({
   name: "cache",
   setup: async () => {
-    const warmStore = Effect.runSync(makeMemoryCacheStore({ maxEntries: 20_000 }));
-    const capStore = Effect.runSync(makeMemoryCacheStore({ maxEntries: 1_000 }));
-    const tagStore = Effect.runSync(makeMemoryCacheStore({ maxEntries: 10_000 }));
+    const warmStore = Effect.runSync(
+      Effect.provide(
+        Effect.map(CacheStore, (store) => store),
+        CacheDriver.memory({ maxEntries: 20_000 }),
+      ),
+    );
+    const capStore = Effect.runSync(
+      Effect.provide(
+        Effect.map(CacheStore, (store) => store),
+        CacheDriver.memory({ maxEntries: 1_000 }),
+      ),
+    );
+    const tagStore = Effect.runSync(
+      Effect.provide(
+        Effect.map(CacheStore, (store) => store),
+        CacheDriver.memory({ maxEntries: 10_000 }),
+      ),
+    );
 
     const warmRuntime = ManagedRuntime.make(
       Layer.merge(CacheDriver.memory({ maxEntries: 20_000 }), silentLogLayer),

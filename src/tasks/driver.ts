@@ -15,9 +15,9 @@ import {
   Ref,
   type Scope,
 } from "effect";
-import { TaskDriverError, type TaskExecutionError } from "./errors.js";
-import { parseCronSchedule, resolveRunAtMillis, TaskRetry } from "./schedule.js";
-import type { TaskExecutionOutcome, TaskJobId, TaskRetryPolicy, TaskSchedule } from "./types.js";
+import { TaskDriverError, type TaskExecutionError } from "./errors.ts";
+import { parseCronSchedule, resolveRunAtMillis, TaskRetry } from "./schedule.ts";
+import type { TaskExecutionOutcome, TaskJobId, TaskRetryPolicy, TaskSchedule } from "./types.ts";
 
 export interface TaskDriverJob {
   readonly jobId: TaskJobId;

@@ -9,8 +9,8 @@ import {
   Result,
   Schedule,
 } from "effect";
-import { type TaskExecutionError, TaskScheduleError } from "./errors.js";
-import type { TaskRetryPolicy, TaskSchedule } from "./types.js";
+import { type TaskExecutionError, TaskScheduleError } from "./errors.ts";
+import type { TaskRetryPolicy, TaskSchedule } from "./types.ts";
 
 const DEFAULT_RETRY_FACTOR = 2;
 

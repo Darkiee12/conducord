@@ -6,11 +6,11 @@ export {
   type PrefixCommandError,
   type PrefixCommandMakeOptions,
   type PrefixCommandRequirements,
-} from "./command.js";
+} from "./command.ts";
 
-export { PrefixArgumentError, PrefixResponderError, PrefixResponderOperation } from "./errors.js";
+export { PrefixArgumentError, PrefixResponderError, PrefixResponderOperation } from "./errors.ts";
 
-export { PrefixGuards } from "./guards.js";
+export { PrefixGuards } from "./guards.ts";
 
 export {
   DEFAULT_PREFIX_MIDDLEWARE_NAME,
@@ -23,7 +23,7 @@ export {
   type PrefixMiddlewareProvides,
   type PrefixMiddlewareRequirements,
   type PrefixMiddlewareTuple,
-} from "./middleware.js";
+} from "./middleware.ts";
 
 export {
   decodePrefixOptionValue,
@@ -36,7 +36,7 @@ export {
   type PrefixOptionDescriptor,
   type PrefixOptionKind,
   type ValidatePrefixArgs,
-} from "./options.js";
+} from "./options.ts";
 
 export {
   matchBotMention,
@@ -49,7 +49,7 @@ export {
   type CustomPrefixMatch,
   type ParsedCommandLine,
   type TokenSpan,
-} from "./parser.js";
+} from "./parser.ts";
 
 export {
   DEFAULT_PREFIX_PLUGIN_NAME,
@@ -58,7 +58,7 @@ export {
   type PrefixErrorHandler,
   type PrefixMentionOnlyContext,
   type PrefixPluginMakeOptions,
-} from "./plugin.js";
+} from "./plugin.ts";
 
 export {
   PrefixResponder,
@@ -66,7 +66,7 @@ export {
   type PrefixReplyOptions,
   type PrefixResponderService,
   type PrefixSendOptions,
-} from "./responder.js";
+} from "./responder.ts";
 
 export {
   PrefixBotUserState,
@@ -76,4 +76,4 @@ export {
   type PrefixMessage,
   type PrefixResolver,
   type PrefixResolverResult,
-} from "./types.js";
+} from "./types.ts";

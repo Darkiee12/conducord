@@ -1,6 +1,6 @@
 import { Clock, Effect, Layer, Option, Predicate, Record as EffectRecord, Schema } from "effect";
-import { CacheStoreError, type CacheStoreOperation } from "../errors.js";
-import { CacheStore, type CacheStoreService, deduplicateStrings } from "../store.js";
+import { CacheStoreError, type CacheStoreOperation } from "../errors.ts";
+import { CacheStore, type CacheStoreService, deduplicateStrings } from "../store.ts";
 
 export type RedisCommandReply = string | number | boolean | null | void;
 

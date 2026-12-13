@@ -1,14 +1,14 @@
 import { Data, Effect, Option } from "effect";
 import type { UserId } from "effecord/model/user";
-import { PrefixArgumentError } from "./errors.js";
+import { PrefixArgumentError } from "./errors.ts";
 import {
   decodePrefixOptionValue,
   type AnyPrefixOptionDescriptor,
   type InferPrefixArgs,
   type PrefixOptionBaseValue,
   type PrefixOptionKind,
-} from "./options.js";
-import type { PrefixResolverResult } from "./types.js";
+} from "./options.ts";
+import type { PrefixResolverResult } from "./types.ts";
 
 export type MentionMatch = Data.TaggedEnum<{
   readonly MentionOnly: { readonly matchedPrefix: string };

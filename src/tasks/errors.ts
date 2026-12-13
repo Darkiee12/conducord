@@ -1,5 +1,5 @@
 import { Data, Option, Schema } from "effect";
-import type { TaskJobId } from "./types.js";
+import type { TaskJobId } from "./types.ts";
 
 export const TaskDriverOperation = Schema.Literals(["enqueue", "cancel", "start", "list"]);
 

@@ -23,7 +23,7 @@ import {
   type TaskDriverExecution,
   type TaskDriverService,
   type TaskExecutionHandler,
-} from "./driver.js";
+} from "./driver.ts";
 import {
   type TaskDriverError,
   TaskDuplicateError,
@@ -32,7 +32,7 @@ import {
   TaskNotFoundError,
   type TaskPayloadEncodeError,
   type TaskScheduleError,
-} from "./errors.js";
+} from "./errors.ts";
 import {
   parseCronSchedule,
   resolveDelayMillis,
@@ -41,7 +41,7 @@ import {
   validateConcurrency,
   validateRetryPolicy,
   validateTaskSchedule,
-} from "./schedule.js";
+} from "./schedule.ts";
 import {
   type AnyTaskDefinition,
   type TaskDefinition,
@@ -53,7 +53,7 @@ import {
   TaskSchedule,
   TaskTriggerOutcome,
   type TaskTriggerResult,
-} from "./types.js";
+} from "./types.ts";
 
 export interface ScheduleOnceOptions {
   readonly runAt: Date | number;

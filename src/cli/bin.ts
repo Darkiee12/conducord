@@ -4,18 +4,18 @@ import { pathToFileURL } from "node:url";
 import { Console, Effect, FileSystem, Layer, Option, Path, Sink, Stdio, Terminal } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
-import { DevRunner } from "./dev.js";
-import { RouteCodegen } from "./generate.js";
-import { runInit } from "./init.js";
+import { DevRunner } from "./dev.ts";
+import { RouteCodegen } from "./generate.ts";
+import { runInit } from "./init.ts";
 import {
   detectActorFromArgv,
   formatCliError,
   formatGenerateOutput,
   formatSyncOutput,
   resolveCliActor,
-} from "./output.js";
-import { runSkillsSync } from "./skills.js";
-import { CommandSyncCli, CommandSyncCliError } from "./sync.js";
+} from "./output.ts";
+import { runSkillsSync } from "./skills.ts";
+import { CommandSyncCli, CommandSyncCliError } from "./sync.ts";
 
 const actorFlag = Flag.String("actor").pipe(
   Flag.withDescription(

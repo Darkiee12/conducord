@@ -6,7 +6,7 @@ export {
   type TaskDriverJob,
   type TaskDriverService,
   type TaskExecutionHandler,
-} from "./driver.js";
+} from "./driver.ts";
 
 export {
   TaskDriverError,
@@ -18,7 +18,7 @@ export {
   TaskPayloadEncodeError,
   TaskScheduleError,
   type TaskExecutionError,
-} from "./errors.js";
+} from "./errors.ts";
 
 export {
   TaskScheduler,
@@ -29,11 +29,11 @@ export {
   type TaskSchedulerService,
   type TasksPluginOptions,
   type TriggerCronOptions,
-} from "./plugin.js";
+} from "./plugin.ts";
 
-export { TaskRetry } from "./schedule.js";
+export { TaskRetry } from "./schedule.ts";
 
-export { Task, type SchemaTaskMakeOptions, type VoidTaskMakeOptions } from "./task.js";
+export { Task, type SchemaTaskMakeOptions, type VoidTaskMakeOptions } from "./task.ts";
 
 export {
   TaskExecutionOutcome,
@@ -51,4 +51,4 @@ export {
   type TaskRequirements,
   type TaskRetryPolicy,
   type TaskTriggerResult,
-} from "./types.js";
+} from "./types.ts";

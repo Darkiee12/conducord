@@ -1,7 +1,7 @@
 import type { Layer } from "effect";
 import { Plugin, type PluginDefinition } from "#bot/plugin";
-import { memoryCacheDriver } from "./drivers/memory.js";
-import type { CacheStore } from "./store.js";
+import { memoryCacheDriver } from "./drivers/memory.ts";
+import type { CacheStore } from "./store.ts";
 
 export interface CachePluginOptions<E = never, R = never> {
   readonly driver?: Layer.Layer<CacheStore, E, R>;

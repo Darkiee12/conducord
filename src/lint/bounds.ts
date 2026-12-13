@@ -13,7 +13,7 @@ import {
   MODAL_CHILDREN,
   V2_COMPONENTS,
   type ConducordUiComponentName,
-} from "../ui/grammar.js";
+} from "../ui/grammar.ts";
 import {
   createImportTracker,
   extractStaticBooleanAttr,
@@ -26,7 +26,7 @@ import {
   resolveJsxElementName,
   unwrapExpression,
   type ConducordImportTracker,
-} from "./imports.js";
+} from "./imports.ts";
 
 interface CountInterval {
   readonly min: number;

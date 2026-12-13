@@ -1,5 +1,5 @@
 import { Clock, Effect, Layer, Option } from "effect";
-import { CacheStore, type CacheStoreService, deduplicateStrings } from "../store.js";
+import { CacheStore, type CacheStoreService, deduplicateStrings } from "../store.ts";
 
 export interface MemoryCacheDriverOptions {
   readonly maxEntries?: number;

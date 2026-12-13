@@ -1,6 +1,6 @@
 import { Clock, Context, Duration, Effect, Layer, Option, Schedule, type Scope } from "effect";
-import type { RateLimitStoreError } from "./errors.js";
-import { RateLimitResult } from "./types.js";
+import type { RateLimitStoreError } from "./errors.ts";
+import { RateLimitResult } from "./types.ts";
 
 const DEFAULT_MAX_CAPACITY = 10_000;
 

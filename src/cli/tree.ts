@@ -1,4 +1,4 @@
-import type { DiscoveredRoute } from "./generate.js";
+import type { DiscoveredRoute } from "./generate.ts";
 
 interface TreeNode {
   readonly label: string;

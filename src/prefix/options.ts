@@ -3,7 +3,7 @@ import { ChannelId } from "effecord/model/channel";
 import { RoleId } from "effecord/model/role";
 import { UserId } from "effecord/model/user";
 import type { ConducordTypeError } from "#bot/metadata";
-import { PrefixArgumentError } from "./errors.js";
+import { PrefixArgumentError } from "./errors.ts";
 
 export type PrefixOptionKind =
   | "string"

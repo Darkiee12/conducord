@@ -1,40 +1,32 @@
-import { memoryCacheDriver } from "./drivers/memory.js";
-import { redisCacheDriver } from "./drivers/redis.js";
+import { memoryCacheDriver } from "./drivers/memory.ts";
+import { redisCacheDriver } from "./drivers/redis.ts";
 
 export {
   Cache,
-  invalidateTag,
-  invalidateTags,
   type ReadCache,
   type ReadCacheDefinition,
   type ReadWriteCache,
   type ReadWriteCacheDefinition,
-} from "./cache.js";
+} from "./cache.ts";
 
-export {
-  makeMemoryCacheStore,
-  memoryCacheDriver,
-  type MemoryCacheDriverOptions,
-} from "./drivers/memory.js";
+export type { MemoryCacheDriverOptions } from "./drivers/memory.ts";
 
-export {
-  makeRedisCacheStore,
-  redisCacheDriver,
-  type RedisCacheClient,
-  type RedisCacheDriverOptions,
-  type RedisCommandReply,
-} from "./drivers/redis.js";
+export type {
+  RedisCacheClient,
+  RedisCacheDriverOptions,
+  RedisCommandReply,
+} from "./drivers/redis.ts";
 
 export {
   CacheCodecDirection,
   CacheCodecError,
   CacheStoreError,
   CacheStoreOperation,
-} from "./errors.js";
+} from "./errors.ts";
 
-export { CachePlugin, type CachePluginDefinition, type CachePluginOptions } from "./plugin.js";
+export { CachePlugin, type CachePluginDefinition, type CachePluginOptions } from "./plugin.ts";
 
-export { CacheStore, type CacheSetOptions, type CacheStoreService } from "./store.js";
+export { CacheStore, type CacheSetOptions, type CacheStoreService } from "./store.ts";
 
 export const CacheDriver = {
   memory: memoryCacheDriver,

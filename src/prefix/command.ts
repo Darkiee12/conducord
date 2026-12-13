@@ -1,5 +1,5 @@
 import { Effect, Option } from "effect";
-import type { PrefixArgumentError } from "./errors.js";
+import type { PrefixArgumentError } from "./errors.ts";
 import {
   runPrefixMiddlewareChain,
   type AnyPrefixMiddleware,
@@ -7,16 +7,16 @@ import {
   type PrefixMiddlewareProvides,
   type PrefixMiddlewareRequirements,
   type PrefixMiddlewareTuple,
-} from "./middleware.js";
+} from "./middleware.ts";
 import {
   validatePrefixArgs,
   type AnyPrefixOptionDescriptor,
   type InferPrefixArgs,
   type ValidatePrefixArgs,
-} from "./options.js";
-import { parsePositionalArgs, type TokenSpan } from "./parser.js";
-import { PrefixResponder, type PrefixResponderService } from "./responder.js";
-import { PrefixInvocation, type PrefixInvocationData } from "./types.js";
+} from "./options.ts";
+import { parsePositionalArgs, type TokenSpan } from "./parser.ts";
+import { PrefixResponder, type PrefixResponderService } from "./responder.ts";
+import { PrefixInvocation, type PrefixInvocationData } from "./types.ts";
 
 export interface PrefixCommandContext<ParsedArgs> {
   readonly args: ParsedArgs;

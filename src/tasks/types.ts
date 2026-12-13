@@ -1,5 +1,5 @@
 import { Brand, Data, type Duration, type Effect, type Option, type Schema } from "effect";
-import type { TaskExecutionError, TaskPayloadEncodeError } from "./errors.js";
+import type { TaskExecutionError, TaskPayloadEncodeError } from "./errors.ts";
 
 export type TaskJobId = Brand.Branded<string, "TaskJobId">;
 

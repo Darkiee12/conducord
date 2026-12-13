@@ -1,8 +1,8 @@
 import type { Layer } from "effect";
 import { Plugin, type PluginDefinition } from "#bot/plugin";
 import type { GuardError } from "#errors";
-import { RateLimit, type RateLimitMiddlewareOptions } from "./middleware.js";
-import { RateLimitStore } from "./store.js";
+import { RateLimit, type RateLimitMiddlewareOptions } from "./middleware.ts";
+import { RateLimitStore } from "./store.ts";
 
 export const DEFAULT_RATE_LIMIT_PLUGIN_NAME = "conducord:rate-limit";
 

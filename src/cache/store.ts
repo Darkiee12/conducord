@@ -1,5 +1,5 @@
 import { Context, Duration, type Effect, Option } from "effect";
-import type { CacheStoreError } from "./errors.js";
+import type { CacheStoreError } from "./errors.ts";
 
 export interface CacheSetOptions {
   readonly ttlMs: Option.Option<number>;

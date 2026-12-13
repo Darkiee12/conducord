@@ -4,7 +4,7 @@ import {
   TaskExecutionFailedError,
   TaskPayloadDecodeError,
   TaskPayloadEncodeError,
-} from "./errors.js";
+} from "./errors.ts";
 import {
   type TaskAttemptMeta,
   type TaskContext,
@@ -14,7 +14,7 @@ import {
   type TaskRetryPolicy,
   type TaskSchedule,
   TaskTypeId,
-} from "./types.js";
+} from "./types.ts";
 
 export interface VoidTaskMakeOptions<
   Name extends string,

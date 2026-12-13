@@ -476,11 +476,10 @@ describe("Cache.read and Cache.readWrite", () => {
       read: () => Effect.succeed({ prefix: "!" }),
     });
 
-    const strictCache = Cache.read({
+    const strictCache = Cache.readStrict({
       name: "cfg",
       key: (id: string) => id,
       schema: ConfigSchema,
-      failOpen: false,
       read: () => Effect.succeed({ prefix: "!" }),
     });
 

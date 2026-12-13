@@ -1,6 +1,6 @@
 import { Plugin } from "effect-oxlint";
-import type { OxlintRuleSeverity } from "./ast.js";
-import { componentBoundsRule, dynamicComponentBoundsRule } from "./bounds.js";
+import type { OxlintRuleSeverity } from "./ast.ts";
+import { componentBoundsRule, dynamicComponentBoundsRule } from "./bounds.ts";
 import {
   maxActionRowChildrenRule,
   maxTopLevelRowsRule,
@@ -10,8 +10,8 @@ import {
   validModalLabelRule,
   validResponderRootRule,
   validTextSlotRule,
-} from "./rules.js";
-import { textLimitsRule } from "./text-limits.js";
+} from "./rules.ts";
+import { textLimitsRule } from "./text-limits.ts";
 
 export type {
   AstExpression,
@@ -56,7 +56,7 @@ export type {
   TSSatisfiesExpressionNode,
   TemplateElementNode,
   TemplateLiteralNode,
-} from "./ast.js";
+} from "./ast.ts";
 
 const rules = {
   "no-invalid-child": noInvalidChildRule,

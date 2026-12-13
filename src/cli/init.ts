@@ -3,11 +3,11 @@ import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Console, Data, Effect, Option, Schema } from "effect";
 import type { CommandHierarchyError, RouteCollisionError } from "#errors";
-import { type CodegenIoError, RouteCodegen } from "./generate.js";
-import { type CliActor, formatInitOutput } from "./output.js";
-import { InitTemplate, renderTemplateFiles } from "./templates/index.js";
+import { type CodegenIoError, RouteCodegen } from "./generate.ts";
+import { type CliActor, formatInitOutput } from "./output.ts";
+import { InitTemplate, renderTemplateFiles } from "./templates/index.ts";
 
-export { InitTemplate } from "./templates/index.js";
+export { InitTemplate } from "./templates/index.ts";
 
 export class InitCliError extends Data.TaggedError("InitCliError")<{
   readonly reason: string;

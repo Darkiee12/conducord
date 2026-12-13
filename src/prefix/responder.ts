@@ -16,8 +16,8 @@ import {
   type UiSerializable,
 } from "#bot/ui-protocol";
 import { UiValidationError } from "#errors";
-import { PrefixResponderError, type PrefixResponderOperation } from "./errors.js";
-import type { PrefixMessage } from "./types.js";
+import { PrefixResponderError, type PrefixResponderOperation } from "./errors.ts";
+import type { PrefixMessage } from "./types.ts";
 
 export type PrefixMessagePayload = MessageSendInput;
 

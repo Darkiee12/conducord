@@ -2,7 +2,7 @@ import { Effect, Option } from "effect";
 import type { UserId } from "effecord/model/user";
 import type { GuardDenyOptions } from "#bot/guards";
 import { GuardError, type GuardErrorCode } from "#errors";
-import { PrefixMiddleware, type PrefixMiddlewareDefinition } from "./middleware.js";
+import { PrefixMiddleware, type PrefixMiddlewareDefinition } from "./middleware.ts";
 
 const makeGuardError = (
   code: GuardErrorCode,

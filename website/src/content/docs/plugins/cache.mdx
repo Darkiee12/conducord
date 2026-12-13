@@ -119,4 +119,4 @@ yield* Cache.invalidateTags([`guild:${guildId}`, "global:stats"]);
 
 ## Fail-Open vs Strict Mode
 
-By default, `failOpen: true` logs `CacheStoreError` and decode mismatches as warnings and falls back to calling `read(input)` so a Redis outage never breaks your bot. Set `failOpen: false` on a cache definition to surface `CacheStoreError` and `CacheCodecError` in the Effect error channel.
+`Cache.read` and `Cache.readWrite` are fail-open by default: `CacheStoreError` and decode mismatches log warnings and fall back to `read(input)` so a Redis outage never breaks your bot. Use `Cache.readStrict` or `Cache.readWriteStrict` when you want `CacheStoreError` and `CacheCodecError` surfaced in the Effect error channel.
