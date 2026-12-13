@@ -30,6 +30,9 @@ import {
   type InteractionDispatchResult,
   type InteractionResponseInput,
   type InteractionResponseMessageOptions,
+  type InteractionResponseMessageOptionsWithoutFiles,
+  type InteractionResponseUpdateOptions,
+  type InteractionResponseUpdateOptionsWithoutFiles,
   type MultipartInteractionResponse,
 } from "effecord/interactions";
 import {
@@ -214,7 +217,7 @@ const toEphemeralResponsePayload = (
     return InteractionResponse.ephemeralMessage(input);
   }
 
-  const options: Struct.Mutable<InteractionResponseMessageOptions> = {};
+  const options: Struct.Mutable<InteractionResponseMessageOptionsWithoutFiles> = {};
 
   if (Predicate.isNotNullish(input.content)) {
     options.content = input.content;
@@ -244,7 +247,7 @@ const toEphemeralResponsePayload = (
     options.componentsV2 = input.componentsV2;
   }
 
-  return InteractionResponse.ephemeralWithFiles(options);
+  return InteractionResponse.ephemeral(options);
 };
 
 interface ExtractedSubcommandPath {
@@ -623,6 +626,14 @@ const makeInitialResponders = (
       return Effect.void;
     });
 
+  const hasNoReplyFiles = (
+    input: InteractionResponseMessageOptions,
+  ): input is InteractionResponseMessageOptionsWithoutFiles => input.files === undefined;
+
+  const hasNoUpdateFiles = (
+    input: InteractionResponseUpdateOptions,
+  ): input is InteractionResponseUpdateOptionsWithoutFiles => input.files === undefined;
+
   const buildReplyResponse = (payload: InteractionResponseInput): InitialResponsePayload => {
     const normalized = normalizeResponsePayload(payload, defaultAllowedMentions);
 
@@ -634,7 +645,9 @@ const makeInitialResponders = (
       return InteractionResponse.replyMessage(normalized);
     }
 
-    return InteractionResponse.replyWithFiles(normalized);
+    return hasNoReplyFiles(normalized)
+      ? InteractionResponse.reply(normalized)
+      : InteractionResponse.replyWithFiles(normalized);
   };
 
   const buildUpdateResponse = (payload: InteractionResponseInput): InitialResponsePayload => {
@@ -648,7 +661,9 @@ const makeInitialResponders = (
       return InteractionResponse.updateMessage(normalized);
     }
 
-    return InteractionResponse.updateWithFiles(normalized);
+    return hasNoUpdateFiles(normalized)
+      ? InteractionResponse.update(normalized)
+      : InteractionResponse.updateWithFiles(normalized);
   };
 
   return {
