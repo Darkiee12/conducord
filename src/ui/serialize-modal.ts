@@ -1,4 +1,4 @@
-import { Effect, Option, Result, type Types } from "effect";
+import { Effect, Option, Result, Schema, type Types } from "effect";
 import {
   ComponentType,
   TextInputStyle,
@@ -21,9 +21,8 @@ import {
   type TextInputComponent,
   type UserSelectComponent,
 } from "effecord/model/message";
-import type { InteractionModalCallbackData } from "effecord/rest";
+import { InteractionModalCallbackData } from "effecord/rest";
 import { UiValidationError } from "#errors";
-import { validateModalDataDirect } from "./validate-direct.ts";
 import { serializeTextChildrenSync } from "#ui/format";
 import {
   ModalControlPart,
@@ -1052,11 +1051,16 @@ export const serializeModalNode = (
     return Effect.succeed(candidate.success);
   }
 
-  const validation = validateModalDataDirect(candidate.success);
-
-  if (Result.isFailure(validation)) {
-    return Effect.fail(validation.failure);
-  }
-
-  return Effect.succeed(candidate.success);
+  return InteractionModalCallbackData.makeEffect(candidate.success).pipe(
+    Effect.mapError(
+      (issue) =>
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: "modal",
+          limit: Option.none(),
+          actual: Option.none(),
+          message: new Schema.SchemaError(issue).message,
+        }),
+    ),
+  );
 };

@@ -1,9 +1,10 @@
-import { Effect, Option, Result, type Types } from "effect";
+import { Effect, Option, Result, Schema, type Types } from "effect";
 import type { InteractionResponseMessageOptions } from "effecord/interactions";
 import {
   ButtonStyle,
   ComponentType,
   MessageBitSet,
+  MessageComponent,
   SeparatorSpacing,
   type ActionRowComponent,
   type ButtonComponent,
@@ -15,7 +16,6 @@ import {
   type MediaGalleryComponent,
   type MediaGalleryItem,
   type MentionableSelectComponent,
-  type MessageComponent,
   type MessageFlag,
   type PartialComponentEmoji,
   type PollCreateRequest,
@@ -40,7 +40,6 @@ import {
   type UiSerializable,
   type UiSerializeRuntimeOptions,
 } from "#bot/ui-protocol";
-import { validateMessageComponentsDirect } from "./validate-direct.ts";
 import { UiValidationError } from "#errors";
 import { serializeTextChildrenSync, serializeTextContentSync } from "#ui/format";
 import {
@@ -1718,9 +1717,29 @@ interface PreparedUiMessage {
   readonly hasV2: boolean;
 }
 
+const validateMessageComponentsEffect = (
+  components: ReadonlyArray<MessageComponent>,
+): Effect.Effect<void, UiValidationError> =>
+  Effect.forEach(
+    components,
+    (component, index) =>
+      MessageComponent.makeEffect(component).pipe(
+        Effect.mapError(
+          (issue) =>
+            new UiValidationError({
+              code: "BUILDER_VALIDATION",
+              path: `components[${String(index)}]`,
+              limit: Option.none(),
+              actual: Option.none(),
+              message: new Schema.SchemaError(issue).message,
+            }),
+        ),
+      ),
+    { discard: true },
+  );
+
 const buildTopLevelComponentsSync = (
   componentNodes: ReadonlyArray<UiNode>,
-  skipComponentValidation: boolean,
 ): Result.Result<ReadonlyArray<MessageComponent>, UiValidationError> => {
   const components: Array<MessageComponent> = [];
 
@@ -1740,20 +1759,11 @@ const buildTopLevelComponentsSync = (
     components.push(built.success);
   }
 
-  if (!skipComponentValidation && components.length > 0) {
-    const validation = validateMessageComponentsDirect(components);
-
-    if (Result.isFailure(validation)) {
-      return Result.fail(validation.failure);
-    }
-  }
-
   return Result.succeed(components);
 };
 
 const prepareUiMessageSync = (
   node: UiNode,
-  skipComponentValidation: boolean,
 ): Result.Result<PreparedUiMessage, UiValidationError> => {
   const rootMessage = isMessageNode(node) ? node : undefined;
   const rawChildren = rootMessage !== undefined ? rootMessage.children : [node];
@@ -1796,7 +1806,7 @@ const prepareUiMessageSync = (
     return Result.fail(dupErr);
   }
 
-  const componentsRes = buildTopLevelComponentsSync(componentNodes, skipComponentValidation);
+  const componentsRes = buildTopLevelComponentsSync(componentNodes);
 
   if (Result.isFailure(componentsRes)) {
     return Result.fail(componentsRes.failure);
@@ -1859,29 +1869,32 @@ export const serializeUi = (
   node: UiNode,
   options?: UiSerializeOptions,
 ): Effect.Effect<SerializedUiMessage, UiValidationError> => {
-  const prepared = prepareUiMessageSync(node, options?.skipComponentValidation === true);
+  const prepared = prepareUiMessageSync(node);
 
   if (Result.isFailure(prepared)) {
     return Effect.fail(prepared.failure);
   }
 
   const data = prepared.success;
+  const shouldValidate = options?.skipComponentValidation !== true && data.components.length > 0;
 
   if (data.firstPoll === undefined) {
-    return Effect.succeed(
-      finalizeSerializedMessage(
-        data.rootMessage,
-        data.content,
-        data.embeds,
-        undefined,
-        data.files,
-        data.components,
-        data.hasV2,
-      ),
+    const finalized = finalizeSerializedMessage(
+      data.rootMessage,
+      data.content,
+      data.embeds,
+      undefined,
+      data.files,
+      data.components,
+      data.hasV2,
     );
+
+    return shouldValidate
+      ? validateMessageComponentsEffect(data.components).pipe(Effect.as(finalized))
+      : Effect.succeed(finalized);
   }
 
-  return serializePollNode(data.firstPoll, "root.Poll").pipe(
+  const pollEffect = serializePollNode(data.firstPoll, "root.Poll").pipe(
     Effect.map((poll) =>
       finalizeSerializedMessage(
         data.rootMessage,
@@ -1894,6 +1907,10 @@ export const serializeUi = (
       ),
     ),
   );
+
+  return shouldValidate
+    ? validateMessageComponentsEffect(data.components).pipe(Effect.andThen(pollEffect))
+    : pollEffect;
 };
 
 export const serializeModal = (
@@ -1937,15 +1954,22 @@ export const makeComponent = (
     return Effect.fail(component.failure);
   }
 
-  if (options?.skipComponentValidation !== true) {
-    const validation = validateMessageComponentsDirect([component.success]);
-
-    if (Result.isFailure(validation)) {
-      return Effect.fail(validation.failure);
-    }
+  if (options?.skipComponentValidation === true) {
+    return Effect.succeed(component.success);
   }
 
-  return Effect.succeed(component.success);
+  return MessageComponent.makeEffect(component.success).pipe(
+    Effect.mapError(
+      (issue) =>
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path: "root",
+          limit: Option.none(),
+          actual: Option.none(),
+          message: new Schema.SchemaError(issue).message,
+        }),
+    ),
+  );
 };
 
 export const makeEmbed = (node: UiNode): Effect.Effect<Embed, UiValidationError> => {
@@ -2041,7 +2065,7 @@ const serializeToEditResult = (
   },
   UiValidationError
 > => {
-  const prepared = prepareUiMessageSync(node, options?.skipComponentValidation === true);
+  const prepared = prepareUiMessageSync(node);
 
   if (Result.isFailure(prepared)) {
     return Effect.fail(prepared.failure);
@@ -2071,7 +2095,11 @@ const serializeToEditResult = (
     data.hasV2,
   );
 
-  return Effect.fromResult(buildEditBodySync(serialized));
+  const editResult = Effect.fromResult(buildEditBodySync(serialized));
+
+  return options?.skipComponentValidation !== true && data.components.length > 0
+    ? validateMessageComponentsEffect(data.components).pipe(Effect.andThen(editResult))
+    : editResult;
 };
 
 export const toEditMessageBody = (
