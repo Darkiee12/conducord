@@ -10,14 +10,15 @@ import type { CommandDefaults } from "#bot/command";
 import type { ConducordTypeError } from "#bot/metadata";
 import type { Invocation } from "#bot/invocation";
 import { InteractionDispatcher, type DispatcherOptions, type ErrorFormatter } from "#bot/lifecycle";
-import type {
-  AnyMiddleware,
-  AutocompleteMiddlewareProvides,
-  MiddlewareError,
-  MiddlewareProvides,
-  MiddlewareRequirements,
-  MiddlewareTuple,
-  PreAckMiddlewareProvides,
+import {
+  resolveMiddlewareList,
+  type AnyMiddleware,
+  type MiddlewareInputAutoProvides,
+  type MiddlewareInputError,
+  type MiddlewareInputPreAckProvides,
+  type MiddlewareInputProvides,
+  type MiddlewareInputRequirements,
+  type MiddlewareTuple,
 } from "#bot/middleware";
 import type {
   AnyPlugin,
@@ -75,7 +76,7 @@ export interface ConducordMakeOptions<
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
-  readonly onError?: ErrorFormatter<E | MiddlewareError<NoInfer<Mws>[number]>, ErrR>;
+  readonly onError?: ErrorFormatter<E | MiddlewareInputError<NoInfer<Mws>>, ErrR>;
 }
 
 export interface ConducordMakeWithPluginsOptions<
@@ -108,7 +109,7 @@ export interface ConducordMakeWithPluginsOptions<
     | E
     | PluginRouteE<NoInfer<Plugins>[number]>
     | PluginMwE<NoInfer<Plugins>[number]>
-    | MiddlewareError<NoInfer<Mws>[number]>,
+    | MiddlewareInputError<NoInfer<Mws>>,
     ErrR
   >;
 }
@@ -269,21 +270,21 @@ function buildRegistryWithPluginMiddleware<
   commandDefaults: CommandDefaults | undefined,
 ): Effect.Effect<
   RouteRegistry<
-    E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareError<Mws[number]>,
+    E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
     | Exclude<
         RouteR | PluginRouteR<Plugins[number]>,
-        PluginMwProvides<Plugins[number]> | MiddlewareProvides<Mws[number]>
+        PluginMwProvides<Plugins[number]> | MiddlewareInputProvides<Mws>
       >
     | Exclude<
         RouteAckR | PluginRouteAckR<Plugins[number]>,
-        PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
+        PluginPreMwProvides<Plugins[number]> | MiddlewareInputPreAckProvides<Mws>
       >
     | Exclude<
         RouteAutoR | PluginRouteAutoR<Plugins[number]>,
-        PluginAutoMwProvides<Plugins[number]> | AutocompleteMiddlewareProvides<Mws[number]>
+        PluginAutoMwProvides<Plugins[number]> | MiddlewareInputAutoProvides<Mws>
       >
     | PluginMwR<Plugins[number]>
-    | MiddlewareRequirements<Mws[number]>
+    | MiddlewareInputRequirements<Mws>
   >,
   RouteCollisionError | CommandHierarchyError
 >;
@@ -380,7 +381,7 @@ function makeConducord<
     | BotRouteE<NoInfer<Routes>[number]>
     | PluginRouteE<ValidPluginElements<NoInfer<Plugins>>>
     | PluginMwE<ValidPluginElements<NoInfer<Plugins>>>
-    | MiddlewareError<NoInfer<Mws>[number]>,
+    | MiddlewareInputError<NoInfer<Mws>>,
     ErrR
   >;
 }): Effect.Effect<
@@ -388,22 +389,21 @@ function makeConducord<
     | BotRouteE<Routes[number]>
     | PluginRouteE<ValidPluginElements<Plugins>>
     | PluginMwE<ValidPluginElements<Plugins>>
-    | MiddlewareError<Mws[number]>,
+    | MiddlewareInputError<Mws>,
     | Exclude<
         BotRouteR<Routes[number]> | PluginRouteR<ValidPluginElements<Plugins>>,
-        PluginMwProvides<ValidPluginElements<Plugins>> | MiddlewareProvides<Mws[number]>
+        PluginMwProvides<ValidPluginElements<Plugins>> | MiddlewareInputProvides<Mws>
       >
     | Exclude<
         BotRouteAckR<Routes[number]> | PluginRouteAckR<ValidPluginElements<Plugins>>,
-        PluginPreMwProvides<ValidPluginElements<Plugins>> | PreAckMiddlewareProvides<Mws[number]>
+        PluginPreMwProvides<ValidPluginElements<Plugins>> | MiddlewareInputPreAckProvides<Mws>
       >
     | Exclude<
         BotRouteAutoR<Routes[number]> | PluginRouteAutoR<ValidPluginElements<Plugins>>,
-        | PluginAutoMwProvides<ValidPluginElements<Plugins>>
-        | AutocompleteMiddlewareProvides<Mws[number]>
+        PluginAutoMwProvides<ValidPluginElements<Plugins>> | MiddlewareInputAutoProvides<Mws>
       >
     | PluginMwR<ValidPluginElements<Plugins>>
-    | MiddlewareRequirements<Mws[number]>
+    | MiddlewareInputRequirements<Mws>
     | ErrR,
     AppR | PluginProvides<ValidPluginElements<Plugins>>,
     AppE | PluginLayerE<ValidPluginElements<Plugins>>,
@@ -435,36 +435,36 @@ function makeConducord<
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
   readonly onError?: ErrorFormatter<
-    E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareError<Mws[number]>,
+    E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
     ErrR
   >;
 }): Effect.Effect<
   | ConducordApp<
-      E | MiddlewareError<Mws[number]>,
-      | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
-      | Exclude<RouteAckR, PreAckMiddlewareProvides<Mws[number]>>
-      | Exclude<RouteAutoR, AutocompleteMiddlewareProvides<Mws[number]>>
-      | MiddlewareRequirements<Mws[number]>
+      E | MiddlewareInputError<Mws>,
+      | Exclude<RouteR, MiddlewareInputProvides<Mws>>
+      | Exclude<RouteAckR, MiddlewareInputPreAckProvides<Mws>>
+      | Exclude<RouteAutoR, MiddlewareInputAutoProvides<Mws>>
+      | MiddlewareInputRequirements<Mws>
       | ErrR,
       AppR,
       AppE
     >
   | ConducordApp<
-      E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareError<Mws[number]>,
+      E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
       | Exclude<
           RouteR | PluginRouteR<Plugins[number]>,
-          PluginMwProvides<Plugins[number]> | MiddlewareProvides<Mws[number]>
+          PluginMwProvides<Plugins[number]> | MiddlewareInputProvides<Mws>
         >
       | Exclude<
           RouteAckR | PluginRouteAckR<Plugins[number]>,
-          PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
+          PluginPreMwProvides<Plugins[number]> | MiddlewareInputPreAckProvides<Mws>
         >
       | Exclude<
           RouteAutoR | PluginRouteAutoR<Plugins[number]>,
-          PluginAutoMwProvides<Plugins[number]> | AutocompleteMiddlewareProvides<Mws[number]>
+          PluginAutoMwProvides<Plugins[number]> | MiddlewareInputAutoProvides<Mws>
         >
       | PluginMwR<Plugins[number]>
-      | MiddlewareRequirements<Mws[number]>
+      | MiddlewareInputRequirements<Mws>
       | ErrR,
       AppR | PluginProvides<Plugins[number]>,
       AppE | PluginLayerE<Plugins[number]>,
@@ -509,8 +509,7 @@ function makeConducord<
     );
   }
 
-  const appMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> =
-    options.middleware ?? [];
+  const appMiddleware = resolveMiddlewareList(options.middleware);
 
   const plugins = options.plugins;
 

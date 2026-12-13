@@ -112,7 +112,7 @@ const makeMockGatewayLayer = (
 
 describe("WorkerHandler AppLayer / RequestLayer split", () => {
   it("typechecks Worker routes yielding RuntimeBindings with Conducord.make + WorkerHandler.make({ requestLayer })", async () => {
-    const greet = Command.make({
+    const greet = Command.slash({
       name: "greet",
       description: "Greet using per-request Worker env bindings",
       handler: () =>
@@ -147,7 +147,7 @@ describe("WorkerHandler AppLayer / RequestLayer split", () => {
   });
 
   it("typechecks Worker routes yielding RuntimeBindings alone with Layer.empty appLayer and rejects missing requestLayer", async () => {
-    const envOnly = Command.make({
+    const envOnly = Command.slash({
       name: "env",
       description: "Read Worker env bindings only",
       handler: () =>
@@ -190,7 +190,7 @@ describe("WorkerHandler AppLayer / RequestLayer split", () => {
   });
 
   it("preserves zero-breaking-change WorkerHandler.make calls without requestLayer when AppR satisfies RouteR", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping using AppConfig only",
       handler: () =>
@@ -223,7 +223,7 @@ describe("BotRunner.make", () => {
     const hold = await Effect.runPromise(Deferred.make<void>());
     const interrupted = await Effect.runPromise(Ref.make(false));
 
-    const slow = Command.make({
+    const slow = Command.slash({
       name: "slow",
       description: "Deferred command reading AppConfig",
       ackPolicy: "Defer",
@@ -316,7 +316,7 @@ describe("RouteRegistry.requiredGatewayEvents", () => {
   });
 
   it("includes InteractionCreate when commands or actions are registered", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping",
       handler: () =>
@@ -367,7 +367,7 @@ describe("RouteRegistry.requiredGatewayEvents", () => {
 
     class BetaError extends Data.TaggedError("BetaError")<{ readonly code: number }> {}
 
-    const immediateCommand = Command.make({
+    const immediateCommand = Command.slash({
       name: "alpha",
       description: "Immediate command with AlphaService and AlphaError",
       ackPolicy: "Immediate",

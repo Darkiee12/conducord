@@ -225,7 +225,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
       ],
     });
 
-    const unboundKick = Command.make({
+    const unboundKick = Command.subcommand({
       description: "Kick a member",
       ackPolicy: "Immediate",
       options: {
@@ -241,7 +241,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
         }),
     });
 
-    const unboundRoleAdd = Command.make({
+    const unboundRoleAdd = Command.subcommand({
       description: "Add a role",
       ackPolicy: () =>
         Effect.gen(function* () {
@@ -289,12 +289,12 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
         }),
     });
 
-    const modGroup = CommandGroup.fromMeta({
+    const modGroup = CommandGroup.make({
       name: "mod",
       meta: rootMeta,
       subcommands: [
         Command.bindName(unboundKick, "kick"),
-        SubcommandGroup.fromMeta({
+        SubcommandGroup.make({
           name: "role",
           meta: roleMeta,
           subcommands: [Command.bindName(unboundRoleAdd, "add")],
@@ -412,7 +412,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
         ),
     });
 
-    const deferredCmd = Command.make({
+    const deferredCmd = Command.slash({
       name: "purge",
       description: "Purge messages",
       middleware: [modGuard],
@@ -469,7 +469,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
   });
 
   it("catches dynamic ackPolicy failures via onError instead of throwing unhandled errors", async () => {
-    const failingAckCmd = Command.make({
+    const failingAckCmd = Command.slash({
       name: "flaky-ack",
       description: "Dynamic ackPolicy that fails",
       ackPolicy: () =>
@@ -598,24 +598,25 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
   });
 
   it("validates hierarchy invariants in RouteRegistry.make and preserves context-menu pass-through on Command.bindName", async () => {
-    const contextMenu = Command.make({
+    const contextMenu = Command.messageMenu({
       name: "Report Message",
-      description: "Report a message",
-      triggers: ["message-menu"],
       handler: () => Effect.void,
     });
 
-    const boundContextMenu = Command.bindName(contextMenu, "report-message");
+    const collectedContextMenu = Command.collectRouteModule(
+      { default: contextMenu },
+      "report-message",
+    );
 
-    expect(boundContextMenu.name).toBe("Report Message");
+    expect(collectedContextMenu[0]?.name).toBe("Report Message");
 
-    const dupLeaf1 = Command.make({
+    const dupLeaf1 = Command.subcommand({
       name: "dup",
       description: "First",
       handler: () => Effect.void,
     });
 
-    const dupLeaf2 = Command.make({
+    const dupLeaf2 = Command.subcommand({
       name: "dup",
       description: "Second",
       handler: () => Effect.void,
@@ -635,7 +636,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
       expect(Cause.squash(dupExit.cause)).toBeInstanceOf(CommandHierarchyError);
     }
 
-    const rootLeaf = Command.make({
+    const rootLeaf = Command.slash({
       name: "tools",
       description: "Root tools",
       handler: () => Effect.void,
@@ -658,19 +659,19 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
 
   it("enforces compile-time safety for unbound commands, depth cap, top-level metadata, and pre-ack/post-ack separation", () => {
     const typeChecks = () => {
-      const unbound = Command.make({
+      const unbound = Command.subcommand({
         description: "Unbound leaf",
         handler: () => Effect.void,
       });
 
-      const topLevelOnly = Command.make({
+      const topLevelOnly = Command.slash({
         name: "top",
         description: "Has top-level metadata",
         integrationTypes: [ApplicationIntegrationType.enums.GuildInstall],
         handler: () => Effect.void,
       });
 
-      const validLeaf = Command.make({
+      const validLeaf = Command.subcommand({
         name: "leaf",
         description: "Valid leaf",
         handler: () => Effect.void,
@@ -772,7 +773,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
           next.pipe(Effect.provideService(GuildConfig, { ephemeral: true, modRoleId: "1" })),
       });
 
-      const cmdNeedsConfigInAck = Command.make({
+      const cmdNeedsConfigInAck = Command.slash({
         name: "needs-pre",
         description: "Requires GuildConfig in ackPolicy",
         middleware: [postAckProvidesConfig],
@@ -814,7 +815,7 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
     let observedHandlerSpanStatus = "";
     let observedInteractionSpanName = "";
 
-    const deferredCmd = Command.make({
+    const deferredCmd = Command.slash({
       name: "spantest",
       description: "Verifies Phase 2 span nesting",
       ackPolicy: "Defer",

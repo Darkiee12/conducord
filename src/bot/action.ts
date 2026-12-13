@@ -21,13 +21,14 @@ import type { UserId } from "effecord/model/user";
 import { Invocation } from "#bot/invocation";
 import {
   partitionMiddlewareByPhase,
+  resolveMiddlewareList,
   runMiddlewareChain,
   type AnyMiddleware,
-  type MiddlewareError,
-  type MiddlewareProvides,
-  type MiddlewareRequirements,
-  type MiddlewareTuple,
-  type PreAckMiddlewareProvides,
+  type MiddlewareInput,
+  type MiddlewareInputError,
+  type MiddlewareInputPreAckProvides,
+  type MiddlewareInputProvides,
+  type MiddlewareInputRequirements,
 } from "#bot/middleware";
 import {
   toAckPolicyResolver,
@@ -311,7 +312,7 @@ export interface BaseActionMakeOptions<
   AckR,
   MwE,
   MwR,
-  Mws extends MiddlewareTuple<MwE, MwR>,
+  Mws extends MiddlewareInput<MwE, MwR>,
 > {
   readonly id?: string;
   readonly routePath?: string;
@@ -327,7 +328,7 @@ export interface ButtonActionMakeOptions<
   AckR,
   MwE,
   MwR,
-  Mws extends MiddlewareTuple<MwE, MwR>,
+  Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
 > extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
@@ -342,7 +343,7 @@ export interface SelectActionMakeOptions<
   AckR,
   MwE,
   MwR,
-  Mws extends MiddlewareTuple<MwE, MwR>,
+  Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
 > extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
@@ -360,7 +361,7 @@ export interface ModalActionMakeOptions<
   AckR,
   MwE,
   MwR,
-  Mws extends MiddlewareTuple<MwE, MwR>,
+  Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
 > extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
@@ -484,19 +485,19 @@ function makeButtonAction<
   AckR = never,
   MwE = never,
   MwR = never,
-  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
 >(
   config: ButtonActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
 ): ActionRouteDefinition<
-  E | AckE | MiddlewareError<Mws[number]>,
+  E | AckE | MiddlewareInputError<Mws>,
   Exclude<
-    Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
     ResponderRequirementsFor<Policy>
   >,
   InferActionParams<Params>,
-  Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
   ButtonCustomId
 >;
 function makeButtonAction<
@@ -506,7 +507,7 @@ function makeButtonAction<
   AckR,
   MwE,
   MwR,
-  const Mws extends MiddlewareTuple<MwE, MwR>,
+  const Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
 >(
@@ -527,7 +528,11 @@ function makeButtonAction<
   );
 
   const paramCodecs = Option.fromUndefinedOr(config.params);
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
+
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = resolveMiddlewareList(
+    config.middleware,
+  );
+
   const partitioned = partitionMiddlewareByPhase(middleware);
 
   const pathState: ActionPathState = {
@@ -629,19 +634,19 @@ function makeSelectAction<
   AckR = never,
   MwE = never,
   MwR = never,
-  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
 >(
   config: SelectActionMakeOptions<Kind, Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
 ): ActionRouteDefinition<
-  E | AckE | MiddlewareError<Mws[number]>,
+  E | AckE | MiddlewareInputError<Mws>,
   Exclude<
-    Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
     ResponderRequirementsFor<Policy>
   >,
   InferActionParams<Params>,
-  Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
   SelectCustomId<Kind>
 >;
 function makeSelectAction<
@@ -652,7 +657,7 @@ function makeSelectAction<
   AckR,
   MwE,
   MwR,
-  const Mws extends MiddlewareTuple<MwE, MwR>,
+  const Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
 >(
@@ -673,7 +678,11 @@ function makeSelectAction<
   );
 
   const paramCodecs = Option.fromUndefinedOr(config.params);
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
+
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = resolveMiddlewareList(
+    config.middleware,
+  );
+
   const partitioned = partitionMiddlewareByPhase(middleware);
 
   const pathState: ActionPathState = {
@@ -779,19 +788,19 @@ function makeModalAction<
   AckR = never,
   MwE = never,
   MwR = never,
-  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
 >(
   config: ModalActionMakeOptions<Params, Fields, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
 ): ModalActionRouteDefinition<
-  E | AckE | MiddlewareError<Mws[number]>,
+  E | AckE | MiddlewareInputError<Mws>,
   Exclude<
-    Exclude<R, MiddlewareProvides<Mws[number]>> | MiddlewareRequirements<Mws[number]>,
+    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
     ResponderRequirementsFor<Policy>
   >,
   InferActionParams<Params>,
-  Exclude<AckR, PreAckMiddlewareProvides<Mws[number]>>,
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
   Fields
 >;
 function makeModalAction<
@@ -802,7 +811,7 @@ function makeModalAction<
   AckR,
   MwE,
   MwR,
-  const Mws extends MiddlewareTuple<MwE, MwR>,
+  const Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
 >(
@@ -825,7 +834,11 @@ function makeModalAction<
   const paramCodecs = Option.fromUndefinedOr(config.params);
   const declaredFields = Option.fromUndefinedOr(config.fields);
   const fieldHandles = buildModalFieldHandles(declaredFields);
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = config.middleware ?? [];
+
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = resolveMiddlewareList(
+    config.middleware,
+  );
+
   const partitioned = partitionMiddlewareByPhase(middleware);
 
   const pathState: ActionPathState = {

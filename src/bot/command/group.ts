@@ -2,35 +2,36 @@ import { Option } from "effect";
 import type { ApplicationCommandOption } from "effecord/model/interaction";
 import type { CreateApplicationCommandBody } from "effecord/rest";
 import type { Invocation } from "#bot/invocation";
-import type { IntegrationTypeInput, ValidCommandDescription, ValidSlashName } from "#bot/metadata";
+import type { ValidCommandDescription, ValidSlashName } from "#bot/metadata";
 import {
   filterAutocompleteMiddleware,
   partitionMiddlewareByPhase,
+  resolveMiddlewareList,
   runMiddlewareChain,
   type AnyMiddleware,
-  type AutocompleteMiddlewareProvides,
   type DisallowRespondersInMiddleware,
-  type MiddlewareError,
-  type MiddlewareRequirements,
-  type MiddlewareTuple,
-  type PostAckMiddlewareProvides,
-  type PreAckMiddlewareProvides,
+  type MiddlewareInput,
+  type MiddlewareInputAutoProvides,
+  type MiddlewareInputError,
+  type MiddlewareInputPostAckProvides,
+  type MiddlewareInputPreAckProvides,
+  type MiddlewareInputRequirements,
 } from "#bot/middleware";
 import type { SlashOptionError } from "#bot/options";
 import {
   buildSubcommandGroupOption,
   compileCommandGroupBody,
   normalizeCommandMetadata,
-  type ValidRegistrationForIntegrationTypes,
 } from "./metadata.ts";
 import {
   CommandGroupMetaTypeId,
+  SubcommandGroupLeavesSymbol,
   SubcommandGroupMetaTypeId,
   type CommandDefaults,
+  type CommandGroupChildDescriptor,
   type CommandGroupMeta,
   type CommandGroupRouteDefinition,
   type CommandLocalizationMetadata,
-  type CommandRegistration,
   type CommandRouteDefinition,
   type CommandTopLevelMetadata,
   type LeafCommandRouteDefinition,
@@ -38,28 +39,24 @@ import {
   type ResolvedSubcommandLeaf,
   type SubcommandGroupDefinition,
   type SubcommandGroupMeta,
+  type SubcommandLeafDescriptor,
 } from "./types.ts";
 
-export interface CommandGroupMetaOptions<
+export type CommandGroupMetaOptions<
   Desc extends string,
   MwE = never,
   MwR = never,
-  Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
-  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined = undefined,
-  Registration extends CommandRegistration | undefined = undefined,
-> extends Omit<CommandTopLevelMetadata, "integrationTypes" | "registration"> {
+  Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+> = CommandTopLevelMetadata & {
   readonly description: Desc & ValidCommandDescription<Desc>;
-  readonly integrationTypes?: IntegrationTypes;
-  readonly registration?: Registration &
-    ValidRegistrationForIntegrationTypes<NoInfer<IntegrationTypes>, NoInfer<Registration>>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
-}
+};
 
 export interface SubcommandGroupMetaOptions<
   Desc extends string,
   MwE = never,
   MwR = never,
-  Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+  Mws extends MiddlewareInput<MwE, MwR> = readonly [],
 > extends CommandLocalizationMetadata {
   readonly description: Desc & ValidCommandDescription<Desc>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
@@ -89,9 +86,13 @@ export interface SubcommandGroupInlineOptions<
   Name extends string,
   Desc extends string,
   Subcommands extends NonEmptyLeafSubcommands,
+  MwE = never,
+  MwR = never,
+  Mws extends MiddlewareInput<MwE, MwR> = readonly [],
 > extends CommandLocalizationMetadata {
   readonly name: Name & ValidSlashName<Name>;
   readonly description: Desc & ValidCommandDescription<Desc>;
+  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly subcommands: Subcommands;
 }
 
@@ -109,20 +110,19 @@ export interface SubcommandGroupWithMetaOptions<
   readonly subcommands: Subcommands;
 }
 
-export interface CommandGroupInlineOptions<
+export type CommandGroupInlineOptions<
   Name extends string,
   Desc extends string,
   Children extends NonEmptyGroupChildren,
-  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined = undefined,
-  Registration extends CommandRegistration | undefined = undefined,
-> extends Omit<CommandTopLevelMetadata, "integrationTypes" | "registration"> {
+  MwE = never,
+  MwR = never,
+  Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+> = CommandTopLevelMetadata & {
   readonly name: Name & ValidSlashName<Name>;
   readonly description: Desc & ValidCommandDescription<Desc>;
-  readonly integrationTypes?: IntegrationTypes;
-  readonly registration?: Registration &
-    ValidRegistrationForIntegrationTypes<NoInfer<IntegrationTypes>, NoInfer<Registration>>;
+  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly subcommands: Children;
-}
+};
 
 export interface CommandGroupWithMetaOptions<
   Name extends string,
@@ -138,23 +138,31 @@ export interface CommandGroupWithMetaOptions<
   readonly subcommands: Children;
 }
 
+const toLeafDescriptor = <E, R, AckR, AutoR>(
+  leaf: LeafCommandRouteDefinition<E, R, AckR, AutoR>,
+): SubcommandLeafDescriptor => ({
+  kind: "Subcommand",
+  name: leaf.name,
+  description: leaf.description,
+  triggers: leaf.triggers,
+  hasTopLevelMetadata: leaf.hasTopLevelMetadata,
+});
+
 const makeCommandGroupMeta = <
   const Desc extends string,
   MwE = never,
   MwR = never,
-  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
-  const IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined = undefined,
-  const Registration extends CommandRegistration | undefined = undefined,
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
 >(
-  options: CommandGroupMetaOptions<Desc, MwE, MwR, Mws, IntegrationTypes, Registration>,
+  options: CommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
 ): CommandGroupMeta<
-  MiddlewareError<Mws[number]>,
-  MiddlewareRequirements<Mws[number]>,
-  PreAckMiddlewareProvides<Mws[number]>,
-  PostAckMiddlewareProvides<Mws[number]>,
-  AutocompleteMiddlewareProvides<Mws[number]>
+  MiddlewareInputError<Mws>,
+  MiddlewareInputRequirements<Mws>,
+  MiddlewareInputPreAckProvides<Mws>,
+  MiddlewareInputPostAckProvides<Mws>,
+  MiddlewareInputAutoProvides<Mws>
 > => {
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = options.middleware ?? [];
+  const middleware = resolveMiddlewareList(options.middleware);
   const partitioned = partitionMiddlewareByPhase(middleware);
 
   return {
@@ -172,17 +180,17 @@ const makeSubcommandGroupMeta = <
   const Desc extends string,
   MwE = never,
   MwR = never,
-  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
 >(
   options: SubcommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
 ): SubcommandGroupMeta<
-  MiddlewareError<Mws[number]>,
-  MiddlewareRequirements<Mws[number]>,
-  PreAckMiddlewareProvides<Mws[number]>,
-  PostAckMiddlewareProvides<Mws[number]>,
-  AutocompleteMiddlewareProvides<Mws[number]>
+  MiddlewareInputError<Mws>,
+  MiddlewareInputRequirements<Mws>,
+  MiddlewareInputPreAckProvides<Mws>,
+  MiddlewareInputPostAckProvides<Mws>,
+  MiddlewareInputAutoProvides<Mws>
 > => {
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = options.middleware ?? [];
+  const middleware = resolveMiddlewareList(options.middleware);
   const partitioned = partitionMiddlewareByPhase(middleware);
 
   return {
@@ -212,7 +220,8 @@ const createSubcommandGroup = <E, R, AckR, AutoR, MwE, MwR>(
   preAckMiddleware,
   postAckMiddleware,
   autocompleteMiddleware,
-  subcommands,
+  subcommands: subcommands.map(toLeafDescriptor),
+  [SubcommandGroupLeavesSymbol]: subcommands,
   toSubcommandGroupOption: (): ApplicationCommandOption =>
     buildSubcommandGroupOption(
       name,
@@ -249,6 +258,17 @@ const createCommandGroupRoute = <E, R, AckR, AutoR, MwE, MwR>(
     return [compileCommandGroupBody(name, description, childOptions, metadata, defaults)];
   };
 
+  const childDescriptors: ReadonlyArray<CommandGroupChildDescriptor> = children.map((child) =>
+    child.kind === "SubcommandGroup"
+      ? {
+          kind: "SubcommandGroup",
+          name: child.name,
+          description: child.description,
+          subcommands: child.subcommands,
+        }
+      : toLeafDescriptor(child),
+  );
+
   const directLeaves = new Map<
     string,
     Option.Option<ResolvedSubcommandLeaf<GroupE, GroupR, AckR, AutoR>>
@@ -274,7 +294,8 @@ const createCommandGroupRoute = <E, R, AckR, AutoR, MwE, MwR>(
         child.name,
         Option.some({
           routeKey: `slash:${name} ${child.name}`,
-          leaf: child,
+          name: child.name,
+          description: child.description,
           preAckMiddleware: combinedPre,
           postAckMiddleware: [...postAckMiddleware, ...child.postAckMiddleware],
           autocompleteMiddleware: [...autocompleteMiddleware, ...child.autocompleteMiddleware],
@@ -301,7 +322,7 @@ const createCommandGroupRoute = <E, R, AckR, AutoR, MwE, MwR>(
         ...child.postAckMiddleware,
       ];
 
-      for (const leaf of child.subcommands) {
+      for (const leaf of child[SubcommandGroupLeavesSymbol]) {
         if (subMap.has(leaf.name)) {
           continue;
         }
@@ -316,7 +337,8 @@ const createCommandGroupRoute = <E, R, AckR, AutoR, MwE, MwR>(
           leaf.name,
           Option.some({
             routeKey: `slash:${name} ${child.name} ${leaf.name}`,
-            leaf,
+            name: leaf.name,
+            description: leaf.description,
             preAckMiddleware: combinedPre,
             postAckMiddleware: [...combinedPost, ...leaf.postAckMiddleware],
             autocompleteMiddleware: [
@@ -368,43 +390,13 @@ const createCommandGroupRoute = <E, R, AckR, AutoR, MwE, MwR>(
     preAckMiddleware,
     postAckMiddleware,
     autocompleteMiddleware,
-    children,
+    children: childDescriptors,
     toCreateApplicationCommandBodies,
     resolveSubcommand,
   };
 };
 
 function makeSubcommandGroup<
-  const Name extends string,
-  const Desc extends string,
-  const Subcommands extends NonEmptyLeafSubcommands,
->(
-  options: SubcommandGroupInlineOptions<Name, Desc, Subcommands>,
-): SubcommandGroupDefinition<
-  GroupChildChannels<Subcommands[number]>["e"],
-  GroupChildChannels<Subcommands[number]>["r"],
-  GroupChildChannels<Subcommands[number]>["ackR"],
-  GroupChildChannels<Subcommands[number]>["autoR"]
->;
-function makeSubcommandGroup<E, R, AckR, AutoR>(
-  options: CommandLocalizationMetadata & {
-    readonly name: string;
-    readonly description: string;
-    readonly subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR, AutoR>>;
-  },
-): SubcommandGroupDefinition<E, R, AckR, AutoR> {
-  return createSubcommandGroup<E, R, AckR, AutoR, never, never>(
-    options.name,
-    options.description,
-    normalizeCommandMetadata(options),
-    [],
-    [],
-    [],
-    options.subcommands,
-  );
-}
-
-function makeSubcommandGroupFromMeta<
   const Name extends string,
   const Subcommands extends NonEmptyLeafSubcommands,
   MwE = never,
@@ -428,67 +420,66 @@ function makeSubcommandGroupFromMeta<
   Exclude<GroupChildChannels<Subcommands[number]>["ackR"], PreMwProvides>,
   Exclude<GroupChildChannels<Subcommands[number]>["autoR"], AutoMwProvides>
 >;
-function makeSubcommandGroupFromMeta<
-  E,
-  R,
-  AckR,
-  AutoR,
-  MwE,
-  MwR,
-  PreMwProvides,
-  PostMwProvides,
-  AutoMwProvides,
->(options: {
-  readonly name: string;
-  readonly meta: SubcommandGroupMeta<MwE, MwR, PreMwProvides, PostMwProvides, AutoMwProvides>;
-  readonly subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR, AutoR>>;
-}): SubcommandGroupDefinition<E | MwE, R | MwR, AckR, AutoR> {
+function makeSubcommandGroup<
+  const Name extends string,
+  const Desc extends string,
+  const Subcommands extends NonEmptyLeafSubcommands,
+  MwE = never,
+  MwR = never,
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+>(
+  options: SubcommandGroupInlineOptions<Name, Desc, Subcommands, MwE, MwR, Mws>,
+): SubcommandGroupDefinition<
+  GroupChildChannels<Subcommands[number]>["e"] | MiddlewareInputError<Mws>,
+  | Exclude<
+      GroupChildChannels<Subcommands[number]>["r"],
+      MiddlewareInputPreAckProvides<Mws> | MiddlewareInputPostAckProvides<Mws>
+    >
+  | MiddlewareInputRequirements<Mws>,
+  Exclude<GroupChildChannels<Subcommands[number]>["ackR"], MiddlewareInputPreAckProvides<Mws>>,
+  Exclude<GroupChildChannels<Subcommands[number]>["autoR"], MiddlewareInputAutoProvides<Mws>>
+>;
+function makeSubcommandGroup<E, R, AckR, AutoR, MwE, MwR>(
+  options:
+    | {
+        readonly name: string;
+        readonly meta: SubcommandGroupMeta<MwE, MwR, unknown, unknown, unknown>;
+        readonly subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR, AutoR>>;
+      }
+    | (CommandLocalizationMetadata & {
+        readonly name: string;
+        readonly description: string;
+        readonly middleware?: MiddlewareInput<MwE, MwR>;
+        readonly subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR, AutoR>>;
+      }),
+): SubcommandGroupDefinition<E | MwE, R | MwR, AckR, AutoR> {
+  if ("meta" in options) {
+    return createSubcommandGroup(
+      options.name,
+      options.meta.description,
+      options.meta.metadata,
+      options.meta.preAckMiddleware,
+      options.meta.postAckMiddleware,
+      options.meta.autocompleteMiddleware,
+      options.subcommands,
+    );
+  }
+
+  const middleware = resolveMiddlewareList(options.middleware);
+  const partitioned = partitionMiddlewareByPhase(middleware);
+
   return createSubcommandGroup(
     options.name,
-    options.meta.description,
-    options.meta.metadata,
-    options.meta.preAckMiddleware,
-    options.meta.postAckMiddleware,
-    options.meta.autocompleteMiddleware,
+    options.description,
+    normalizeCommandMetadata(options),
+    partitioned.preAck,
+    partitioned.postAck,
+    filterAutocompleteMiddleware(middleware),
     options.subcommands,
   );
 }
 
 function makeCommandGroup<
-  const Name extends string,
-  const Desc extends string,
-  const Children extends NonEmptyGroupChildren,
-  const IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined = undefined,
-  const Registration extends CommandRegistration | undefined = undefined,
->(
-  options: CommandGroupInlineOptions<Name, Desc, Children, IntegrationTypes, Registration>,
-): CommandGroupRouteDefinition<
-  GroupChildChannels<Children[number]>["e"],
-  GroupChildChannels<Children[number]>["r"],
-  GroupChildChannels<Children[number]>["ackR"],
-  GroupChildChannels<Children[number]>["autoR"]
->;
-function makeCommandGroup<E, R, AckR, AutoR>(
-  options: CommandTopLevelMetadata & {
-    readonly name: string;
-    readonly description: string;
-    readonly subcommands: ReadonlyArray<
-      LeafCommandRouteDefinition<E, R, AckR, AutoR> | SubcommandGroupDefinition<E, R, AckR, AutoR>
-    >;
-  },
-): CommandGroupRouteDefinition<E, R, AckR, AutoR> {
-  return createCommandGroupRoute<E, R, AckR, AutoR, never, never>(
-    options.name,
-    options.description,
-    normalizeCommandMetadata(options),
-    [],
-    [],
-    [],
-    options.subcommands,
-  );
-}
-
-function makeCommandGroupFromMeta<
   const Name extends string,
   const Children extends NonEmptyGroupChildren,
   MwE = never,
@@ -512,42 +503,77 @@ function makeCommandGroupFromMeta<
   Exclude<GroupChildChannels<Children[number]>["ackR"], PreMwProvides>,
   Exclude<GroupChildChannels<Children[number]>["autoR"], AutoMwProvides>
 >;
-function makeCommandGroupFromMeta<
-  E,
-  R,
-  AckR,
-  AutoR,
-  MwE,
-  MwR,
-  PreMwProvides,
-  PostMwProvides,
-  AutoMwProvides,
->(options: {
-  readonly name: string;
-  readonly meta: CommandGroupMeta<MwE, MwR, PreMwProvides, PostMwProvides, AutoMwProvides>;
-  readonly subcommands: ReadonlyArray<
-    LeafCommandRouteDefinition<E, R, AckR, AutoR> | SubcommandGroupDefinition<E, R, AckR, AutoR>
-  >;
-}): CommandGroupRouteDefinition<E | MwE, R | MwR, AckR, AutoR> {
+function makeCommandGroup<
+  const Name extends string,
+  const Desc extends string,
+  const Children extends NonEmptyGroupChildren,
+  MwE = never,
+  MwR = never,
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+>(
+  options: CommandGroupInlineOptions<Name, Desc, Children, MwE, MwR, Mws>,
+): CommandGroupRouteDefinition<
+  GroupChildChannels<Children[number]>["e"] | MiddlewareInputError<Mws>,
+  | Exclude<
+      GroupChildChannels<Children[number]>["r"],
+      MiddlewareInputPreAckProvides<Mws> | MiddlewareInputPostAckProvides<Mws>
+    >
+  | MiddlewareInputRequirements<Mws>,
+  Exclude<GroupChildChannels<Children[number]>["ackR"], MiddlewareInputPreAckProvides<Mws>>,
+  Exclude<GroupChildChannels<Children[number]>["autoR"], MiddlewareInputAutoProvides<Mws>>
+>;
+function makeCommandGroup<E, R, AckR, AutoR, MwE, MwR>(
+  options:
+    | {
+        readonly name: string;
+        readonly meta: CommandGroupMeta<MwE, MwR, unknown, unknown, unknown>;
+        readonly subcommands: ReadonlyArray<
+          | LeafCommandRouteDefinition<E, R, AckR, AutoR>
+          | SubcommandGroupDefinition<E, R, AckR, AutoR>
+        >;
+      }
+    | (CommandTopLevelMetadata & {
+        readonly name: string;
+        readonly description: string;
+        readonly middleware?: MiddlewareInput<MwE, MwR>;
+        readonly subcommands: ReadonlyArray<
+          | LeafCommandRouteDefinition<E, R, AckR, AutoR>
+          | SubcommandGroupDefinition<E, R, AckR, AutoR>
+        >;
+      }),
+): CommandGroupRouteDefinition<E | MwE, R | MwR, AckR, AutoR> {
+  if ("meta" in options) {
+    return createCommandGroupRoute(
+      options.name,
+      options.meta.description,
+      options.meta.metadata,
+      options.meta.preAckMiddleware,
+      options.meta.postAckMiddleware,
+      options.meta.autocompleteMiddleware,
+      options.subcommands,
+    );
+  }
+
+  const middleware = resolveMiddlewareList(options.middleware);
+  const partitioned = partitionMiddlewareByPhase(middleware);
+
   return createCommandGroupRoute(
     options.name,
-    options.meta.description,
-    options.meta.metadata,
-    options.meta.preAckMiddleware,
-    options.meta.postAckMiddleware,
-    options.meta.autocompleteMiddleware,
+    options.description,
+    normalizeCommandMetadata(options),
+    partitioned.preAck,
+    partitioned.postAck,
+    filterAutocompleteMiddleware(middleware),
     options.subcommands,
   );
 }
 
 export const CommandGroup = {
   make: makeCommandGroup,
-  fromMeta: makeCommandGroupFromMeta,
   meta: makeCommandGroupMeta,
 } as const;
 
 export const SubcommandGroup = {
   make: makeSubcommandGroup,
-  fromMeta: makeSubcommandGroupFromMeta,
   meta: makeSubcommandGroupMeta,
 } as const;

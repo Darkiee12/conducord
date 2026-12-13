@@ -37,13 +37,13 @@ const postAckMw = Middleware.make<never>({
   run: (_inv, next) => next,
 });
 
-const pingCmd = Command.make({
+const pingCmd = Command.slash({
   name: "ping",
   description: "Simple ping",
   handler: () => Effect.flatMap(InitialResponder, (r) => r.reply("Pong!")),
 });
 
-const multiOptCmd = Command.make({
+const multiOptCmd = Command.slash({
   name: "search",
   description: "Search with 5 options",
   options: {
@@ -68,14 +68,14 @@ const multiOptCmd = Command.make({
   },
 });
 
-const guardedCmd = Command.make({
+const guardedCmd = Command.slash({
   name: "admin",
   description: "Guarded command",
   middleware: [preAckMw, Guards.guildOnly(), postAckMw],
   handler: () => Effect.flatMap(InitialResponder, (r) => r.reply("ok")),
 });
 
-const addRoleCmd = Command.make({
+const addRoleCmd = Command.subcommand({
   name: "add",
   description: "Add role",
   ackPolicy: "Defer",
@@ -247,7 +247,7 @@ const noopFollowupAdapter = () => ({
 
 const largeRoutes = [
   ...Array.from({ length: 50 }, (_, i) =>
-    Command.make({
+    Command.slash({
       name: `cmd${String(i)}` as "cmd0",
       description: `Command ${String(i)}` as "Command 0",
       handler: () => Effect.flatMap(InitialResponder, (r) => r.reply("ok")),

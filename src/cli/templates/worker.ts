@@ -115,7 +115,7 @@ const renderWorkerAgentsMd = (projectName: string): string =>
     "",
     "- `src/worker.ts`: Worker fetch entrypoint wiring `Conducord.make`, `WorkerHandler.make`, and `RuntimeBindings.tag<Env>()`.",
     "- `wrangler.jsonc`: Cloudflare Workers deployment and bindings configuration.",
-    "- `src/routes/bot/commands/**/*.tsx`: Slash, context-menu, and nested subcommand trees (`Command.make`, `_group.ts` with `CommandGroup.meta` / `SubcommandGroup.meta`).",
+    "- `src/routes/bot/commands/**/*.tsx`: Slash, context-menu, and nested subcommand trees (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `_group.ts` with `CommandGroup.meta` / `SubcommandGroup.meta`).",
     "- `src/routes/bot/actions/*.tsx`: Interactive button, select, and modal handlers (`Action.button`, `Action.select`, `Action.modal`).",
     "- `src/conducord.bot.gen.ts`, `src/conducord.api.gen.ts`, & `src/conducord.actions.gen.ts`: Auto-generated route and `ActionLinks` manifests.",
     "",

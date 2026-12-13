@@ -3,15 +3,16 @@ import type { HttpRouter } from "effect/http";
 import type { Rpc, RpcGroup } from "effect/rpc";
 import type { Invocation } from "#bot/invocation";
 import type { ConducordTypeError } from "#bot/metadata";
-import type {
-  AnyMiddleware,
-  AutocompleteMiddlewareProvides,
-  DisallowRespondersInMiddleware,
-  MiddlewareError,
-  MiddlewareProvides,
-  MiddlewareRequirements,
-  MiddlewareTuple,
-  PreAckMiddlewareProvides,
+import {
+  resolveMiddlewareList,
+  type AnyMiddleware,
+  type DisallowRespondersInMiddleware,
+  type MiddlewareInput,
+  type MiddlewareInputAutoProvides,
+  type MiddlewareInputError,
+  type MiddlewareInputPreAckProvides,
+  type MiddlewareInputProvides,
+  type MiddlewareInputRequirements,
 } from "#bot/middleware";
 import type {
   AnyBotRoute,
@@ -24,7 +25,7 @@ import type {
 
 const PluginTypeId: unique symbol = Symbol.for("conducord/Plugin");
 
-export type PluginMiddlewareTuple<MwE = never, MwR = never> = MiddlewareTuple<MwE, MwR>;
+export type PluginMiddlewareTuple<MwE = never, MwR = never> = MiddlewareInput<MwE, MwR>;
 
 export type { DisallowRespondersInMiddleware };
 
@@ -151,8 +152,6 @@ export type PluginHttpR<P> = PluginSpecOf<P, "httpR">;
 
 const EMPTY_ROUTES: ReadonlyArray<AnyBotRoute<never, never, never, never>> = [];
 
-const EMPTY_MIDDLEWARE: ReadonlyArray<AnyMiddleware<Invocation, never, never>> = [];
-
 const EMPTY_RAW_ROUTES: ReadonlyArray<HttpRouter.Route<never, never>> = [];
 
 function makePlugin<
@@ -191,11 +190,11 @@ function makePlugin<
     readonly provides: Provides;
     readonly layerE: LayerE;
     readonly layerR: LayerR;
-    readonly mwE: MiddlewareError<Mws[number]>;
-    readonly mwR: MiddlewareRequirements<Mws[number]>;
-    readonly mwProvides: MiddlewareProvides<Mws[number]>;
-    readonly preMwProvides: PreAckMiddlewareProvides<Mws[number]>;
-    readonly autoMwProvides: AutocompleteMiddlewareProvides<Mws[number]>;
+    readonly mwE: MiddlewareInputError<Mws>;
+    readonly mwR: MiddlewareInputRequirements<Mws>;
+    readonly mwProvides: MiddlewareInputProvides<Mws>;
+    readonly preMwProvides: MiddlewareInputPreAckProvides<Mws>;
+    readonly autoMwProvides: MiddlewareInputAutoProvides<Mws>;
     readonly httpE: RawE;
     readonly httpR: RawR;
   }
@@ -240,9 +239,9 @@ function makePlugin<
     readonly layerR: LayerR;
     readonly mwE: MwE;
     readonly mwR: MwR;
-    readonly mwProvides: MiddlewareProvides<Mws[number]>;
-    readonly preMwProvides: PreAckMiddlewareProvides<Mws[number]>;
-    readonly autoMwProvides: AutocompleteMiddlewareProvides<Mws[number]>;
+    readonly mwProvides: MiddlewareInputProvides<Mws>;
+    readonly preMwProvides: MiddlewareInputPreAckProvides<Mws>;
+    readonly autoMwProvides: MiddlewareInputAutoProvides<Mws>;
     readonly httpE: RawE;
     readonly httpR: RawR;
   }
@@ -252,8 +251,7 @@ function makePlugin<
 
   const layer: Layer.Layer<never, LayerE, LayerR> = options.layer ?? Layer.empty;
 
-  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> =
-    options.middleware ?? EMPTY_MIDDLEWARE;
+  const middleware = resolveMiddlewareList(options.middleware);
 
   const rpcGroup: Option.Option<PluginRpcGroup> = Option.fromUndefinedOr(options.rpcGroup);
 

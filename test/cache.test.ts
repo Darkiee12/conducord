@@ -677,7 +677,7 @@ describe("CachePlugin.make & edge bundle isolation", () => {
         }),
     });
 
-    const configCommand = Command.make({
+    const configCommand = Command.slash({
       name: "config",
       description: "Read cached guild config",
       handler: () =>

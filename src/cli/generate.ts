@@ -767,38 +767,50 @@ const formatArray = (
   return `${prefix}[\n${body}\n${indent}]${suffix}`;
 };
 
-const makeBindNameItem = (identifier: string, slug: string): FormattedArrayItem => {
+const makeBindSubcommandItem = (identifier: string, slug: string): FormattedArrayItem => {
+  const slugLiteral = JSON.stringify(slug);
+  const defaultRef = `${identifier}.default`;
+
+  return {
+    singleLine: Option.some(`Command.bindName(${defaultRef}, ${slugLiteral})`),
+    renderMultiline: (itemIndent) =>
+      formatTwoArgCall(itemIndent, "Command.bindName", defaultRef, slugLiteral, ","),
+  };
+};
+
+const makeCollectRouteModuleItem = (identifier: string, slug: string): FormattedArrayItem => {
   const slugLiteral = JSON.stringify(slug);
 
   return {
-    singleLine: Option.some(`Command.bindName(${identifier}, ${slugLiteral})`),
+    singleLine: Option.some(`...Command.collectRouteModule(${identifier}, ${slugLiteral})`),
     renderMultiline: (itemIndent) =>
-      formatTwoArgCall(itemIndent, "Command.bindName", identifier, slugLiteral, ","),
+      formatTwoArgCall(itemIndent, "...Command.collectRouteModule", identifier, slugLiteral, ","),
   };
 };
+
+const makeCollectContextMenusItem = (identifier: string): FormattedArrayItem => ({
+  singleLine: Option.some(`...Command.collectContextMenus(${identifier})`),
+  renderMultiline: (itemIndent) => `${itemIndent}...Command.collectContextMenus(${identifier}),`,
+});
 
 const renderSubgroupExpr = (
   subgroup: RawSubgroupNode,
   routeByPath: ReadonlyMap<string, DiscoveredRoute>,
   metaByPath: ReadonlyMap<string, DiscoveredRoute>,
 ): string => {
-  const subgroupCtor = Option.isSome(subgroup.metaPath)
-    ? "SubcommandGroup.fromMeta"
-    : "SubcommandGroup.make";
-
   const metaLine = Option.match(subgroup.metaPath, {
     onNone: () => `        description: ${JSON.stringify(`${subgroup.slug} commands`)},`,
     onSome: (metaPath) => `        meta: ${lookupIdentifier(metaByPath, metaPath)},`,
   });
 
   const leaves = subgroup.subcommands.map((leaf) =>
-    makeBindNameItem(lookupIdentifier(routeByPath, leaf.absolutePath), leaf.slug),
+    makeBindSubcommandItem(lookupIdentifier(routeByPath, leaf.absolutePath), leaf.slug),
   );
 
   const subcommandsBlock = formatArray("        subcommands: ", ",", "        ", leaves);
 
   return [
-    `      ${subgroupCtor}({`,
+    "      SubcommandGroup.make({",
     `        name: ${JSON.stringify(subgroup.slug)},`,
     metaLine,
     subcommandsBlock,
@@ -806,19 +818,35 @@ const renderSubgroupExpr = (
   ].join("\n");
 };
 
-const renderCommandEntryItem = (
+const collectGroupLeafPaths = (group: RawCommandGroupNode): ReadonlyArray<string> => {
+  const paths: Array<string> = [];
+
+  for (const child of group.children) {
+    if (child.kind === "Leaf") {
+      paths.push(child.leaf.absolutePath);
+    } else {
+      for (const leaf of child.subcommands) {
+        paths.push(leaf.absolutePath);
+      }
+    }
+  }
+
+  return paths;
+};
+
+const renderCommandEntryItems = (
   entry: RawCommandTreeEntry,
   routeByPath: ReadonlyMap<string, DiscoveredRoute>,
   metaByPath: ReadonlyMap<string, DiscoveredRoute>,
-): FormattedArrayItem => {
+): ReadonlyArray<FormattedArrayItem> => {
   if (entry.kind === "Leaf") {
-    return makeBindNameItem(
-      lookupIdentifier(routeByPath, entry.leaf.absolutePath),
-      entry.leaf.slug,
-    );
+    return [
+      makeCollectRouteModuleItem(
+        lookupIdentifier(routeByPath, entry.leaf.absolutePath),
+        entry.leaf.slug,
+      ),
+    ];
   }
-
-  const groupCtor = Option.isSome(entry.metaPath) ? "CommandGroup.fromMeta" : "CommandGroup.make";
 
   const metaLine = Option.match(entry.metaPath, {
     onNone: () => `    description: ${JSON.stringify(`${entry.slug} commands`)},`,
@@ -827,7 +855,10 @@ const renderCommandEntryItem = (
 
   const children: ReadonlyArray<FormattedArrayItem> = entry.children.map((child) =>
     child.kind === "Leaf"
-      ? makeBindNameItem(lookupIdentifier(routeByPath, child.leaf.absolutePath), child.leaf.slug)
+      ? makeBindSubcommandItem(
+          lookupIdentifier(routeByPath, child.leaf.absolutePath),
+          child.leaf.slug,
+        )
       : {
           singleLine: Option.none(),
           renderMultiline: () => renderSubgroupExpr(child, routeByPath, metaByPath),
@@ -837,17 +868,24 @@ const renderCommandEntryItem = (
   const subcommandsBlock = formatArray("    subcommands: ", ",", "    ", children);
 
   const rendered = [
-    `  ${groupCtor}({`,
+    "  CommandGroup.make({",
     `    name: ${JSON.stringify(entry.slug)},`,
     metaLine,
     subcommandsBlock,
     "  }),",
   ].join("\n");
 
-  return {
-    singleLine: Option.none(),
-    renderMultiline: () => rendered,
-  };
+  const contextMenuLifts = collectGroupLeafPaths(entry).map((leafPath) =>
+    makeCollectContextMenusItem(lookupIdentifier(routeByPath, leafPath)),
+  );
+
+  return [
+    {
+      singleLine: Option.none(),
+      renderMultiline: () => rendered,
+    },
+    ...contextMenuLifts,
+  ];
 };
 
 const renderBotManifest = (
@@ -907,7 +945,11 @@ const renderBotManifest = (
   }
 
   for (const route of allBotRoutes) {
-    importLines.push(`import ${route.identifier} from "${route.importSpecifier}";`);
+    if (nonCommandPaths.has(route.absolutePath)) {
+      importLines.push(`import ${route.identifier} from "${route.importSpecifier}";`);
+    } else {
+      importLines.push(`import * as ${route.identifier} from "${route.importSpecifier}";`);
+    }
   }
 
   for (const meta of metaRoutes) {
@@ -936,7 +978,7 @@ const renderBotManifest = (
   }
 
   for (const entry of commandEntries) {
-    manifestEntries.push(renderCommandEntryItem(entry, routeByPath, metaByPath));
+    manifestEntries.push(...renderCommandEntryItems(entry, routeByPath, metaByPath));
   }
 
   const header = importLines.length > 0 ? `${importLines.join("\n")}\n\n` : "";

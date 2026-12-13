@@ -309,7 +309,7 @@ describe("UI serialization parity and skipComponentValidation / validateUi optim
   });
 
   it("wires Conducord.make({ validateUi }) through InteractionDispatcher and defaults to true", async () => {
-    const cardCommand = Command.make({
+    const cardCommand = Command.slash({
       name: "card",
       description: "Render a V2 card",
       ackPolicy: "Immediate",

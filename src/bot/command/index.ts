@@ -12,25 +12,43 @@ export {
   type AutocompleteHandlersMap,
   type AutocompleteInvocationValue,
   type CommandDefaults,
+  type CommandGroupChildDescriptor,
   type CommandGroupMeta,
   type CommandGroupRouteDefinition,
   type CommandHandlerContext,
   type CommandLocalizationMetadata,
   type CommandMetadataInput,
   type CommandRouteDefinition,
+  type CommandRouteModule,
   type CommandTopLevelMetadata,
+  type ContextMenuModule,
+  type ContextMenuTopLevelMetadata,
+  type GuildOnlyIntegrationTypeInput,
   type LeafCommandRouteDefinition,
+  type MessageMenuHandlerContext,
+  type MessageMenuInvocationValue,
   type NormalizedCommandMetadata,
+  type RegistrationConfig,
   type ResolvedSubcommandLeaf,
+  type SlashCommandHandlerContext,
+  type SlashInvocationValue,
   type SubcommandGroupDefinition,
+  type SubcommandGroupDescriptor,
   type SubcommandGroupMeta,
+  type SubcommandLeafDescriptor,
   type TopLevelCommandRouteDefinition,
   type UnboundCommandRouteDefinition,
+  type UserMenuHandlerContext,
+  type UserMenuInvocationValue,
 } from "./types.ts";
 
 export { normalizeCommandMetadata } from "./metadata.ts";
 
-export { Command } from "./leaf.ts";
+export {
+  Command,
+  type CollectedCommandModuleEntry,
+  type CollectedContextMenuEntry,
+} from "./leaf.ts";
 
 export {
   CommandGroup,

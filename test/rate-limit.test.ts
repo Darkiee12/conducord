@@ -361,7 +361,7 @@ describe("RateLimitStore.memory (TestClock)", () => {
 
 describe("RateLimitPlugin & SCUtilities parity", () => {
   it("enforces User > Role > default overrides, min-window selection, tie-breaking, and penalty/bypass overrides", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping command",
       handler: () =>
@@ -454,7 +454,7 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
   });
 
   it("supports permission, role, user, and effectful predicate bypass", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping command",
       handler: () =>
@@ -526,7 +526,7 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
       }
     >()("test/GuildCooldownConfig") {}
 
-    const lfgPost = Command.make({
+    const lfgPost = Command.subcommand({
       name: "post",
       description: "Post LFG",
       handler: () =>
@@ -543,7 +543,7 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
       subcommands: [lfgPost],
     });
 
-    const resetCmd = Command.make({
+    const resetCmd = Command.slash({
       name: "reset-cooldown",
       description: "Reset a user cooldown",
       handler: () =>
@@ -651,7 +651,7 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
   });
 
   it("isolates stacked global defaultPolicy and per-route RateLimit.guard without double-counting", async () => {
-    const guarded = Command.make({
+    const guarded = Command.slash({
       name: "heavy",
       description: "Heavy command",
       middleware: [RateLimit.guard({ window: "30 seconds", limit: 1 })],
@@ -663,7 +663,7 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
         }),
     });
 
-    const bypassedRoute = Command.make({
+    const bypassedRoute = Command.slash({
       name: "free",
       description: "Bypassed route",
       handler: () =>
@@ -723,7 +723,7 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
   });
 
   it("supports storeOnly plugin with per-route RateLimit.guard on buttons and skips autocomplete", async () => {
-    const search = Command.make({
+    const search = Command.slash({
       name: "search",
       description: "Search with autocomplete",
       options: {
@@ -787,7 +787,7 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
   });
 
   it("handles DM fallback policies and channel scopes accurately", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping",
       handler: () =>
@@ -855,7 +855,7 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
   });
 
   it("supports fail-open and fail-closed on RateLimitStoreError and emits Debug rate_limited telemetry", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping",
       handler: () =>
@@ -1009,7 +1009,7 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
       { readonly cooldown: number }
     >()("test/MissingGuildConfig") {}
 
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping",
       handler: () =>

@@ -160,7 +160,7 @@ describe("primitives type safety", () => {
       run: (_ctx, next) => next.pipe(Effect.provideService(GuildSettings, { locale: "en-US" })),
     });
 
-    const command = Command.make({
+    const command = Command.slash({
       name: "profile",
       description: "Read auth session and guild settings",
       ackPolicy: "Immediate",
@@ -215,10 +215,8 @@ describe("primitives type safety", () => {
       // @ts-expect-error ButtonCustomId cannot be passed to StringSelect
       StringSelect({ customId: buttonId, options: [{ label: "A", value: "a" }] });
 
-      Command.make({
+      Command.userMenu({
         name: "Inspect User",
-        description: "User context menu",
-        triggers: ["user-menu"],
         handler: ({ invocation }) => {
           const username: string = invocation.targetUser.username;
 

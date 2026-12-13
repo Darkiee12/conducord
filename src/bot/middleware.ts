@@ -1,7 +1,9 @@
-import { Array as Arr, Effect, Match, Predicate, Result, Schema } from "effect";
+import { Array as Arr, Effect, Match, Pipeable, Predicate, Result, Schema } from "effect";
 import type { Invocation } from "#bot/invocation";
 import type { ConducordTypeError } from "#bot/metadata";
 import type { AllResponders } from "#bot/primitives";
+
+export const MiddlewareStackTypeId: unique symbol = Symbol.for("conducord/MiddlewareStack");
 
 export const MiddlewarePhase = Schema.Literals(["pre-ack", "post-ack"]);
 
@@ -32,6 +34,39 @@ export interface MiddlewareDefinition<
 export type MiddlewareTuple<MwE = never, MwR = never> = ReadonlyArray<
   MiddlewareDefinition<Invocation, never, MwE, MwR, MiddlewareScope, MiddlewarePhase>
 >;
+
+export interface MiddlewareStackProvidesWitness<PreProvides, PostProvides, AutoProvides> {
+  readonly preProvides?: (value: PreProvides) => PreProvides;
+  readonly postProvides?: (value: PostProvides) => PostProvides;
+  readonly autoProvides?: (value: AutoProvides) => AutoProvides;
+}
+
+export interface MiddlewareStack<
+  ContextInput = Invocation,
+  out E = never,
+  out R = never,
+  PreProvides = never,
+  PostProvides = never,
+  AutoProvides = never,
+>
+  extends Pipeable.Pipeable {
+  readonly [MiddlewareStackTypeId]: MiddlewareStackProvidesWitness<
+    PreProvides,
+    PostProvides,
+    AutoProvides
+  >;
+  readonly kind: "MiddlewareStack";
+  readonly middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>;
+}
+
+export interface AnyMiddlewareStack<ContextInput = Invocation, out E = never, out R = never> {
+  readonly kind: "MiddlewareStack";
+  readonly middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>;
+}
+
+export type MiddlewareInput<MwE = never, MwR = never> =
+  | MiddlewareTuple<MwE, MwR>
+  | AnyMiddlewareStack<Invocation, MwE, MwR>;
 
 export type MiddlewareProvides<M> =
   M extends MiddlewareDefinition<
@@ -109,11 +144,50 @@ export type MiddlewareScopeOf<M> = M extends { readonly scope: infer Scope } ? S
 
 export type MiddlewarePhaseOf<M> = M extends { readonly phase: infer Phase } ? Phase : never;
 
+export type MiddlewareInputError<M> =
+  M extends MiddlewareStack<infer _Ctx, infer E, infer _R, infer _Pre, infer _Post, infer _Auto>
+    ? E
+    : M extends ReadonlyArray<infer Item>
+      ? MiddlewareError<Item>
+      : never;
+
+export type MiddlewareInputRequirements<M> =
+  M extends MiddlewareStack<infer _Ctx, infer _E, infer R, infer _Pre, infer _Post, infer _Auto>
+    ? R
+    : M extends ReadonlyArray<infer Item>
+      ? MiddlewareRequirements<Item>
+      : never;
+
+export type MiddlewareInputProvides<M> =
+  M extends MiddlewareStack<infer _Ctx, infer _E, infer _R, infer Pre, infer Post, infer _Auto>
+    ? Pre | Post
+    : M extends ReadonlyArray<infer Item>
+      ? MiddlewareProvides<Item>
+      : never;
+
+export type MiddlewareInputPreAckProvides<M> =
+  M extends MiddlewareStack<infer _Ctx, infer _E, infer _R, infer Pre, infer _Post, infer _Auto>
+    ? Pre
+    : M extends ReadonlyArray<infer Item>
+      ? PreAckMiddlewareProvides<Item>
+      : never;
+
+export type MiddlewareInputPostAckProvides<M> =
+  M extends MiddlewareStack<infer _Ctx, infer _E, infer _R, infer _Pre, infer Post, infer _Auto>
+    ? Post
+    : M extends ReadonlyArray<infer Item>
+      ? PostAckMiddlewareProvides<Item>
+      : never;
+
+export type MiddlewareInputAutoProvides<M> =
+  M extends MiddlewareStack<infer _Ctx, infer _E, infer _R, infer _Pre, infer _Post, infer Auto>
+    ? Auto
+    : M extends ReadonlyArray<infer Item>
+      ? AutocompleteMiddlewareProvides<Item>
+      : never;
+
 export type DisallowRespondersInMiddleware<Mws> =
-  Extract<
-    MiddlewareRequirements<Mws extends ReadonlyArray<infer Item> ? Item : never>,
-    AllResponders
-  > extends never
+  Extract<MiddlewareInputRequirements<Mws>, AllResponders> extends never
     ? Mws
     : ConducordTypeError<"Global, plugin, and group middleware cannot require responder services (InitialResponder, DeferredResponder, UpdateResponder, FollowupResponder)">;
 
@@ -149,6 +223,23 @@ export interface PartitionedMiddleware<ContextInput, E, R> {
   readonly preAck: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>;
   readonly postAck: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>;
 }
+
+export const resolveMiddlewareList = <ContextInput, E, R>(
+  input:
+    | ReadonlyArray<AnyMiddleware<ContextInput, E, R>>
+    | AnyMiddlewareStack<ContextInput, E, R>
+    | undefined,
+): ReadonlyArray<AnyMiddleware<ContextInput, E, R>> => {
+  if (input === undefined) {
+    return [];
+  }
+
+  if ("kind" in input) {
+    return input.middlewares;
+  }
+
+  return input;
+};
 
 export const filterAutocompleteMiddleware = <ContextInput, E, R>(
   middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>,
@@ -186,6 +277,132 @@ export const runMiddlewareChain = <ContextInput, E, R>(
       ),
     ),
   );
+
+type AvailableProvidesFor<
+  PreP,
+  PostP,
+  AutoP,
+  Scope extends MiddlewareScope,
+  Phase extends MiddlewarePhase,
+> = Scope extends "execute"
+  ? Phase extends "pre-ack"
+    ? PreP
+    : PreP | PostP
+  : Phase extends "pre-ack"
+    ? Extract<PreP, AutoP>
+    : Extract<PreP | PostP, AutoP>;
+
+const makeStack = <ContextInput, E, R, PreProvides, PostProvides, AutoProvides>(
+  middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>,
+): MiddlewareStack<ContextInput, E, R, PreProvides, PostProvides, AutoProvides> => ({
+  [MiddlewareStackTypeId]: {},
+  kind: "MiddlewareStack",
+  middlewares,
+  pipe() {
+    return Pipeable.pipeArguments(this, arguments);
+  },
+});
+
+const emptyMiddlewareStack: MiddlewareStack<Invocation, never, never, never, never, never> =
+  makeStack([]);
+
+const fromMiddleware = <
+  ContextInput,
+  Provides,
+  E,
+  R,
+  Scope extends MiddlewareScope,
+  Phase extends MiddlewarePhase,
+>(
+  middleware: MiddlewareDefinition<ContextInput, Provides, E, R, Scope, Phase>,
+): MiddlewareStack<
+  ContextInput,
+  E,
+  R,
+  Phase extends "pre-ack" ? Provides : never,
+  Phase extends "post-ack" ? Provides : never,
+  Scope extends "all" ? Provides : never
+> => makeStack([middleware]);
+
+function appendToStack<
+  ContextInput,
+  E1,
+  R1,
+  PreP1,
+  PostP1,
+  AutoP1,
+  Provides2,
+  E2,
+  R2,
+  Scope2 extends MiddlewareScope,
+  Phase2 extends MiddlewarePhase,
+>(
+  stack: MiddlewareStack<ContextInput, E1, R1, PreP1, PostP1, AutoP1>,
+  middleware: MiddlewareDefinition<ContextInput, Provides2, E2, R2, Scope2, Phase2>,
+): MiddlewareStack<
+  ContextInput,
+  E1 | E2,
+  R1 | Exclude<R2, AvailableProvidesFor<PreP1, PostP1, AutoP1, Scope2, Phase2>>,
+  Phase2 extends "pre-ack" ? PreP1 | Provides2 : PreP1,
+  Phase2 extends "post-ack" ? PostP1 | Provides2 : PostP1,
+  Scope2 extends "all" ? AutoP1 | Provides2 : AutoP1
+>;
+function appendToStack<ContextInput, E1, R1, E2, R2, PreP, PostP, AutoP>(
+  stack: AnyMiddlewareStack<ContextInput, E1, R1>,
+  middleware: AnyMiddleware<ContextInput, E2, R2>,
+): MiddlewareStack<ContextInput, E1 | E2, R1 | R2, PreP, PostP, AutoP> {
+  return makeStack([...stack.middlewares, middleware]);
+}
+
+function mergeStacks<ContextInput, E1, R1, PreP1, PostP1, AutoP1, E2, R2, PreP2, PostP2, AutoP2>(
+  first: MiddlewareStack<ContextInput, E1, R1, PreP1, PostP1, AutoP1>,
+  second: MiddlewareStack<ContextInput, E2, R2, PreP2, PostP2, AutoP2>,
+): MiddlewareStack<
+  ContextInput,
+  E1 | E2,
+  R1 | Exclude<R2, Extract<PreP1, AutoP1>>,
+  PreP1 | PreP2,
+  PostP1 | PostP2,
+  AutoP1 | AutoP2
+>;
+function mergeStacks<ContextInput, E1, R1, E2, R2, PreP, PostP, AutoP>(
+  first: AnyMiddlewareStack<ContextInput, E1, R1>,
+  second: AnyMiddlewareStack<ContextInput, E2, R2>,
+): MiddlewareStack<ContextInput, E1 | E2, R1 | R2, PreP, PostP, AutoP> {
+  return makeStack([...first.middlewares, ...second.middlewares]);
+}
+
+const andThenMiddleware =
+  <ContextInput, Provides2, E2, R2, Scope2 extends MiddlewareScope, Phase2 extends MiddlewarePhase>(
+    middleware: MiddlewareDefinition<ContextInput, Provides2, E2, R2, Scope2, Phase2>,
+  ) =>
+  <E1, R1, PreP1, PostP1, AutoP1>(
+    stack: MiddlewareStack<ContextInput, E1, R1, PreP1, PostP1, AutoP1>,
+  ): MiddlewareStack<
+    ContextInput,
+    E1 | E2,
+    R1 | Exclude<R2, AvailableProvidesFor<PreP1, PostP1, AutoP1, Scope2, Phase2>>,
+    Phase2 extends "pre-ack" ? PreP1 | Provides2 : PreP1,
+    Phase2 extends "post-ack" ? PostP1 | Provides2 : PostP1,
+    Scope2 extends "all" ? AutoP1 | Provides2 : AutoP1
+  > =>
+    appendToStack(stack, middleware);
+
+const concatMiddlewareStack =
+  <ContextInput, E2, R2, PreP2, PostP2, AutoP2>(
+    second: MiddlewareStack<ContextInput, E2, R2, PreP2, PostP2, AutoP2>,
+  ) =>
+  <E1, R1, PreP1, PostP1, AutoP1>(
+    first: MiddlewareStack<ContextInput, E1, R1, PreP1, PostP1, AutoP1>,
+  ): MiddlewareStack<
+    ContextInput,
+    E1 | E2,
+    R1 | Exclude<R2, Extract<PreP1, AutoP1>>,
+    PreP1 | PreP2,
+    PostP1 | PostP2,
+    AutoP1 | AutoP2
+  > =>
+    mergeStacks(first, second);
 
 type RequireNoRespondersForPreAck<R> =
   Extract<R, AllResponders> extends never
@@ -268,5 +485,9 @@ function makeMiddleware<
 
 export const Middleware = {
   make: makeMiddleware,
+  empty: emptyMiddlewareStack,
+  from: fromMiddleware,
+  andThen: andThenMiddleware,
+  concat: concatMiddlewareStack,
   runChain: runMiddlewareChain,
 } as const;

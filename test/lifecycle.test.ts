@@ -107,7 +107,7 @@ const formatCapturedPayload = (payload: Parameters<FollowupAdapter["editReply"]>
 
 describe("Phase 2 bot lifecycle", () => {
   it("compiles CommandOption descriptors and handles Immediate reply and modal responses", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Check latency",
       options: {
@@ -127,7 +127,7 @@ describe("Phase 2 bot lifecycle", () => {
         }),
     });
 
-    const openModal = Command.make({
+    const openModal = Command.slash({
       name: "feedback",
       description: "Open feedback modal",
       ackPolicy: "Immediate",
@@ -187,7 +187,7 @@ describe("Phase 2 bot lifecycle", () => {
         }),
     };
 
-    const report = Command.make({
+    const report = Command.slash({
       name: "report",
       description: "Generate deferred report",
       ackPolicy: "DeferEphemeral",
@@ -243,7 +243,7 @@ describe("Phase 2 bot lifecycle", () => {
       followup: () => Effect.void,
     };
 
-    const crash = Command.make({
+    const crash = Command.slash({
       name: "crash",
       description: "Simulate defect",
       ackPolicy: "Defer",
@@ -275,14 +275,14 @@ describe("Phase 2 bot lifecycle", () => {
   });
 
   it("enforces AckPolicyViolationError on DeferUpdate slash command and silent Immediate handler", async () => {
-    const invalidPolicy = Command.make({
+    const invalidPolicy = Command.slash({
       name: "bad-policy",
       description: "Invalid DeferUpdate on slash",
       ackPolicy: "DeferUpdate",
       handler: () => Effect.void,
     });
 
-    const silentImmediate = Command.make({
+    const silentImmediate = Command.slash({
       name: "silent",
       description: "Immediate without reply",
       ackPolicy: "Immediate",
@@ -329,7 +329,7 @@ describe("Phase 2 bot lifecycle", () => {
       run: () => Effect.fail(new UnauthorizedError({ reason: "forbidden" })),
     });
 
-    const allowed = Command.make({
+    const allowed = Command.slash({
       name: "whoami",
       description: "Read enriched service",
       ackPolicy: "Immediate",
@@ -344,7 +344,7 @@ describe("Phase 2 bot lifecycle", () => {
         }),
     });
 
-    const blocked = Command.make({
+    const blocked = Command.slash({
       name: "secret",
       description: "Blocked by middleware",
       ackPolicy: "Immediate",
@@ -471,7 +471,7 @@ describe("Phase 2 bot lifecycle", () => {
       logLines.push(jsonLogger.log(options));
     });
 
-    const failImmediate = Command.make({
+    const failImmediate = Command.slash({
       name: "forbidden-action",
       description: "Fails with typed error in Immediate mode",
       ackPolicy: "Immediate",
@@ -539,7 +539,7 @@ describe("Phase 2 bot lifecycle", () => {
       logLines.push(jsonLogger.log(options));
     });
 
-    const crashImmediate = Command.make({
+    const crashImmediate = Command.slash({
       name: "crash-immediate",
       description: "Defects in Immediate mode",
       ackPolicy: "Immediate",

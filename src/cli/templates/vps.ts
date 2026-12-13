@@ -101,7 +101,7 @@ const renderVpsAgentsMd = (projectName: string): string =>
     "## Project Layout",
     "",
     "- `src/index.ts`: Gateway entrypoint wiring `Conducord.make`, `BotRunner.make`, and `DiscordClient.run`.",
-    "- `src/routes/bot/commands/**/*.tsx`: Slash, context-menu, and nested subcommand trees (`Command.make`, `_group.ts` with `CommandGroup.meta` / `SubcommandGroup.meta`).",
+    "- `src/routes/bot/commands/**/*.tsx`: Slash, context-menu, and nested subcommand trees (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `_group.ts` with `CommandGroup.meta` / `SubcommandGroup.meta`).",
     "- `src/routes/bot/actions/*.tsx`: Interactive button, select, and modal handlers (`Action.button`, `Action.select`, `Action.modal`).",
     "- `src/routes/bot/events/*.ts`: Gateway event listeners (`Event.make`).",
     "- `src/conducord.bot.gen.ts`, `src/conducord.api.gen.ts`, & `src/conducord.actions.gen.ts`: Auto-generated route and `ActionLinks` manifests.",

@@ -149,7 +149,7 @@ describe("Phase 4: Tree-Walking Codegen, CLI Sync & E2E Integration", () => {
         expect(result.botManifestContent).toContain("meta: botGroupMeta2,");
         expect(result.botManifestContent).toContain('name: "util",');
         expect(result.botManifestContent).toContain('description: "util commands",');
-        expect(result.botManifestContent).toContain("SubcommandGroup.fromMeta({");
+        expect(result.botManifestContent).toContain("SubcommandGroup.make({");
         expect(result.botManifestContent).toContain('name: "roles",');
         expect(result.botManifestContent).toContain("meta: botGroupMeta1,");
         expect(result.botManifestContent).not.toContain("empty-folder");
@@ -267,7 +267,7 @@ describe("Phase 4: Tree-Walking Codegen, CLI Sync & E2E Integration", () => {
             `import { Effect } from "effect";
 import { Command, CommandGroup, InitialResponder } from ${JSON.stringify(conducordEntry)};
 
-const sub = Command.make({
+const sub = Command.subcommand({
   description: "Create a gist",
   handler: () =>
     Effect.gen(function* () {
@@ -303,7 +303,7 @@ export const botRoutes = [
   });
 
   it("runs a yaub-style Worker HTTP workflow end-to-end (hybrid install, autocomplete, multipart reply, dynamic Immediate/DeferUpdate action)", async () => {
-    const gistNew = Command.make({
+    const gistNew = Command.subcommand({
       description: "Create a new code snippet",
       options: {
         lang: CommandOption.string({
@@ -631,7 +631,7 @@ export const botRoutes = [
         ),
     });
 
-    const wordcount = Command.make({
+    const wordcount = Command.subcommand({
       description: "Count words in a message",
       middleware: [requireMod, postOnion],
       ackPolicy: () =>

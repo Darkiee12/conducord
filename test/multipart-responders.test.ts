@@ -105,7 +105,7 @@ const sampleUpload: UploadFile = {
 
 describe("Phase 0 multipart responders, followup options, and modal allowUpdate", () => {
   it("preserves files on InitialResponder.reply with plain options and MessageBuilder", async () => {
-    const plainCommand = Command.make({
+    const plainCommand = Command.slash({
       name: "upload",
       description: "Send a binary attachment immediately",
       ackPolicy: "Immediate",
@@ -120,7 +120,7 @@ describe("Phase 0 multipart responders, followup options, and modal allowUpdate"
         }),
     });
 
-    const builderCommand = Command.make({
+    const builderCommand = Command.slash({
       name: "builder",
       description: "Send a MessageBuilder attachment immediately",
       ackPolicy: "Immediate",
@@ -194,7 +194,7 @@ describe("Phase 0 multipart responders, followup options, and modal allowUpdate"
 
     const receivedSendOptions: Array<Option.Option<FollowupSendOptions>> = [];
 
-    const deferredCommand = Command.make({
+    const deferredCommand = Command.slash({
       name: "replace",
       description: "Replace attachments in deferred edit and send followup",
       ackPolicy: "DeferEphemeral",

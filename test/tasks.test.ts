@@ -539,7 +539,7 @@ describe("conducord/tasks", () => {
           }),
       });
 
-      const pingCommand = Command.make({
+      const pingCommand = Command.slash({
         name: "trigger-audit",
         description: "Trigger audit task",
         handler: () =>
