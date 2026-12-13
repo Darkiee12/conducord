@@ -759,16 +759,16 @@ export function makeDiscordWorkerFetch<
       };
 
   const workerExport = Predicate.isNotUndefined(options.requestLayer)
-    ? WebFetchHandler.worker({
+    ? WebFetchHandler.workerWithRuntimeLayer({
         ...baseWorkerOptions,
         requestLayer: options.requestLayer,
       })
     : Predicate.isNotUndefined(options.requestContext)
-      ? WebFetchHandler.worker({
+      ? WebFetchHandler.workerWithRuntimeContext({
           ...baseWorkerOptions,
           requestContext: options.requestContext,
         })
-      : WebFetchHandler.worker(baseWorkerOptions);
+      : WebFetchHandler.workerWithRuntime(baseWorkerOptions);
 
   const onScheduled = options.onScheduled;
 

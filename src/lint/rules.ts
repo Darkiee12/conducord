@@ -33,7 +33,7 @@ import {
   TEXT_SLOT_ALLOWED_CHILDREN,
   V2_COMPONENTS,
   type ConducordUiComponentName,
-} from "../ui/grammar.ts";
+} from "#ui/grammar";
 import {
   collectAttributeConducordElements,
   collectDirectConducordChildren,

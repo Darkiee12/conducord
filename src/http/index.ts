@@ -18,7 +18,7 @@ import {
   type WorkerScheduledController,
 } from "#app";
 import { RouteCollisionError } from "#errors";
-import type { RpcEndpointSignature } from "../client/index.ts";
+import type { RpcEndpointSignature } from "#client";
 
 export { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 

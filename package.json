@@ -55,17 +55,41 @@
       "types": "./dist/observability/index.d.ts",
       "default": "./dist/observability/index.js"
     },
+    "#client": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
     "#bot/*": {
       "types": "./dist/bot/*.d.ts",
       "default": "./dist/bot/*.js"
+    },
+    "#cache/*": {
+      "types": "./dist/cache/*.d.ts",
+      "default": "./dist/cache/*.js"
+    },
+    "#cli/*": {
+      "types": "./dist/cli/*.d.ts",
+      "default": "./dist/cli/*.js"
     },
     "#custom-id/*": {
       "types": "./dist/custom-id/*.d.ts",
       "default": "./dist/custom-id/*.js"
     },
+    "#prefix/*": {
+      "types": "./dist/prefix/*.d.ts",
+      "default": "./dist/prefix/*.js"
+    },
+    "#rate-limit/*": {
+      "types": "./dist/rate-limit/*.d.ts",
+      "default": "./dist/rate-limit/*.js"
+    },
     "#runtime/*": {
       "types": "./dist/runtime/*.d.ts",
       "default": "./dist/runtime/*.js"
+    },
+    "#tasks/*": {
+      "types": "./dist/tasks/*.d.ts",
+      "default": "./dist/tasks/*.js"
     },
     "#ui/*": {
       "types": "./dist/ui/*.d.ts",
@@ -164,7 +188,7 @@
     "prepublishOnly": "bun run validate"
   },
   "dependencies": {
-    "effecord": "^0.1.0",
+    "effecord": "^0.2.0",
     "effect-oxlint": "^0.5.1"
   },
   "devDependencies": {

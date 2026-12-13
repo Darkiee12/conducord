@@ -7,7 +7,7 @@ import {
   type CreateRule,
   type ESTree,
 } from "effect-oxlint";
-import { type ConducordUiComponentName } from "../ui/grammar.ts";
+import { type ConducordUiComponentName } from "#ui/grammar";
 import {
   collectDirectConducordChildren,
   createImportTracker,

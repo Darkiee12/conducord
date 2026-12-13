@@ -19,15 +19,15 @@ import {
   TaskDriver,
   type TaskDriverExecution,
   type TaskDriverService,
-} from "../driver.ts";
-import { TaskDriverError, type TaskDriverOperation, type TaskExecutionError } from "../errors.ts";
+} from "#tasks/driver";
+import { TaskDriverError, type TaskDriverOperation, type TaskExecutionError } from "#tasks/errors";
 import {
   parseCronSchedule,
   resolveDelayMillis,
   resolveRunAtMillis,
   TaskRetry,
-} from "../schedule.ts";
-import { TaskJobId, type TaskRetryPolicy, TaskSchedule } from "../types.ts";
+} from "#tasks/schedule";
+import { TaskJobId, type TaskRetryPolicy, TaskSchedule } from "#tasks/types";
 
 const DEFAULT_QUEUE_NAME = "conducord-tasks";
 const DEFAULT_JITTER_RATIO = 0.5;

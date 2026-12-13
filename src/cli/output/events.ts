@@ -1,9 +1,9 @@
 import { type Cause, Data, Match } from "effect";
-import type { DevTarget } from "../dev.ts";
-import type { RouteCodegenResult } from "../generate.ts";
-import type { ProjectInitResult } from "../init.ts";
-import type { SkillsSyncResult } from "../skills.ts";
-import type { CommandSyncReport } from "../sync.ts";
+import type { DevTarget } from "#cli/dev";
+import type { RouteCodegenResult } from "#cli/generate";
+import type { ProjectInitResult } from "#cli/init";
+import type { SkillsSyncResult } from "#cli/skills";
+import type { CommandSyncReport } from "#cli/sync";
 
 export type CliStreamChannel = "stdout" | "stderr";
 

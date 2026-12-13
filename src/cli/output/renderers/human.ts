@@ -1,8 +1,8 @@
 import { Match } from "effect";
-import { formatRouteTree } from "../../tree.ts";
-import { extractCauseMessage } from "../error.ts";
-import type { CliEvent } from "../events.ts";
-import type { AnsiStyle } from "../style.ts";
+import { formatRouteTree } from "#cli/tree";
+import { extractCauseMessage } from "#cli/output/error";
+import type { CliEvent } from "#cli/output/events";
+import type { AnsiStyle } from "#cli/output/style";
 
 export const renderHumanEvent = (event: CliEvent, style: AnsiStyle): string =>
   Match.value(event).pipe(

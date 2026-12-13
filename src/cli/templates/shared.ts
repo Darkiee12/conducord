@@ -11,7 +11,7 @@ export interface TemplateFile {
 
 export const CONDUCORD_VERSION = "^0.4.2";
 export const EFFECT_VERSION = "^4.2.0";
-export const EFFECORD_VERSION = "^0.1.0";
+export const EFFECORD_VERSION = "^0.2.0";
 export const OXLINT_VERSION = "1.96.0";
 export const TYPESCRIPT_VERSION = "7.0.2";
 

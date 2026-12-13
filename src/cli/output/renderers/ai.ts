@@ -1,6 +1,6 @@
 import { Match } from "effect";
-import { extractCauseMessage } from "../error.ts";
-import type { CliEvent } from "../events.ts";
+import { extractCauseMessage } from "#cli/output/error";
+import type { CliEvent } from "#cli/output/events";
 
 const compactLines = (text: string): string =>
   text

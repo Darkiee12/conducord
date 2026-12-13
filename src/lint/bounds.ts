@@ -13,7 +13,7 @@ import {
   MODAL_CHILDREN,
   V2_COMPONENTS,
   type ConducordUiComponentName,
-} from "../ui/grammar.ts";
+} from "#ui/grammar";
 import {
   createImportTracker,
   extractStaticBooleanAttr,

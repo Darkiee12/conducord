@@ -3,7 +3,7 @@ import {
   CONDUCORD_UI_COMPONENTS,
   CONDUCORD_UI_SOURCES,
   type ConducordUiComponentName,
-} from "../ui/grammar.ts";
+} from "#ui/grammar";
 
 export interface ConducordImportTracker {
   readonly namedBindings: ReadonlyMap<string, ConducordUiComponentName>;

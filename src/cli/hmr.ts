@@ -17,7 +17,11 @@ import {
   Stream,
 } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { DiscordClient, type DiscordClientLayerOptions } from "effecord";
+import {
+  DiscordClient,
+  type DiscordClientLayerOptions,
+  type DiscordClientLayerWithCacheOptions,
+} from "effecord";
 import { DiscordGateway } from "effecord/gateway";
 import {
   GatewayIntentBitSet,
@@ -37,7 +41,7 @@ export class HmrCliError extends Data.TaggedError("HmrCliError")<{
 export interface HmrClientOptions {
   readonly token?: DiscordClientLayerOptions["token"];
   readonly intents?: GatewayIntentBitSet;
-  readonly cache?: DiscordClientLayerOptions["cache"];
+  readonly cache?: DiscordClientLayerWithCacheOptions["cache"];
   readonly shardState?: DiscordClientLayerOptions["shardState"];
 }
 
@@ -333,13 +337,17 @@ const buildClientLayer = (clientOptions: Option.Option<HmrClientOptions>) =>
       intents,
     };
 
-    const withCache: DiscordClientLayerOptions =
-      opts?.cache !== undefined ? { ...baseOptions, cache: opts.cache } : baseOptions;
-
     const finalOptions: DiscordClientLayerOptions =
-      opts?.shardState !== undefined ? { ...withCache, shardState: opts.shardState } : withCache;
+      opts?.shardState !== undefined
+        ? { ...baseOptions, shardState: opts.shardState }
+        : baseOptions;
 
-    return DiscordClient.layer(finalOptions).pipe(Layer.provide(FetchHttpClient.layer));
+    const clientLayer =
+      opts?.cache !== undefined
+        ? DiscordClient.layerWithCache({ ...finalOptions, cache: opts.cache })
+        : DiscordClient.layer(finalOptions);
+
+    return clientLayer.pipe(Layer.provide(FetchHttpClient.layer));
   });
 
 export const runHmrDev = (options: HmrRunnerOptions): Effect.Effect<void, HmrCliError> =>

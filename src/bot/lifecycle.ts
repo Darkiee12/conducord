@@ -28,6 +28,7 @@ import {
   type FollowupSendOptions,
   type InteractionDispatcher as EffecordInteractionDispatcher,
   type InteractionDispatchResult,
+  type InteractionResponseInput,
   type InteractionResponseMessageOptions,
   type MultipartInteractionResponse,
 } from "effecord/interactions";
@@ -210,7 +211,7 @@ const toEphemeralResponsePayload = (
   }
 
   if (isMessageBuilder(input)) {
-    return InteractionResponse.ephemeral(input);
+    return InteractionResponse.ephemeralMessage(input);
   }
 
   const options: Struct.Mutable<InteractionResponseMessageOptions> = {};
@@ -243,7 +244,7 @@ const toEphemeralResponsePayload = (
     options.componentsV2 = input.componentsV2;
   }
 
-  return InteractionResponse.ephemeral(options);
+  return InteractionResponse.ephemeralWithFiles(options);
 };
 
 interface ExtractedSubcommandPath {
@@ -622,22 +623,43 @@ const makeInitialResponders = (
       return Effect.void;
     });
 
+  const buildReplyResponse = (payload: InteractionResponseInput): InitialResponsePayload => {
+    const normalized = normalizeResponsePayload(payload, defaultAllowedMentions);
+
+    if (Predicate.isString(normalized)) {
+      return InteractionResponse.reply(normalized);
+    }
+
+    if (isMessageBuilder(normalized)) {
+      return InteractionResponse.replyMessage(normalized);
+    }
+
+    return InteractionResponse.replyWithFiles(normalized);
+  };
+
+  const buildUpdateResponse = (payload: InteractionResponseInput): InitialResponsePayload => {
+    const normalized = normalizeUpdatePayload(payload, defaultAllowedMentions, true);
+
+    if (Predicate.isString(normalized)) {
+      return InteractionResponse.update(normalized);
+    }
+
+    if (isMessageBuilder(normalized)) {
+      return InteractionResponse.updateMessage(normalized);
+    }
+
+    return InteractionResponse.updateWithFiles(normalized);
+  };
+
   return {
     initial: {
-      reply: (payload) =>
-        setOnce(
-          InteractionResponse.reply(normalizeResponsePayload(payload, defaultAllowedMentions)),
-        ),
+      reply: (payload) => setOnce(buildReplyResponse(payload)),
       modal: (payload) => setOnce(InteractionResponse.modal(payload)),
     },
     update: {
       update: (payload) =>
         allowUpdate
-          ? setOnce(
-              InteractionResponse.update(
-                normalizeUpdatePayload(payload, defaultAllowedMentions, true),
-              ),
-            )
+          ? setOnce(buildUpdateResponse(payload))
           : Effect.fail(
               new AckPolicyViolationError({
                 trigger,
