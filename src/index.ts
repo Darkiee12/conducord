@@ -97,11 +97,15 @@ export {
 
 export {
   ConducordMetrics,
+  IngressDecision,
   InteractionDispatcher,
   type DispatcherOptions,
   type ErrorFormatter,
   type ErrorFormatterContext,
   type FollowupAdapter,
+  type IngressInterceptor,
+  type IngressLogAnnotations,
+  type IngressLogAnnotationValue,
   type InitialResponsePayload,
   type LifecycleError,
 } from "#bot/lifecycle";
@@ -204,9 +208,14 @@ export {
   type AnyPluginSpec,
   type EmptyPluginSpec,
   type PluginAutoMwProvides,
+  type PluginDaemon,
+  type PluginDaemonE,
+  type PluginDaemonR,
+  type PluginDaemonStartPhase,
   type PluginDefinition,
   type PluginHttpE,
   type PluginHttpR,
+  type PluginIngressR,
   type PluginLayerE,
   type PluginLayerR,
   type PluginMakeOptions,
@@ -247,7 +256,14 @@ export {
   type UpdateResponderService,
 } from "#bot/responders";
 
-export { BotRunner } from "#bot/runner";
+export {
+  BotRunner,
+  ReadinessGate,
+  type BotRunnerOptions,
+  type ReadinessGateService,
+  type ReadyGatewayEvent,
+  type ReadyInfo,
+} from "#bot/runner";
 
 export {
   CommandSync,

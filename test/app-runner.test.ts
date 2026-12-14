@@ -247,7 +247,7 @@ describe("BotRunner.make", () => {
       }),
     );
 
-    const runner = BotRunner.make(app);
+    const runner = BotRunner.make(app, { shutdownDrainTimeout: "50 millis" });
 
     const typedStart: Effect.Effect<void, never, DiscordGateway | DiscordRest> = runner.start;
 
@@ -268,6 +268,120 @@ describe("BotRunner.make", () => {
 
         const wasInterrupted = yield* Ref.get(interrupted);
         expect(wasInterrupted).toBe(true);
+      }),
+    );
+  });
+
+  it("drains in-flight deferred followups cleanly within shutdownDrainTimeout", async () => {
+    const started = await Effect.runPromise(Deferred.make<void>());
+    const completed = await Effect.runPromise(Ref.make(false));
+    const interrupted = await Effect.runPromise(Ref.make(false));
+
+    const finishable = Command.slash({
+      name: "finishable",
+      description: "Deferred command that finishes during drain",
+      ackPolicy: "Defer",
+      handler: () =>
+        Effect.gen(function* () {
+          const deferred = yield* DeferredResponder;
+
+          yield* Deferred.succeed(started, undefined);
+
+          yield* Effect.sleep("40 millis").pipe(
+            Effect.onInterrupt(() => Ref.set(interrupted, true)),
+          );
+
+          yield* deferred.editReply("drained cleanly");
+          yield* Ref.set(completed, true);
+        }),
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [finishable],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    const runner = BotRunner.make(app, {
+      shutdownDrainTimeout: "500 millis",
+      followupAdapter: () => ({
+        editReply: () => Effect.void,
+        followup: () => Effect.void,
+      }),
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const eventsQueue = yield* Queue.unbounded<GatewayEvent>();
+        const runtimeLayer = Layer.merge(makeMockGatewayLayer(eventsQueue), makeMockRestLayer());
+
+        const runnerFiber = yield* Effect.forkChild(
+          runner.start.pipe(Effect.provide(runtimeLayer)),
+        );
+
+        const interactionEvent = yield* makeSlashInteractionEvent("finishable");
+        yield* Queue.offer(eventsQueue, interactionEvent);
+
+        yield* Deferred.await(started);
+        yield* Fiber.interrupt(runnerFiber);
+
+        expect(yield* Ref.get(completed)).toBe(true);
+        expect(yield* Ref.get(interrupted)).toBe(false);
+      }),
+    );
+  });
+
+  it("interrupts in-flight deferred followups that exceed shutdownDrainTimeout", async () => {
+    const started = await Effect.runPromise(Deferred.make<void>());
+    const completed = await Effect.runPromise(Ref.make(false));
+    const interrupted = await Effect.runPromise(Ref.make(false));
+
+    const stalled = Command.slash({
+      name: "stalled",
+      description: "Deferred command that exceeds drain timeout",
+      ackPolicy: "Defer",
+      handler: () =>
+        Effect.gen(function* () {
+          const deferred = yield* DeferredResponder;
+
+          yield* Deferred.succeed(started, undefined);
+
+          yield* Effect.sleep("5 seconds").pipe(
+            Effect.onInterrupt(() => Ref.set(interrupted, true)),
+          );
+
+          yield* deferred.editReply("unreachable");
+          yield* Ref.set(completed, true);
+        }),
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [stalled],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    const runner = BotRunner.make(app, { shutdownDrainTimeout: "40 millis" });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const eventsQueue = yield* Queue.unbounded<GatewayEvent>();
+        const runtimeLayer = Layer.merge(makeMockGatewayLayer(eventsQueue), makeMockRestLayer());
+
+        const runnerFiber = yield* Effect.forkChild(
+          runner.start.pipe(Effect.provide(runtimeLayer)),
+        );
+
+        const interactionEvent = yield* makeSlashInteractionEvent("stalled");
+        yield* Queue.offer(eventsQueue, interactionEvent);
+
+        yield* Deferred.await(started);
+        yield* Fiber.interrupt(runnerFiber);
+
+        expect(yield* Ref.get(completed)).toBe(false);
+        expect(yield* Ref.get(interrupted)).toBe(true);
       }),
     );
   });
