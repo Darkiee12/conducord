@@ -22,7 +22,7 @@ export default {
     const encoded = await Effect.runPromise(CustomId.encode(hashed, ["42", "ok"]));
     const decoded = await Effect.runPromise(CustomId.decode(encoded));
 
-    const pingCommand = Command.make({
+    const pingCommand = Command.slash({
       name: "ping",
       description: "Smoke test command",
       ackPolicy: "Immediate",

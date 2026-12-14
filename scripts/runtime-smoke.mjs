@@ -25,7 +25,7 @@ const decoded = await Effect.runPromise(CustomId.decode(encoded));
 assert.equal(decoded.routeKey, hashed);
 assert.deepEqual(decoded.params, ["42", "ok"]);
 
-const pingCommand = Command.make({
+const pingCommand = Command.slash({
   name: "ping",
   description: "Smoke test command",
   ackPolicy: "Immediate",
