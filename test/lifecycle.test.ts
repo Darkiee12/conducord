@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import {
   Cause,
@@ -10,8 +11,10 @@ import {
   Match,
   Option,
   Predicate,
+  Redacted,
   Schema,
 } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
@@ -19,8 +22,11 @@ import {
   InteractionCallbackType,
   InteractionType,
 } from "effecord/model/interaction";
+import { MessageId } from "effecord/model/message";
+import { DiscordRest } from "effecord/rest";
 import {
   Action,
+  AllowedMentionsPolicy,
   Command,
   CommandOption,
   Conducord,
@@ -180,10 +186,14 @@ describe("Phase 2 bot lifecycle", () => {
       editReply: (payload) =>
         Effect.sync(() => {
           edits.push(formatCapturedPayload(payload));
+
+          return MOCK_MESSAGE;
         }),
       followup: (payload) =>
         Effect.sync(() => {
           followups.push(Predicate.isString(payload) ? payload : JSON.stringify(payload));
+
+          return MOCK_MESSAGE;
         }),
     };
 
@@ -239,8 +249,10 @@ describe("Phase 2 bot lifecycle", () => {
       editReply: (payload) =>
         Effect.sync(() => {
           edits.push(formatCapturedPayload(payload));
+
+          return MOCK_MESSAGE;
         }),
-      followup: () => Effect.void,
+      followup: () => Effect.succeed(MOCK_MESSAGE),
     };
 
     const crash = Command.slash({
@@ -406,8 +418,10 @@ describe("Phase 2 bot lifecycle", () => {
       editReply: (payload) =>
         Effect.sync(() => {
           edits.push(formatCapturedPayload(payload));
+
+          return MOCK_MESSAGE;
         }),
-      followup: () => Effect.void,
+      followup: () => Effect.succeed(MOCK_MESSAGE),
     };
 
     const approve = Action.button({
@@ -579,5 +593,183 @@ describe("Phase 2 bot lifecycle", () => {
     expect(logLines.some((line) => line.includes("Immediate interaction handler failed"))).toBe(
       true,
     );
+  });
+
+  it("exposes Message returns and full followup endpoints via DiscordRest-backed responders", async () => {
+    const requests: Array<{
+      readonly method: string;
+      readonly url: string;
+      readonly body: string | undefined;
+    }> = [];
+
+    const makeRawMessageJson = (id: string, content: string) => ({
+      id,
+      channel_id: "234567890123456789",
+      author: {
+        id: "345678901234567890",
+        username: "conducord",
+        discriminator: "0",
+        global_name: null,
+        avatar: null,
+      },
+      content,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      edited_timestamp: null,
+      tts: false,
+      mention_everyone: false,
+      mentions: [],
+      mention_roles: [],
+      attachments: [],
+      embeds: [],
+      pinned: false,
+      type: 0,
+    });
+
+    const mockHttp = HttpClient.make((request) => {
+      const bodyText = Predicate.isTagged(request.body, "Uint8Array")
+        ? new TextDecoder().decode(request.body.body)
+        : undefined;
+
+      requests.push({
+        method: request.method,
+        url: request.url,
+        body: bodyText,
+      });
+
+      if (request.method === "DELETE") {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, new Response(null, { status: 204 })),
+        );
+      }
+
+      if (request.method === "GET" && request.url.endsWith("/messages/@original")) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify(makeRawMessageJson("100000000000000001", "original")), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        );
+      }
+
+      if (request.method === "PATCH" && request.url.endsWith("/messages/@original")) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify(makeRawMessageJson("100000000000000001", "edited-reply")), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        );
+      }
+
+      if (request.method === "POST") {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify(makeRawMessageJson("100000000000000002", "followup-msg")), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        );
+      }
+
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify(makeRawMessageJson("100000000000000002", "edited-followup")),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+        ),
+      );
+    });
+
+    const restLayer = DiscordRest.layer(Redacted.make("test-bot-token")).pipe(
+      Layer.provide(Layer.succeed(HttpClient.HttpClient, mockHttp)),
+      Layer.orDie,
+    );
+
+    const observed: Array<string> = [];
+    const decodeMessageId = Schema.decodeSync(MessageId);
+    const followupMessageId = decodeMessageId("100000000000000002");
+
+    const fullLifecycle = Command.slash({
+      name: "full-responders",
+      description: "Exercise all deferred and followup responder operations",
+      ackPolicy: "Defer",
+      handler: () =>
+        Effect.gen(function* () {
+          const deferred = yield* DeferredResponder;
+          const followup = yield* FollowupResponder;
+
+          const editedOriginal = yield* deferred.editReply("edited-reply");
+          observed.push(`editReply:${String(editedOriginal.id)}:${editedOriginal.content}`);
+
+          const fetchedOriginal = yield* deferred.getOriginal();
+          observed.push(`getOriginal:${String(fetchedOriginal.id)}:${fetchedOriginal.content}`);
+
+          const sentFollowup = yield* followup.followup("followup-msg");
+          observed.push(`followup:${String(sentFollowup.id)}:${sentFollowup.content}`);
+
+          const editedFollowup = yield* followup.editFollowup(sentFollowup.id, "edited-followup");
+          observed.push(`editFollowup:${String(editedFollowup.id)}:${editedFollowup.content}`);
+
+          yield* followup.deleteFollowup(followupMessageId);
+          yield* deferred.deleteReply();
+        }),
+    });
+
+    const registry = await Effect.runPromise(RouteRegistry.make([fullLifecycle]));
+
+    const dispatcher = InteractionDispatcher.make(registry, {
+      defaultAllowedMentions: AllowedMentionsPolicy.None(),
+    });
+
+    const dispatchWithFollowup = Option.getOrThrow(
+      Option.fromUndefinedOr(dispatcher.dispatchWithFollowup),
+    );
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const dispatchResult = yield* dispatchWithFollowup(makeSlashInteraction("full-responders"));
+
+        if (Option.isSome(dispatchResult.followup)) {
+          yield* dispatchResult.followup.value;
+        }
+
+        return dispatchResult;
+      }).pipe(Effect.provide(restLayer)),
+    );
+
+    expect(result.body.type).toBe(InteractionCallbackType.enums.DeferredChannelMessageWithSource);
+    expect(Option.isSome(result.followup)).toBe(true);
+
+    expect(observed).toEqual([
+      "editReply:100000000000000001:edited-reply",
+      "getOriginal:100000000000000001:original",
+      "followup:100000000000000002:followup-msg",
+      "editFollowup:100000000000000002:edited-followup",
+    ]);
+
+    expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+      "PATCH /api/v10/webhooks/200000000000000002/test-interaction-token/messages/@original",
+      "GET /api/v10/webhooks/200000000000000002/test-interaction-token/messages/@original",
+      "POST /api/v10/webhooks/200000000000000002/test-interaction-token",
+      "PATCH /api/v10/webhooks/200000000000000002/test-interaction-token/messages/100000000000000002",
+      "DELETE /api/v10/webhooks/200000000000000002/test-interaction-token/messages/100000000000000002",
+      "DELETE /api/v10/webhooks/200000000000000002/test-interaction-token/messages/@original",
+    ]);
+
+    expect(requests[0]?.body).toContain('"allowed_mentions":{"parse":[]}');
+    expect(requests[2]?.body).toContain('"allowed_mentions":{"parse":[]}');
+    expect(requests[3]?.body).toContain('"allowed_mentions":{"parse":[]}');
   });
 });

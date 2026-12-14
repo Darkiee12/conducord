@@ -1,0 +1,237 @@
+import { Clock, Data, Duration, Effect, Match, Option } from "effect";
+import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
+import type { RateLimitStoreError } from "./errors.ts";
+import { RateLimitStore } from "./store.ts";
+import { RateLimitResult, type StoreFailureMode } from "./types.ts";
+
+export const DEFAULT_HTTP_RATE_LIMIT_KEY_PREFIX = "rl:http";
+
+export interface RateLimitCheckPolicy {
+  readonly window: Duration.Input;
+  readonly limit?: number;
+  readonly keyPrefix?: string;
+}
+
+export type LimitedRateLimitResult = Extract<RateLimitResult, { readonly _tag: "Limited" }>;
+
+export interface HttpRateLimitMiddlewareOptions<KeyE = never, KeyR = never> {
+  readonly window: Duration.Input;
+  readonly limit?: number;
+  readonly keyPrefix?: string;
+  readonly keyResolver?: (
+    request: HttpServerRequest.HttpServerRequest,
+  ) => Option.Option<string> | Effect.Effect<Option.Option<string>, KeyE, KeyR>;
+  readonly onStoreError?: StoreFailureMode;
+  readonly includeHeaders?: boolean;
+  readonly onLimited?: (
+    result: LimitedRateLimitResult,
+    request: HttpServerRequest.HttpServerRequest,
+  ) => HttpServerResponse.HttpServerResponse;
+}
+
+type HttpRateLimitOutcome = Data.TaggedEnum<{
+  readonly Checked: { readonly result: RateLimitResult };
+  readonly FailOpen: {};
+  readonly FailClosed: {};
+}>;
+
+const HttpRateLimitOutcome = Data.taggedEnum<HttpRateLimitOutcome>();
+
+const decodeWindowMs = (window: Duration.Input): Option.Option<number> =>
+  Duration.fromInput(window).pipe(
+    Option.map(Duration.toMillis),
+    Option.filter((ms) => Number.isFinite(ms) && ms > 0),
+  );
+
+const formatPrefixedKey = (keyPrefix: string | undefined, key: string): string =>
+  keyPrefix !== undefined && keyPrefix.length > 0 ? `${keyPrefix}:${key}` : key;
+
+export const checkRateLimit = (
+  key: string,
+  policy: RateLimitCheckPolicy,
+): Effect.Effect<RateLimitResult, RateLimitStoreError, RateLimitStore> =>
+  Effect.gen(function* () {
+    const rawLimit = policy.limit ?? 1;
+    const windowMsOption = decodeWindowMs(policy.window);
+
+    if (!Number.isFinite(rawLimit) || Option.isNone(windowMsOption)) {
+      const now = yield* Clock.currentTimeMillis;
+
+      return RateLimitResult.Allowed({
+        limit: 0,
+        remaining: 0,
+        resetAtMs: now,
+      });
+    }
+
+    const limit = Math.floor(rawLimit);
+
+    if (limit <= 0) {
+      const now = yield* Clock.currentTimeMillis;
+
+      return RateLimitResult.Allowed({
+        limit: 0,
+        remaining: 0,
+        resetAtMs: now,
+      });
+    }
+
+    const store = yield* RateLimitStore;
+    const effectiveKey = formatPrefixedKey(policy.keyPrefix, key);
+
+    return yield* store.consume(effectiveKey, limit, windowMsOption.value);
+  });
+
+export const formatRateLimitHeaders = (result: RateLimitResult): Readonly<Record<string, string>> =>
+  RateLimitResult.$match(result, {
+    Allowed: (allowed) => ({
+      "X-RateLimit-Limit": String(allowed.limit),
+      "X-RateLimit-Remaining": String(allowed.remaining),
+      "X-RateLimit-Reset": String(Math.ceil(allowed.resetAtMs / 1000)),
+    }),
+    Limited: (limited) => ({
+      "X-RateLimit-Limit": String(limited.limit),
+      "X-RateLimit-Remaining": "0",
+      "X-RateLimit-Reset": String(Math.ceil(limited.resetAtMs / 1000)),
+      "Retry-After": String(Math.max(1, Math.ceil(limited.retryAfterMs / 1000))),
+    }),
+  });
+
+const readHeaderTrimmed = (
+  request: HttpServerRequest.HttpServerRequest,
+  name: string,
+): Option.Option<string> =>
+  Headers.get(request.headers, name).pipe(
+    Option.map((value) => value.trim()),
+    Option.filter((value) => value.length > 0),
+  );
+
+export const extractHttpClientKey = (
+  request: HttpServerRequest.HttpServerRequest,
+): Option.Option<string> => {
+  const cfIp = readHeaderTrimmed(request, "cf-connecting-ip");
+
+  if (Option.isSome(cfIp)) {
+    return cfIp;
+  }
+
+  const forwarded = readHeaderTrimmed(request, "x-forwarded-for").pipe(
+    Option.map((header) => {
+      const first = header.split(",")[0];
+
+      return first !== undefined ? first.trim() : "";
+    }),
+    Option.filter((value) => value.length > 0),
+  );
+
+  if (Option.isSome(forwarded)) {
+    return forwarded;
+  }
+
+  const realIp = readHeaderTrimmed(request, "x-real-ip");
+
+  if (Option.isSome(realIp)) {
+    return realIp;
+  }
+
+  return request.remoteAddress;
+};
+
+const resolveHttpKey = <KeyE, KeyR>(
+  value: Option.Option<string> | Effect.Effect<Option.Option<string>, KeyE, KeyR>,
+): Effect.Effect<Option.Option<string>, KeyE, KeyR> =>
+  Effect.isEffect(value) ? value : Effect.succeed(value);
+
+export const createHttpRateLimitMiddleware = <KeyE = never, KeyR = never>(
+  options: HttpRateLimitMiddlewareOptions<KeyE, KeyR>,
+) => {
+  const keyPrefix = options.keyPrefix ?? DEFAULT_HTTP_RATE_LIMIT_KEY_PREFIX;
+  const onStoreError = options.onStoreError ?? "fail-open";
+  const includeHeaders = options.includeHeaders ?? true;
+
+  return <E, R>(
+    httpEffect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  ): Effect.Effect<
+    HttpServerResponse.HttpServerResponse,
+    E | KeyE,
+    R | KeyR | RateLimitStore | HttpServerRequest.HttpServerRequest
+  > =>
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+
+      const keyOption =
+        options.keyResolver !== undefined
+          ? yield* resolveHttpKey(options.keyResolver(request))
+          : Option.orElse(extractHttpClientKey(request), () => Option.some("unknown"));
+
+      if (Option.isNone(keyOption)) {
+        return yield* httpEffect;
+      }
+
+      const policy: RateLimitCheckPolicy =
+        options.limit !== undefined
+          ? { window: options.window, limit: options.limit, keyPrefix }
+          : { window: options.window, keyPrefix };
+
+      const outcome = yield* checkRateLimit(keyOption.value, policy).pipe(
+        Effect.map((result): HttpRateLimitOutcome => HttpRateLimitOutcome.Checked({ result })),
+        Effect.catchTag("RateLimitStoreError", (storeError) =>
+          Match.value(onStoreError).pipe(
+            Match.when("fail-open", () =>
+              Effect.logWarning(
+                "HTTP rate limit store error; failing open",
+                storeError.reason,
+              ).pipe(
+                Effect.annotateLogs({
+                  operation: storeError.operation,
+                  rate_limit_key: storeError.key,
+                }),
+                Effect.as<HttpRateLimitOutcome>(HttpRateLimitOutcome.FailOpen()),
+              ),
+            ),
+            Match.when("fail-closed", () =>
+              Effect.logError(
+                "HTTP rate limit store error; failing closed",
+                storeError.reason,
+              ).pipe(
+                Effect.annotateLogs({
+                  operation: storeError.operation,
+                  rate_limit_key: storeError.key,
+                }),
+                Effect.as<HttpRateLimitOutcome>(HttpRateLimitOutcome.FailClosed()),
+              ),
+            ),
+            Match.exhaustive,
+          ),
+        ),
+      );
+
+      return yield* HttpRateLimitOutcome.$match(outcome, {
+        FailOpen: () => httpEffect,
+        FailClosed: () =>
+          Effect.succeed(
+            HttpServerResponse.text("Rate limit service is temporarily unavailable.", {
+              status: 503,
+            }),
+          ),
+        Checked: ({ result }) =>
+          RateLimitResult.$match(result, {
+            Limited: (limited) =>
+              Effect.succeed(
+                options.onLimited !== undefined
+                  ? options.onLimited(limited, request)
+                  : HttpServerResponse.text("Too Many Requests", {
+                      status: 429,
+                      headers: formatRateLimitHeaders(limited),
+                    }),
+              ),
+            Allowed: (allowed) =>
+              Effect.map(httpEffect, (response) =>
+                includeHeaders
+                  ? HttpServerResponse.setHeaders(response, formatRateLimitHeaders(allowed))
+                  : response,
+              ),
+          }),
+      });
+    });
+};

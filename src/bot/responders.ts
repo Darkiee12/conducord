@@ -13,13 +13,14 @@ import type {
   FollowupEditOptions,
   FollowupSendInput,
   FollowupSendOptions,
+  FollowupThreadOptions,
   InteractionResponseInput,
   InteractionResponseMessageOptions,
   InteractionResponseUpdateInput,
   InteractionResponseUpdateOptions,
   ModalInput,
 } from "effecord/interactions";
-import type { AllowedMentions } from "effecord/model/message";
+import type { AllowedMentions, Message, MessageId } from "effecord/model/message";
 import type { InteractionModalCallbackData, UploadFile } from "effecord/rest";
 import { UiValidationError, type AckPolicyViolationError, type ResponderError } from "#errors";
 import {
@@ -269,6 +270,23 @@ const mergeFollowupFiles = (
   return [...autoFiles, ...callerFiles];
 };
 
+const mergeFollowupEditOptions = (
+  autoFiles: ReadonlyArray<UploadFile> | undefined,
+  options: ReadonlyArray<UploadFile> | FollowupEditOptions | undefined,
+): ReadonlyArray<UploadFile> | FollowupEditOptions | undefined => {
+  if (options === undefined) {
+    return autoFiles !== undefined && autoFiles.length > 0 ? autoFiles : undefined;
+  }
+
+  if (isUploadFileArray(options)) {
+    return mergeFollowupFiles(autoFiles, options);
+  }
+
+  const merged = mergeFollowupFiles(autoFiles, options.files);
+
+  return merged !== undefined ? { ...options, files: merged } : options;
+};
+
 const toFollowupEditPayload = (serialized: SerializedUiPayload): FollowupEditInput => {
   const body: Types.Mutable<Exclude<FollowupEditInput, string | MessageBuilder>> = {
     components: serialized.components,
@@ -340,7 +358,9 @@ export interface DeferredResponderService {
   readonly editReply: (
     payload: FollowupEditInput,
     options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
-  ) => Effect.Effect<void, ResponderError>;
+  ) => Effect.Effect<Message, ResponderError>;
+  readonly deleteReply: (options?: Record<never, never>) => Effect.Effect<void, ResponderError>;
+  readonly getOriginal: (options?: FollowupThreadOptions) => Effect.Effect<Message, ResponderError>;
 }
 
 export interface UpdateResponderService {
@@ -353,6 +373,15 @@ export interface FollowupResponderService {
   readonly followup: (
     payload: FollowupSendInput,
     options?: FollowupSendOptions,
+  ) => Effect.Effect<Message, ResponderError>;
+  readonly editFollowup: (
+    messageId: MessageId,
+    payload: FollowupEditInput,
+    options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
+  ) => Effect.Effect<Message, ResponderError>;
+  readonly deleteFollowup: (
+    messageId: MessageId,
+    options?: FollowupThreadOptions,
   ) => Effect.Effect<void, ResponderError>;
 }
 
@@ -387,7 +416,7 @@ export class DeferredResponder extends Context.Service<
   static readonly editReplyUi = (
     node: UiSerializable,
     options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
-  ): Effect.Effect<void, ResponderError | UiValidationError, DeferredResponder> =>
+  ): Effect.Effect<Message, ResponderError | UiValidationError, DeferredResponder> =>
     Effect.gen(function* () {
       const responder = yield* DeferredResponder;
 
@@ -396,27 +425,11 @@ export class DeferredResponder extends Context.Service<
       );
 
       const body = toFollowupEditPayload(serialized);
+      const mergedOptions = mergeFollowupEditOptions(serialized.files, options);
 
-      if (options === undefined) {
-        return yield* serialized.files !== undefined
-          ? responder.editReply(body, serialized.files)
-          : responder.editReply(body);
-      }
-
-      if (isUploadFileArray(options)) {
-        const merged = mergeFollowupFiles(serialized.files, options);
-
-        return yield* merged !== undefined
-          ? responder.editReply(body, merged)
-          : responder.editReply(body);
-      }
-
-      const merged = mergeFollowupFiles(serialized.files, options.files);
-
-      return yield* responder.editReply(
-        body,
-        merged !== undefined ? { ...options, files: merged } : options,
-      );
+      return yield* mergedOptions !== undefined
+        ? responder.editReply(body, mergedOptions)
+        : responder.editReply(body);
     });
 }
 
@@ -444,7 +457,7 @@ export class FollowupResponder extends Context.Service<
   static readonly followupUi = (
     node: UiSerializable,
     options?: FollowupSendOptions,
-  ): Effect.Effect<void, ResponderError | UiValidationError, FollowupResponder> =>
+  ): Effect.Effect<Message, ResponderError | UiValidationError, FollowupResponder> =>
     Effect.gen(function* () {
       const responder = yield* FollowupResponder;
       const serialized = yield* serializeUiMessageForResponder(node, "followup");
@@ -466,5 +479,25 @@ export class FollowupResponder extends Context.Service<
       const hasOptions = Object.keys(mergedOptions).length > 0;
 
       return yield* hasOptions ? responder.followup(body, mergedOptions) : responder.followup(body);
+    });
+
+  static readonly editFollowupUi = (
+    messageId: MessageId,
+    node: UiSerializable,
+    options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
+  ): Effect.Effect<Message, ResponderError | UiValidationError, FollowupResponder> =>
+    Effect.gen(function* () {
+      const responder = yield* FollowupResponder;
+
+      const serialized = yield* serializeUiMessageForResponder(node, "editFollowup").pipe(
+        Effect.flatMap(rejectPollOnEdit),
+      );
+
+      const body = toFollowupEditPayload(serialized);
+      const mergedOptions = mergeFollowupEditOptions(serialized.files, options);
+
+      return yield* mergedOptions !== undefined
+        ? responder.editFollowup(messageId, body, mergedOptions)
+        : responder.editFollowup(messageId, body);
     });
 }

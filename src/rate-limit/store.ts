@@ -1,12 +1,38 @@
-import { Clock, Context, Duration, Effect, Layer, Option, Schedule, type Scope } from "effect";
-import type { RateLimitStoreError } from "./errors.ts";
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Schedule,
+  type Scope,
+} from "effect";
+import { RateLimitStoreError, type RateLimitStoreOperation } from "./errors.ts";
 import { RateLimitResult } from "./types.ts";
 
 const DEFAULT_MAX_CAPACITY = 10_000;
 
+const DEFAULT_REDIS_KEY_PREFIX = "conducord:rl";
+
 export interface MemoryRateLimitStoreOptions {
   readonly maxCapacity?: number;
   readonly sweepInterval?: Duration.Input;
+}
+
+export type RedisRateLimitReply = string | number | boolean | null | void;
+
+export interface RedisRateLimitClient {
+  readonly incr: (key: string) => Promise<number>;
+  readonly pexpire: (key: string, milliseconds: number) => Promise<RedisRateLimitReply>;
+  readonly pttl: (key: string) => Promise<number>;
+  readonly get: (key: string) => Promise<string | number | null>;
+  readonly del: (key: string) => Promise<RedisRateLimitReply>;
+}
+
+export interface RedisRateLimitStoreOptions {
+  readonly keyPrefix?: string;
 }
 
 export interface RateLimitStoreService {
@@ -94,6 +120,180 @@ const evictOldestBatchInPlace = (
     }
   }
 };
+
+const formatRedisKey = (keyPrefix: string, key: string): string =>
+  keyPrefix.length > 0 ? `${keyPrefix}:${key}` : key;
+
+const runRedis = <A>(
+  operation: RateLimitStoreOperation,
+  key: string,
+  fn: () => Promise<A>,
+): Effect.Effect<A, RateLimitStoreError> =>
+  Effect.tryPromise({
+    try: fn,
+    catch: (cause) =>
+      new RateLimitStoreError({
+        operation,
+        key,
+        reason: Predicate.isError(cause) ? cause.message : String(cause),
+      }),
+  });
+
+const buildRedisStore = (
+  client: RedisRateLimitClient,
+  options?: RedisRateLimitStoreOptions,
+): Effect.Effect<RateLimitStoreService> =>
+  Effect.sync(() => {
+    const keyPrefix = options?.keyPrefix ?? DEFAULT_REDIS_KEY_PREFIX;
+
+    const consume = (
+      key: string,
+      rawLimit: number,
+      windowMs: number,
+    ): Effect.Effect<RateLimitResult, RateLimitStoreError> =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+
+        if (!Number.isFinite(rawLimit) || !Number.isFinite(windowMs)) {
+          return RateLimitResult.Allowed({
+            limit: 0,
+            remaining: 0,
+            resetAtMs: now,
+          });
+        }
+
+        const limit = Math.floor(rawLimit);
+        const normalizedWindowMs = Math.ceil(windowMs);
+
+        if (limit <= 0 || normalizedWindowMs <= 0) {
+          return RateLimitResult.Allowed({
+            limit: Math.max(0, limit),
+            remaining: Math.max(0, limit),
+            resetAtMs: now,
+          });
+        }
+
+        const fullKey = formatRedisKey(keyPrefix, key);
+        const count = yield* runRedis("consume", key, () => client.incr(fullKey));
+
+        let ttlMs: number;
+
+        if (count === 1) {
+          yield* runRedis("consume", key, () => client.pexpire(fullKey, normalizedWindowMs));
+          ttlMs = normalizedWindowMs;
+        } else {
+          const rawTtl = yield* runRedis("consume", key, () => client.pttl(fullKey));
+
+          if (rawTtl < 0) {
+            yield* runRedis("consume", key, () => client.pexpire(fullKey, normalizedWindowMs));
+            ttlMs = normalizedWindowMs;
+          } else {
+            ttlMs = rawTtl;
+          }
+        }
+
+        const resetAtMs = now + ttlMs;
+
+        if (count > limit) {
+          return RateLimitResult.Limited({
+            limit,
+            remaining: 0,
+            retryAfterMs: ttlMs,
+            resetAtMs,
+          });
+        }
+
+        return RateLimitResult.Allowed({
+          limit,
+          remaining: Math.max(0, limit - count),
+          resetAtMs,
+        });
+      });
+
+    const peek = (
+      key: string,
+      rawLimit: number,
+    ): Effect.Effect<RateLimitResult, RateLimitStoreError> =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+
+        if (!Number.isFinite(rawLimit)) {
+          return RateLimitResult.Allowed({
+            limit: 0,
+            remaining: 0,
+            resetAtMs: now,
+          });
+        }
+
+        const limit = Math.floor(rawLimit);
+
+        if (limit <= 0) {
+          return RateLimitResult.Allowed({
+            limit: 0,
+            remaining: 0,
+            resetAtMs: now,
+          });
+        }
+
+        const fullKey = formatRedisKey(keyPrefix, key);
+        const rawValue = yield* runRedis("peek", key, () => client.get(fullKey));
+
+        if (rawValue === null) {
+          return RateLimitResult.Allowed({
+            limit,
+            remaining: limit,
+            resetAtMs: now,
+          });
+        }
+
+        const count = Predicate.isNumber(rawValue) ? rawValue : Number.parseInt(rawValue, 10);
+
+        if (!Number.isFinite(count) || count <= 0) {
+          return RateLimitResult.Allowed({
+            limit,
+            remaining: limit,
+            resetAtMs: now,
+          });
+        }
+
+        const rawTtl = yield* runRedis("peek", key, () => client.pttl(fullKey));
+
+        if (rawTtl === -2 || rawTtl === 0) {
+          return RateLimitResult.Allowed({
+            limit,
+            remaining: limit,
+            resetAtMs: now,
+          });
+        }
+
+        const ttlMs = rawTtl > 0 ? rawTtl : 0;
+        const resetAtMs = now + ttlMs;
+
+        if (count >= limit) {
+          return RateLimitResult.Limited({
+            limit,
+            remaining: 0,
+            retryAfterMs: ttlMs,
+            resetAtMs,
+          });
+        }
+
+        return RateLimitResult.Allowed({
+          limit,
+          remaining: limit - count,
+          resetAtMs,
+        });
+      });
+
+    const reset = (key: string): Effect.Effect<void, RateLimitStoreError> =>
+      runRedis("reset", key, () => client.del(formatRedisKey(keyPrefix, key))).pipe(Effect.asVoid);
+
+    return {
+      consume,
+      peek,
+      reset,
+    };
+  });
 
 const buildMemoryStore = (
   options?: MemoryRateLimitStoreOptions,
@@ -257,4 +457,9 @@ export class RateLimitStore extends Context.Service<RateLimitStore, RateLimitSto
 ) {
   static readonly memory = (options?: MemoryRateLimitStoreOptions): Layer.Layer<RateLimitStore> =>
     Layer.effect(RateLimitStore, buildMemoryStore(options));
+
+  static readonly redis = (
+    client: RedisRateLimitClient,
+    options?: RedisRateLimitStoreOptions,
+  ): Layer.Layer<RateLimitStore> => Layer.effect(RateLimitStore, buildRedisStore(client, options));
 }

@@ -1,3 +1,4 @@
+import { makeMockMessage, MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import { Cause, Effect, Exit, Layer, Option, Predicate } from "effect";
 import {
@@ -71,7 +72,11 @@ describe("*Responder.*Ui helpers (symbol-decoupled JSX)", () => {
         editReply: (input) =>
           Effect.sync(() => {
             edits.push(input);
+
+            return MOCK_MESSAGE;
           }),
+        deleteReply: () => Effect.void,
+        getOriginal: () => Effect.succeed(MOCK_MESSAGE),
       }),
       Layer.succeed(UpdateResponder, {
         update: (input) =>
@@ -83,19 +88,34 @@ describe("*Responder.*Ui helpers (symbol-decoupled JSX)", () => {
         followup: (input) =>
           Effect.sync(() => {
             followups.push(input);
+
+            return MOCK_MESSAGE;
           }),
+        editFollowup: () => Effect.succeed(MOCK_MESSAGE),
+        deleteFollowup: () => Effect.void,
       }),
     );
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* DeferredResponder.editReplyUi(<Message content="Edited" />);
+        const editedMsg = yield* DeferredResponder.editReplyUi(<Message content="Edited" />);
+        expect(editedMsg.id).toBe(MOCK_MESSAGE.id);
+
         yield* UpdateResponder.updateUi(
           <ActionRow>
             <Button customId={CustomId.unsafeButton("c1:ok")} label="OK" />
           </ActionRow>,
         );
-        yield* FollowupResponder.followupUi(<Message content="Followup" />);
+
+        const followupMsg = yield* FollowupResponder.followupUi(<Message content="Followup" />);
+        expect(followupMsg.id).toBe(MOCK_MESSAGE.id);
+
+        const editedFollowupMsg = yield* FollowupResponder.editFollowupUi(
+          MOCK_MESSAGE.id,
+          <Message content="Edited followup" />,
+        );
+
+        expect(editedFollowupMsg.id).toBe(makeMockMessage().id);
       }).pipe(Effect.provide(layers)),
     );
 

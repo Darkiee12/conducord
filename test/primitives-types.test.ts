@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import { Context, Data, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -100,8 +101,8 @@ describe("primitives type safety", () => {
     const captured: Array<{ readonly snowflake: string; readonly count: number }> = [];
 
     const adapter: FollowupAdapter = {
-      editReply: () => Effect.void,
-      followup: () => Effect.void,
+      editReply: () => Effect.succeed(MOCK_MESSAGE),
+      followup: () => Effect.succeed(MOCK_MESSAGE),
     };
 
     const action = Action.button({

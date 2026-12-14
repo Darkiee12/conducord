@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import { Cause, Context, Effect, Exit, FiberSet, Layer, Option, Ref, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -220,15 +221,15 @@ describe("v0.4.0 Track 1: Action split, Context Menu targets, defaultAllowedMent
           onError: app.onError.value,
           defaultAllowedMentions: app.defaultAllowedMentions,
           followupAdapter: () => ({
-            editReply: () => Effect.void,
-            followup: () => Effect.void,
+            editReply: () => Effect.succeed(MOCK_MESSAGE),
+            followup: () => Effect.succeed(MOCK_MESSAGE),
           }),
         }
       : {
           defaultAllowedMentions: app.defaultAllowedMentions,
           followupAdapter: () => ({
-            editReply: () => Effect.void,
-            followup: () => Effect.void,
+            editReply: () => Effect.succeed(MOCK_MESSAGE),
+            followup: () => Effect.succeed(MOCK_MESSAGE),
           }),
         };
 

@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
@@ -395,8 +396,10 @@ export const botRoutes = [
       editReply: (payload) =>
         Effect.sync(() => {
           editedPayloads.push(payload);
+
+          return MOCK_MESSAGE;
         }),
-      followup: () => Effect.void,
+      followup: () => Effect.succeed(MOCK_MESSAGE),
     };
 
     const dispatcher = InteractionDispatcher.make(app.registry, {
@@ -689,8 +692,10 @@ export const botRoutes = [
       editReply: (payload) =>
         Effect.sync(() => {
           edits.push(payload);
+
+          return MOCK_MESSAGE;
         }),
-      followup: () => Effect.void,
+      followup: () => Effect.succeed(MOCK_MESSAGE),
     };
 
     const dispatcher = InteractionDispatcher.make(app.registry, {

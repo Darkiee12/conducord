@@ -23,7 +23,11 @@ export const ResponderOperation = Schema.Literals([
   "modal",
   "update",
   "editReply",
+  "deleteReply",
+  "getOriginal",
   "followup",
+  "editFollowup",
+  "deleteFollowup",
 ]);
 
 export type ResponderOperation = typeof ResponderOperation.Type;
