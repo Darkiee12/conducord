@@ -64,11 +64,12 @@ File-routed modules under `src/routes/bot/commands/` support role-segmented comm
 `src/routes/bot/commands/mod/_group.ts`:
 
 ```ts
+import { Permission } from "effecord/model/permission";
 import { CommandGroup, Guards, Middleware } from "conducord";
 
 export default CommandGroup.meta({
   description: "Moderation commands",
-  defaultMemberPermissions: "ManageRoles",
+  defaultMemberPermissions: Permission.of("ManageRoles"),
   registration: "guild",
   middleware: Middleware.from(Guards.guildOnly()).pipe(
     Middleware.andThen(Guards.requirePermissions(["ManageRoles"])),
@@ -79,7 +80,8 @@ export default CommandGroup.meta({
 `src/routes/bot/commands/mod/wordcount.ts`:
 
 ```ts
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { interactionGuildId } from "effecord/model/interaction";
 import { Command, CommandOption, DeferredResponder, InitialResponder } from "conducord";
 
 const countWords = (text: string): number => text.trim().split(/\s+/).filter(Boolean).length;
@@ -87,14 +89,16 @@ const countWords = (text: string): number => text.trim().split(/\s+/).filter(Boo
 export default Command.subcommand({
   description: "Count words in a message",
   options: {
-    topic: CommandOption.string({ description: "Topic filter", autocomplete: true }),
+    topic: CommandOption.string({ description: "Topic filter", required: true, autocomplete: true }),
   },
   autocomplete: {
     topic: ({ focused }) =>
       Effect.succeed([{ name: `Match: ${focused}`, value: focused || "general" }]),
   },
   ackPolicy: (invocation) =>
-    Effect.succeed(invocation.guildId._tag === "Some" ? "DeferEphemeral" : "Defer"),
+    Effect.succeed(
+      Option.isSome(interactionGuildId(invocation.interaction)) ? "DeferEphemeral" : "Defer",
+    ),
   handler: ({ options }) =>
     Effect.gen(function* () {
       const deferred = yield* DeferredResponder;
@@ -137,7 +141,7 @@ export default Action.button({
 `src/routes/bot/commands/ping.tsx`:
 
 ```tsx
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { Command, CommandOption, InitialResponder } from "conducord";
 import { ActionRow, Button, Message, Ui } from "conducord/ui";
 import confirmAction from "../actions/confirm";
@@ -153,7 +157,7 @@ export default Command.slash({
       const responder = yield* InitialResponder;
       const customId = yield* confirmAction.customId(["123456789012345678", 1]);
       const payload = yield* Ui.serialize(
-        <Message content={options.note ?? "Pong!"} ephemeral>
+        <Message content={Option.getOrElse(options.note, () => "Pong!")} ephemeral>
           <ActionRow>
             <Button label="Confirm" customId={customId} />
           </ActionRow>
@@ -180,16 +184,15 @@ const HealthRpc = Rpc.make("healthCheck", {
   success: Schema.Struct({ ok: Schema.Boolean }),
 });
 
+const HealthGroup = RpcGroup.make(HealthRpc);
+
 const healthPlugin = Plugin.make({
   name: "health",
-  rpcGroup: {
-    group: RpcGroup.make(HealthRpc),
-    handlers: RpcGroup.make(HealthRpc).toLayer({
-      healthCheck: () => Effect.succeed({ ok: true }),
-    }),
-  },
+  rpcGroup: HealthGroup,
   rawRoutes: [HttpRouter.route("GET", "/healthz", HttpServerResponse.text("ok"))],
-  layer: Layer.empty,
+  layer: HealthGroup.toLayer({
+    healthCheck: () => Effect.succeed({ ok: true }),
+  }),
 });
 
 const appMiddleware = Middleware.empty.pipe(
@@ -208,8 +211,8 @@ const app = Conducord.make({
   plugins: [healthPlugin],
   middleware: appMiddleware,
   commandDefaults: {
-    contexts: ["Guild", "BotDM", "PrivateChannel"],
-    integrationTypes: ["GuildInstall", "UserInstall"],
+    contexts: ["guild", "bot-dm", "private-channel"],
+    integrationTypes: ["guild", "user"],
   },
   appLayer: Layer.empty,
 });

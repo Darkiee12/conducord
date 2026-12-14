@@ -156,5 +156,11 @@ describe("CommandSync golden payload snapshot", () => {
         integrationTypes: [ApplicationIntegrationType.enums.GuildInstall],
       },
     ]);
+
+    const guildBodies = registry.toApplicationCommands((entry) => entry.registration === "guild");
+    const globalBodies = registry.toApplicationCommands((entry) => entry.registration === "global");
+
+    expect(guildBodies.map((body) => body.name)).toEqual(["Inspect User", "mod"]);
+    expect(globalBodies.map((body) => body.name)).toEqual(["ping", "Quote Message"]);
   });
 });

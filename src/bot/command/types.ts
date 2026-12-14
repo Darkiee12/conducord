@@ -162,12 +162,13 @@ export interface CommandRouteDefinition<
   out AckR = never,
   out Scope extends CommandRouteScope = CommandRouteScope,
   out AutoR = never,
+  out Triggers extends TriggerTuple = TriggerTuple,
 > {
   readonly kind: "CommandRoute";
   readonly scope: Scope;
   readonly name: string;
   readonly description: string;
-  readonly triggers: TriggerTuple;
+  readonly triggers: Triggers;
   readonly hasTopLevelMetadata: boolean;
   readonly registration: CommandRegistration;
   readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
@@ -201,7 +202,22 @@ export type TopLevelCommandRouteDefinition<
   R = never,
   AckR = never,
   AutoR = never,
-> = CommandRouteDefinition<E, R, AckR, "top-level", AutoR>;
+  Triggers extends TriggerTuple = TriggerTuple,
+> = CommandRouteDefinition<E, R, AckR, "top-level", AutoR, Triggers>;
+
+export type UserMenuCommandRouteDefinition<
+  E = never,
+  R = never,
+  AckR = never,
+  AutoR = never,
+> = TopLevelCommandRouteDefinition<E, R, AckR, AutoR, readonly ["user-menu"]>;
+
+export type MessageMenuCommandRouteDefinition<
+  E = never,
+  R = never,
+  AckR = never,
+  AutoR = never,
+> = TopLevelCommandRouteDefinition<E, R, AckR, AutoR, readonly ["message-menu"]>;
 
 export interface UnboundCommandRouteDefinition<
   out E = never,
@@ -233,21 +249,6 @@ export interface SubcommandGroupDescriptor {
 
 export type CommandGroupChildDescriptor = SubcommandLeafDescriptor | SubcommandGroupDescriptor;
 
-export interface CommandRouteModule<
-  Default = undefined,
-  UserMenu = undefined,
-  MessageMenu = undefined,
-> {
-  readonly default?: Default;
-  readonly userMenu?: UserMenu;
-  readonly messageMenu?: MessageMenu;
-}
-
-export interface ContextMenuModule<UserMenu = undefined, MessageMenu = undefined> {
-  readonly userMenu?: UserMenu;
-  readonly messageMenu?: MessageMenu;
-}
-
 interface GroupMetaBase<out MwE = never, out MwR = never> {
   readonly description: string;
   readonly metadata: NormalizedCommandMetadata;
@@ -256,10 +257,18 @@ interface GroupMetaBase<out MwE = never, out MwR = never> {
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
 }
 
-interface GroupMetaProvidesWitness<PreMwProvides, PostMwProvides, AutoMwProvides> {
+interface GroupMetaProvidesWitness<
+  PreMwProvides,
+  PostMwProvides,
+  AutoMwProvides,
+  PreMwR = never,
+  AutoMwR = never,
+> {
   readonly preMwProvides?: (value: PreMwProvides) => PreMwProvides;
   readonly postMwProvides?: (value: PostMwProvides) => PostMwProvides;
   readonly autoMwProvides?: (value: AutoMwProvides) => AutoMwProvides;
+  readonly preMwR?: () => PreMwR;
+  readonly autoMwR?: () => AutoMwR;
 }
 
 export interface CommandGroupMeta<
@@ -268,11 +277,15 @@ export interface CommandGroupMeta<
   PreMwProvides = never,
   PostMwProvides = never,
   AutoMwProvides = never,
+  out PreMwR = MwR,
+  out AutoMwR = MwR,
 > extends GroupMetaBase<MwE, MwR> {
   readonly [CommandGroupMetaTypeId]: GroupMetaProvidesWitness<
     PreMwProvides,
     PostMwProvides,
-    AutoMwProvides
+    AutoMwProvides,
+    PreMwR,
+    AutoMwR
   >;
   readonly kind: "CommandGroupMeta";
 }
@@ -283,11 +296,15 @@ export interface SubcommandGroupMeta<
   PreMwProvides = never,
   PostMwProvides = never,
   AutoMwProvides = never,
+  out PreMwR = MwR,
+  out AutoMwR = MwR,
 > extends GroupMetaBase<MwE, MwR> {
   readonly [SubcommandGroupMetaTypeId]: GroupMetaProvidesWitness<
     PreMwProvides,
     PostMwProvides,
-    AutoMwProvides
+    AutoMwProvides,
+    PreMwR,
+    AutoMwR
   >;
   readonly kind: "SubcommandGroupMeta";
 }

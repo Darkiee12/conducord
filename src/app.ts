@@ -56,15 +56,15 @@ import {
   type CommandHierarchyError,
   type RouteCollisionError,
 } from "#errors";
-import { RouteRegistry } from "#registry";
+import { buildRouteRegistry, type RouteRegistry } from "#registry";
 
 export interface ConducordMakeOptions<
   E,
   RouteR,
   AppR,
   AppE,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
   RouteAutoR = never,
@@ -85,8 +85,8 @@ export interface ConducordMakeWithPluginsOptions<
   RouteR,
   AppR,
   AppE,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
   RouteAutoR = never,
@@ -328,13 +328,13 @@ function buildRegistryWithPluginMiddleware<
   type MergedMwR = PluginMwR<Plugins[number]> | MwR;
 
   return Predicate.isNotUndefined(commandDefaults)
-    ? RouteRegistry.make<
+    ? buildRouteRegistry<
         typeof routes,
         MergedMwE,
         MergedMwR,
         MiddlewareTuple<MergedMwE, MergedMwR>
       >(routes, { middleware, commandDefaults })
-    : RouteRegistry.make<
+    : buildRouteRegistry<
         typeof routes,
         MergedMwE,
         MergedMwR,
@@ -365,8 +365,8 @@ function makeConducord<
   AppE,
   const Routes extends ReadonlyArray<AnyBotRouteElement>,
   const Plugins extends ReadonlyArray<unknown> = readonly [],
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   ErrR = never,
 >(options: {
@@ -420,8 +420,8 @@ function makeConducord<
   RouteR = never,
   AppR = never,
   AppE = never,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
   RouteAutoR = never,
@@ -482,18 +482,18 @@ function makeConducord<
 
     const registryEffect = Predicate.isNotUndefined(options.middleware)
       ? Predicate.isNotUndefined(options.commandDefaults)
-        ? RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes, {
+        ? buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes, {
             middleware: options.middleware,
             commandDefaults: options.commandDefaults,
           })
-        : RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes, {
+        : buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes, {
             middleware: options.middleware,
           })
       : Predicate.isNotUndefined(options.commandDefaults)
-        ? RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes, {
+        ? buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes, {
             commandDefaults: options.commandDefaults,
           })
-        : RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes);
+        : buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes);
 
     return registryEffect.pipe(
       Effect.map((registry) => ({

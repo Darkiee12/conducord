@@ -10,6 +10,7 @@ import {
   resolveMiddlewareList,
   runMiddlewareChain,
   type AnyMiddleware,
+  type DisallowRespondersInMiddleware,
   type MiddlewareInput,
   type MiddlewareInputAutoProvides,
   type MiddlewareInputError,
@@ -77,11 +78,11 @@ export interface RouteRegistry<E = never, R = never> {
 }
 
 export interface RouteRegistryMakeOptions<
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   Mws extends MiddlewareInput<MwE, MwR> = MiddlewareInput<MwE, MwR>,
 > {
-  readonly middleware?: Mws & MiddlewareInput<MwE, MwR>;
+  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
 }
 
@@ -305,14 +306,23 @@ const validateGuildCommandIntegrations = <E, CombinedR>(
   return undefined;
 };
 
-function makeRouteRegistry<
+export interface InternalRouteRegistryOptions<
+  MwE = unknown,
+  MwR = unknown,
+  Mws extends MiddlewareInput<MwE, MwR> = MiddlewareInput<MwE, MwR>,
+> {
+  readonly middleware?: Mws;
+  readonly commandDefaults?: CommandDefaults;
+}
+
+export function buildRouteRegistry<
   const Routes extends ReadonlyArray<AnyBotRouteElement>,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
 >(
   routes: Routes,
-  options?: RouteRegistryMakeOptions<MwE, MwR, Mws>,
+  options?: InternalRouteRegistryOptions<MwE, MwR, Mws>,
 ): Effect.Effect<
   RouteRegistry<
     BotRouteE<Routes[number]> | MiddlewareInputError<Mws>,
@@ -323,7 +333,7 @@ function makeRouteRegistry<
   >,
   RouteCollisionError | CommandHierarchyError
 >;
-function makeRouteRegistry<
+export function buildRouteRegistry<
   E = never,
   R = never,
   AckR = never,
@@ -332,7 +342,7 @@ function makeRouteRegistry<
   MwR = never,
 >(
   routes: ReadonlyArray<AnyBotRoute<E, R, AckR, AutoR>>,
-  options?: RouteRegistryMakeOptions<MwE, MwR>,
+  options?: InternalRouteRegistryOptions<MwE, MwR>,
 ): Effect.Effect<
   RouteRegistry<E | MwE, R | AckR | AutoR | MwR>,
   RouteCollisionError | CommandHierarchyError
@@ -534,6 +544,27 @@ function makeRouteRegistry<
       requiredGatewayEvents,
     };
   });
+}
+
+function makeRouteRegistry<
+  const Routes extends ReadonlyArray<AnyBotRouteElement>,
+  MwE = unknown,
+  MwR = unknown,
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+>(
+  routes: Routes,
+  options?: RouteRegistryMakeOptions<MwE, MwR, Mws>,
+): Effect.Effect<
+  RouteRegistry<
+    BotRouteE<Routes[number]> | MiddlewareInputError<Mws>,
+    | Exclude<BotRouteR<Routes[number]>, MiddlewareInputProvides<Mws>>
+    | Exclude<BotRouteAckR<Routes[number]>, MiddlewareInputPreAckProvides<Mws>>
+    | Exclude<BotRouteAutoR<Routes[number]>, MiddlewareInputAutoProvides<Mws>>
+    | MiddlewareInputRequirements<Mws>
+  >,
+  RouteCollisionError | CommandHierarchyError
+> {
+  return buildRouteRegistry<Routes, MwE, MwR, Mws>(routes, options);
 }
 
 export const RouteRegistry = {

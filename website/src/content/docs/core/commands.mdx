@@ -22,6 +22,7 @@ export default Command.slash({
   options: {
     topic: CommandOption.string({
       description: "Topic filter",
+      required: true,
       autocomplete: true,
     }),
     limit: CommandOption.integer({
@@ -62,7 +63,7 @@ Setting `registration: "guild"` accepts `"guild"` or `ApplicationIntegrationType
 
 ### Optional Options & Snowflake Types
 
-- **Optional options use `Option<T>`**: Every `CommandOption` defaults to `required: true` and unwraps directly to `T` in `options`. When you set `required: false`, its handler type is Effect `Option.Option<T>`—unwrap it with `Option.getOrElse`, `Option.match`, or `Option.isSome`.
+- **Optional options use `Option<T>`**: Every `CommandOption` defaults to `required: false`, typing its handler value as Effect `Option.Option<T>`—unwrap it with `Option.getOrElse`, `Option.match`, or `Option.isSome`. Pass `required: true` to unwrap directly to `T` in `options`.
 - **Interaction accessors return `Option`**: Helpers from `effecord/model/interaction` (`interactionGuildId`, `interactionUser`, `interactionMember`) return `Option<...>`.
 - **Snowflakes are `bigint`**: Effecord `Snowflake` IDs (`user.id`, `guildId`, `channel.id`, `message.id`) are `bigint`. Convert them with `String(id)` when interpolating into template literals or passing to `ActionLinks`.
 
@@ -87,9 +88,9 @@ Use `Command.subcommand` for files placed inside a command group or subcommand g
 
 Any command file under `src/routes/bot/commands/` can also co-locate named `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)` exports to share domain logic with a slash command or subcommand. `conducord generate` automatically lifts co-located context menus to top-level routes:
 
-```ts
-import { Effect } from "effect";
+```tsx
 import { Command, CommandOption, InitialResponder } from "conducord";
+import { Message } from "conducord/ui";
 
 const inspectTarget = (label: string) =>
   InitialResponder.replyUi(<Message content={`Inspected: ${label}`} ephemeral />);
@@ -97,7 +98,7 @@ const inspectTarget = (label: string) =>
 export default Command.subcommand({
   description: "Inspect a message by ID",
   options: {
-    id: CommandOption.string({ description: "Message ID" }),
+    id: CommandOption.string({ description: "Message ID", required: true }),
   },
   handler: ({ options }) => inspectTarget(options.id),
 });
@@ -120,11 +121,12 @@ Compose depth-2 (`/mod ban`) and depth-3 (`/mod role add`) command hierarchies v
 `src/routes/bot/commands/mod/_group.ts`:
 
 ```ts
+import { Permission } from "effecord/model/permission";
 import { CommandGroup, Guards, Middleware } from "conducord";
 
 export default CommandGroup.meta({
   description: "Moderation commands",
-  defaultMemberPermissions: "ManageRoles",
+  defaultMemberPermissions: Permission.of("ManageRoles"),
   registration: "guild",
   middleware: Middleware.from(Guards.guildOnly()).pipe(
     Middleware.andThen(Guards.requirePermissions(["ManageRoles"])),
@@ -152,8 +154,8 @@ Set shared `contexts`, `integrationTypes`, `defaultMemberPermissions`, and `nsfw
 const app = Conducord.make({
   routes: botRoutes,
   commandDefaults: {
-    contexts: ["Guild", "BotDM", "PrivateChannel"],
-    integrationTypes: ["GuildInstall", "UserInstall"],
+    contexts: ["guild", "bot-dm", "private-channel"],
+    integrationTypes: ["guild", "user"],
   },
   appLayer: Layer.empty,
 });
@@ -163,12 +165,12 @@ Individual commands can override `defaultMemberPermissions: null` to make a spec
 
 ## Readable `ConducordTypeError<Message>` Diagnostics
 
-Conducord's role-segmented builders (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `Command.bindName`, `CommandGroup.make`, `SubcommandGroup.make`, `Conducord.make`, `WorkerHandler.make`, `Middleware.make`) surface branded, unconstructable `ConducordTypeError<Message>` diagnostics directly at the offending field:
+Conducord's role-segmented builders (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `Command.bindName`, `CommandGroup.make`, `SubcommandGroup.make`, `Conducord.make`, `WorkerHandler.make`, `Middleware.make`) catch invalid configurations directly at the offending field via branded, unconstructable `ConducordTypeError<Message>` diagnostics alongside standard TypeScript assignability and excess-property errors (such as discriminated `RegistrationConfig` mismatches or disallowed fields on `Command.subcommand` and context menus):
 
 - Invalid slash command names (uppercase, spaces, or `> 32` characters) or context menu names (`> 32` characters)
 - Empty or `> 100`-character command descriptions
 - Top-level metadata placed on `Command.subcommand`, or `description`/`options`/`autocomplete` placed on `Command.userMenu` / `Command.messageMenu`
 - Invalid option names or combining `autocomplete: true` with `choices`
-- Invalid `registration: "guild"` combined with `integrationTypes: ["user"]` or `["UserInstall"]`
+- Invalid `registration: "guild"` combined with `integrationTypes: ["user"]` or `[ApplicationIntegrationType.enums.UserInstall]`
 - Passing an already-named command or context menu to `Command.bindName`
 - Yielding responders inside `"pre-ack"`, `"all"`-scoped, or group/plugin/global middleware

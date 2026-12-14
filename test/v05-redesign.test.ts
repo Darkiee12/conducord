@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import {
+  ApplicationCommandOptionType,
   ApplicationCommandType,
   Interaction,
   InteractionCallbackType,
@@ -121,6 +122,42 @@ describe("v0.5.0-rc Track B API redesign", () => {
     const dispatcher = InteractionDispatcher.make(app.registry);
     const dispatch = Option.getOrThrow(Option.fromUndefinedOr(dispatcher.dispatchWithFollowup));
 
+    const slashRes = await Effect.runPromise(
+      dispatch(
+        decodeInteraction({
+          id: "200000000000000009",
+          application_id: "300000000000000010",
+          type: InteractionType.enums.ApplicationCommand,
+          token: "tok-slash",
+          version: 1,
+          data: {
+            id: "400000000000000009",
+            name: "mod",
+            type: ApplicationCommandType.enums.ChatInput,
+            options: [
+              {
+                name: "ban",
+                type: ApplicationCommandOptionType.enums.SubCommand,
+                options: [
+                  {
+                    name: "reason",
+                    type: ApplicationCommandOptionType.enums.String,
+                    value: "advertising",
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    expect(slashRes.body.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+    if (slashRes.body.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
+      expect(slashRes.body.data.content).toBe("Banned: advertising");
+    }
+
     const userMenuRes = await Effect.runPromise(
       dispatch(
         decodeInteraction({
@@ -197,7 +234,7 @@ describe("v0.5.0-rc Track B API redesign", () => {
     );
 
     expect(messageMenuRes.body.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
-    expect(calls).toEqual(["user:troublemaker", "message:spam link"]);
+    expect(calls).toEqual(["slash:advertising", "user:troublemaker", "message:spam link"]);
   });
 
   it("composes MiddlewareStack left-to-right and propagates upstream provided services to downstream middleware and handler", async () => {
@@ -278,10 +315,155 @@ describe("v0.5.0-rc Track B API redesign", () => {
     );
 
     expect(trace).toEqual(["auth:before", "audit:u-42", "handler:u-42:audit-u-42"]);
+    expect(res.body.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
 
     if (res.body.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
       expect(res.body.data.content).toBe("u-42/audit-u-42");
     }
+  });
+
+  it("supports Middleware.from and Middleware.concat across independently built stacks", async () => {
+    const trace: Array<string> = [];
+
+    const authStack = Middleware.from(
+      Middleware.make<AuthContext>({
+        name: "provide-auth",
+        phase: "pre-ack",
+        run: (_invocation, next) =>
+          Effect.suspend(() => {
+            trace.push("from:auth");
+
+            return next.pipe(Effect.provideService(AuthContext, { actorId: "u-99" }));
+          }),
+      }),
+    );
+
+    const auditStack = Middleware.from(
+      Middleware.make<AuditContext, never, AuthContext>({
+        name: "provide-audit",
+        phase: "post-ack",
+        scope: "execute",
+        run: (_invocation, next) =>
+          Effect.gen(function* () {
+            const auth = yield* AuthContext;
+
+            trace.push(`concat:audit:${auth.actorId}`);
+
+            return yield* next.pipe(
+              Effect.provideService(AuditContext, { label: `concat-${auth.actorId}` }),
+            );
+          }),
+      }),
+    );
+
+    const combined = authStack.pipe(Middleware.concat(auditStack));
+
+    expect(combined.middlewares.map((mw) => mw.name)).toEqual(["provide-auth", "provide-audit"]);
+
+    const cmd = Command.slash({
+      name: "concat",
+      description: "Run concatenated stack",
+      middleware: combined,
+      handler: () =>
+        Effect.gen(function* () {
+          const audit = yield* AuditContext;
+          const responder = yield* InitialResponder;
+
+          trace.push(`handler:${audit.label}`);
+          yield* responder.reply(audit.label);
+        }),
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [cmd],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
+    const dispatch = Option.getOrThrow(Option.fromUndefinedOr(dispatcher.dispatchWithFollowup));
+
+    const res = await Effect.runPromise(
+      dispatch(
+        decodeInteraction({
+          id: "200000000000000021",
+          application_id: "300000000000000010",
+          type: InteractionType.enums.ApplicationCommand,
+          token: "tok-concat",
+          version: 1,
+          data: {
+            id: "400000000000000021",
+            name: "concat",
+            type: ApplicationCommandType.enums.ChatInput,
+          },
+        }),
+      ),
+    );
+
+    expect(trace).toEqual(["from:auth", "concat:audit:u-99", "handler:concat-u-99"]);
+    expect(res.body.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+    if (res.body.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
+      expect(res.body.data.content).toBe("concat-u-99");
+    }
+  });
+
+  it("validates Command.collectRouteModule, Command.collectContextMenus, and Command.bindName at runtime", () => {
+    const validUserMenu = Command.userMenu({
+      name: "Inspect User",
+      handler: () => Effect.void,
+    });
+
+    const validMessageMenu = Command.messageMenu({
+      name: "Quote Message",
+      handler: () => Effect.void,
+    });
+
+    const validSlash = Command.slash({
+      description: "Ping",
+      handler: () => Effect.void,
+    });
+
+    const collected = Command.collectRouteModule(
+      {
+        default: validSlash,
+        userMenu: validUserMenu,
+        messageMenu: validMessageMenu,
+      },
+      "ping",
+    );
+
+    expect(collected.map((route) => route.name)).toEqual(["ping", "Inspect User", "Quote Message"]);
+
+    expect(() =>
+      // @ts-expect-error empty module is rejected at compile time and runtime
+      Command.collectRouteModule({}, "ping"),
+    ).toThrow(TypeError);
+    expect(() =>
+      // @ts-expect-error invalid default export is rejected at compile time and runtime
+      Command.collectRouteModule({ default: "invalid" }, "ping"),
+    ).toThrow(TypeError);
+    expect(() =>
+      // @ts-expect-error mismatched userMenu trigger kind is rejected at compile time and runtime
+      Command.collectRouteModule({ userMenu: validMessageMenu }, "ping"),
+    ).toThrow(TypeError);
+    expect(() =>
+      // @ts-expect-error mismatched messageMenu trigger kind is rejected at compile time and runtime
+      Command.collectRouteModule({ messageMenu: validUserMenu }, "ping"),
+    ).toThrow(TypeError);
+    expect(() =>
+      // @ts-expect-error mismatched userMenu trigger kind is rejected at compile time and runtime
+      Command.collectContextMenus({ userMenu: validMessageMenu }),
+    ).toThrow(TypeError);
+    expect(() =>
+      // @ts-expect-error mismatched messageMenu trigger kind is rejected at compile time and runtime
+      Command.collectContextMenus({ messageMenu: validUserMenu }),
+    ).toThrow(TypeError);
+    expect(() =>
+      // @ts-expect-error bound route is rejected at compile time and runtime
+      Command.bindName(validUserMenu, "rebind"),
+    ).toThrow(TypeError);
   });
 
   it("exposes read-only descriptors on CommandGroup/SubcommandGroup and omits raw leaf from ResolvedSubcommandLeaf", async () => {

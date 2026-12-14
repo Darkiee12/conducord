@@ -35,7 +35,7 @@ yield* Cache.invalidateTag(`guild:${guildId}`);
 ## `conducord/rate-limit` (Edge-Safe)
 
 ```ts
-import { RateLimit, RateLimitKey, RateLimitPlugin, RateLimitStore } from "conducord/rate-limit";
+import { RateLimit, RateLimitPlugin, RateLimitStore } from "conducord/rate-limit";
 
 const rateLimitPlugin = RateLimitPlugin.make({
   store: RateLimitStore.memory(),
@@ -44,7 +44,7 @@ const rateLimitPlugin = RateLimitPlugin.make({
 // Per-route middleware (pre-ack, fails with GuardError):
 const guard = RateLimit.guard({
   name: "expensive-op",
-  key: RateLimitKey.user, // .user | .guild | .channel | .custom((inv) => ...)
+  scope: "user", // "guild-user" | "user" | "channel" | "channel-user" | "guild" | "global"
   limit: 3,
   window: "30 seconds",
 });

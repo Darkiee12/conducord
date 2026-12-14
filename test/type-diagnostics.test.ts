@@ -54,7 +54,7 @@ const runTypeDiagnostics = (
     let currentFile: string | undefined;
 
     for (const line of combined.split("\n")) {
-      const matchedName = names.find((name) => line.includes(name));
+      const matchedName = names.find((name) => line.includes(`/${name}(`));
 
       if (matchedName !== undefined) {
         currentFile = matchedName;
@@ -210,6 +210,48 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
     `,
     ],
     [
+      "invalid-any-stack-responder-bypass.ts",
+      `
+      import { Effect, Layer } from "effect";
+      import {
+        Conducord,
+        InitialResponder,
+        Middleware,
+        RouteRegistry,
+        type AckPolicyViolationError,
+        type AnyMiddlewareStack,
+        type Invocation,
+      } from ${JSON.stringify(SRC_INDEX)};
+
+      const responderMw = Middleware.make<never, AckPolicyViolationError, InitialResponder>({
+        name: "exec-responder",
+        scope: "execute",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            const responder = yield* InitialResponder;
+            yield* responder.reply("nope");
+            yield* next;
+          }),
+      });
+
+      const widenedStack: AnyMiddlewareStack<
+        Invocation,
+        AckPolicyViolationError,
+        InitialResponder
+      > = Middleware.from(responderMw);
+
+      export const app = Conducord.make({
+        routes: [],
+        appLayer: Layer.empty,
+        middleware: widenedStack,
+      });
+
+      export const registry = RouteRegistry.make([], {
+        middleware: widenedStack,
+      });
+    `,
+    ],
+    [
       "valid-responder-free-default-scope.ts",
       `
       import { Context, Effect, Layer } from "effect";
@@ -344,6 +386,84 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
       });
 
       export const rebound = Command.bindName(named, "pong");
+    `,
+    ],
+    [
+      "invalid-wrong-context-menu-export-kind.ts",
+      `
+      import { Effect } from "effect";
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      const wrongUserMod = {
+        userMenu: Command.messageMenu({
+          name: "Quote Message",
+          handler: () => Effect.void,
+        }),
+      };
+
+      const wrongMessageMod = {
+        messageMenu: Command.userMenu({
+          name: "Inspect User",
+          handler: () => Effect.void,
+        }),
+      };
+
+      export const collectedUser = Command.collectRouteModule(wrongUserMod, "wrong-user");
+      export const collectedMessage = Command.collectRouteModule(wrongMessageMod, "wrong-msg");
+    `,
+    ],
+    [
+      "invalid-empty-route-module.ts",
+      `
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      export const collected = Command.collectRouteModule({}, "empty");
+    `,
+    ],
+    [
+      "invalid-leaf-pre-ack-erased-by-outer-post-ack.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import { Command, Conducord, Middleware, WorkerHandler } from ${JSON.stringify(SRC_INDEX)};
+
+      class PreAckSecret extends Context.Service<PreAckSecret, { readonly token: string }>()(
+        "test/PreAckSecret",
+      ) {}
+
+      const leafPreAck = Middleware.make<never, never, PreAckSecret>({
+        name: "leaf-pre-ack",
+        phase: "pre-ack",
+        scope: "execute",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            yield* PreAckSecret;
+            return yield* next;
+          }),
+      });
+
+      const outerPostAckProvider = Middleware.make<PreAckSecret>({
+        name: "outer-post-ack",
+        phase: "post-ack",
+        scope: "execute",
+        run: (_inv, next) => next.pipe(Effect.provideService(PreAckSecret, { token: "late" })),
+      });
+
+      const cmd = Command.slash({
+        name: "secret",
+        description: "Needs pre-ack secret",
+        middleware: [leafPreAck],
+        handler: () => Effect.void,
+      });
+
+      export const appEffect = Conducord.make({
+        routes: [cmd],
+        appLayer: Layer.empty,
+        middleware: [outerPostAckProvider],
+      });
+
+      export const workerEffect = Effect.map(appEffect, (app) =>
+        WorkerHandler.make(app, { publicKey: "00".repeat(32) }),
+      );
     `,
     ],
     [
@@ -482,7 +602,9 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
   it("rejects guild registration combined with user install on Command.slash", () => {
     const output = diagnostics.get("invalid-guild-user-install.ts") ?? "";
 
-    expect(output).toContain("is not assignable");
+    expect(output).toContain(
+      "Type '\"user\"' is not assignable to type 'GuildOnlyIntegrationTypeInput'",
+    );
   });
 
   it("reports ConducordTypeError for responder in pre-ack middleware", () => {
@@ -508,6 +630,15 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
     );
   });
 
+  it("reports ConducordTypeError when AnyMiddlewareStack carries a responder requirement into Conducord.make or RouteRegistry.make", () => {
+    const output = diagnostics.get("invalid-any-stack-responder-bypass.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain(
+      "Global, plugin, and group middleware cannot require responder services",
+    );
+  });
+
   it("keeps responder-free Middleware.make without scope defaulting to all and propagating services to autocomplete", () => {
     const output = diagnostics.get("valid-responder-free-default-scope.ts") ?? "";
 
@@ -517,19 +648,24 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
   it("rejects widening an empty CommandGroupMeta to fabricate provided services", () => {
     const output = diagnostics.get("invalid-group-meta-widening.ts") ?? "";
 
-    expect(output).toContain("is not assignable to type");
+    expect(output).toContain("preMwProvides");
+    expect(output).toContain("Type 'FakeService' is not assignable to type 'never'");
   });
 
   it("rejects CommandGroup.make with guild registration and user install", () => {
     const output = diagnostics.get("invalid-group-guild-user-install.ts") ?? "";
 
-    expect(output).toContain("is not assignable");
+    expect(output).toContain(
+      "Type '\"user\"' is not assignable to type 'GuildOnlyIntegrationTypeInput'",
+    );
   });
 
   it("rejects CommandGroup.meta with guild registration and user install", () => {
     const output = diagnostics.get("invalid-group-meta-guild-user-install.ts") ?? "";
 
-    expect(output).toContain("is not assignable");
+    expect(output).toContain(
+      "Type '\"user\"' is not assignable to type 'GuildOnlyIntegrationTypeInput'",
+    );
   });
 
   it("rejects top-level-only metadata (nsfw) on Command.subcommand at authoring site", () => {
@@ -548,6 +684,27 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
     const output = diagnostics.get("invalid-bind-named-command.ts") ?? "";
 
     expect(output).toContain("UnboundCommandRouteDefinition");
+  });
+
+  it("rejects mismatched userMenu/messageMenu export kinds in Command.collectRouteModule", () => {
+    const output = diagnostics.get("invalid-wrong-context-menu-export-kind.ts") ?? "";
+
+    expect(output).toContain("Named 'userMenu' export must be created with Command.userMenu");
+    expect(output).toContain("Named 'messageMenu' export must be created with Command.messageMenu");
+  });
+
+  it("rejects empty module in Command.collectRouteModule", () => {
+    const output = diagnostics.get("invalid-empty-route-module.ts") ?? "";
+
+    expect(output).toContain(
+      "Command route module must export at least one of 'default', 'userMenu', or 'messageMenu'",
+    );
+  });
+
+  it("preserves leaf pre-ack middleware requirements in AckR so outer post-ack middleware cannot erase them", () => {
+    const output = diagnostics.get("invalid-leaf-pre-ack-erased-by-outer-post-ack.ts") ?? "";
+
+    expect(output).toContain("PreAckSecret");
   });
 
   it("satisfies downstream middleware requirements in ordered left-to-right MiddlewareStack", () => {

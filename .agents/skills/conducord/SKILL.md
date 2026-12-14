@@ -80,7 +80,7 @@ export const userMenu = Command.userMenu({
 - **`Command.subcommand`**: Nested slash subcommand inside a `CommandGroup` or `SubcommandGroup` (`name` optional for file routing; excludes top-level-only metadata like `nsfw`, `contexts`, `registration`, `integrationTypes`, `defaultMemberPermissions` at compile time).
 - **`Command.userMenu` / `Command.messageMenu`**: Top-level context menus (`name` required, 1–32 chars; no `description`, `options`, or `autocomplete`; `invocation` narrows to `UserMenuInvocationValue` with `targetUser`/`targetMember` or `MessageMenuInvocationValue` with `targetMessage`).
 - **`CommandGroup.make` / `SubcommandGroup.make`**: Unified constructors accepting either inline `{ name, description, middleware?, subcommands, ... }` or `{ name, meta, subcommands }` (with `CommandGroup.meta` / `SubcommandGroup.meta` for `_group.ts` files).
-- `required: false` on any `CommandOption` types that field as Effect `Option.Option<T>` in `options` (unwrap with `Option.getOrElse` / `Option.match`; required options default to `required: true` and unwrap directly to `T`).
+- Every `CommandOption` defaults to `required: false`, typing that field as Effect `Option.Option<T>` in `options` (unwrap with `Option.getOrElse` / `Option.match`). Pass `required: true` to unwrap directly to `T`.
 - `autocomplete: true` on `string`/`integer`/`number` options requires a matching `autocomplete: { [optName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>> }`.
 
 ### Ordered `MiddlewareStack`

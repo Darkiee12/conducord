@@ -31,7 +31,7 @@ class AuditLogger extends Context.Service<
   { readonly log: (action: string) => Effect.Effect<void> }
 >()("app/AuditLogger") {}
 
-const authMiddleware = Middleware.make({
+const authMiddleware = Middleware.make<AuthContext>({
   name: "auth",
   phase: "pre-ack",
   scope: "all",
@@ -39,7 +39,7 @@ const authMiddleware = Middleware.make({
     Effect.provide(next, Layer.succeed(AuthContext, { userId: "123" })),
 });
 
-const auditMiddleware = Middleware.make({
+const auditMiddleware = Middleware.make<AuditLogger, never, AuthContext>({
   name: "audit",
   phase: "post-ack",
   scope: "execute",
@@ -84,7 +84,7 @@ import { Middleware } from "conducord";
 
 class RequestId extends Context.Service<RequestId, string>()("app/RequestId") {}
 
-export const requestIdMiddleware = Middleware.make({
+export const requestIdMiddleware = Middleware.make<RequestId>({
   name: "request-id",
   phase: "pre-ack",
   scope: "all",

@@ -1,4 +1,5 @@
 import {
+  Array as Arr,
   Context,
   Effect,
   HashMap,
@@ -29,8 +30,10 @@ import {
   type AnyMiddleware,
   type MiddlewareInput,
   type MiddlewareInputAutoProvides,
+  type MiddlewareInputAutoRequirements,
   type MiddlewareInputError,
   type MiddlewareInputPreAckProvides,
+  type MiddlewareInputPreAckRequirements,
   type MiddlewareInputProvides,
   type MiddlewareInputRequirements,
 } from "#bot/middleware";
@@ -61,7 +64,12 @@ import {
   hasTopLevelOnlyMetadata,
   normalizeCommandMetadata,
 } from "./metadata.ts";
-import { DEFAULT_TRIGGERS, matchInvocationForTriggers, type TriggerTuple } from "./triggers.ts";
+import {
+  DEFAULT_TRIGGERS,
+  matchInvocationForTriggers,
+  type InvocationForTriggers,
+  type TriggerTuple,
+} from "./triggers.ts";
 import type {
   AutocompleteHandlerContext,
   AutocompleteHandlersMap,
@@ -74,11 +82,13 @@ import type {
   CommandRouteScope,
   CommandTopLevelMetadata,
   ContextMenuTopLevelMetadata,
+  MessageMenuCommandRouteDefinition,
   MessageMenuHandlerContext,
   NormalizedCommandMetadata,
   SlashCommandHandlerContext,
   TopLevelCommandRouteDefinition,
   UnboundCommandRouteDefinition,
+  UserMenuCommandRouteDefinition,
   UserMenuHandlerContext,
 } from "./types.ts";
 
@@ -267,7 +277,8 @@ const buildCommandRoute = <
   Exclude<R | MwR, AllResponders>,
   AckR,
   Scope,
-  AutoR | MwR
+  AutoR | MwR,
+  Triggers
 > => {
   const partitioned = partitionMiddlewareByPhase<Invocation, MwE, MwR>(middleware);
   const autocompleteMiddleware = filterAutocompleteMiddleware<Invocation, MwE, MwR>(middleware);
@@ -468,6 +479,59 @@ const createSlashOrSubcommand = <
   };
 };
 
+const createContextMenuCommand = <
+  Trigger extends "user-menu" | "message-menu",
+  Policy extends AckPolicy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  E,
+  R,
+>(
+  triggers: readonly [Trigger],
+  config: CommandMetadataInput & {
+    readonly name: string;
+    readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
+    readonly middleware?: MiddlewareInput<MwE, MwR>;
+    readonly handler: (context: {
+      readonly invocation: InvocationForTriggers<readonly [Trigger]>;
+    }) => Effect.Effect<void, E, R>;
+  },
+): TopLevelCommandRouteDefinition<E | AckE | MwE, R | MwR, AckR, MwR, readonly [Trigger]> => {
+  const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
+    Option.fromUndefinedOr(config.ackPolicy),
+    "Immediate",
+  );
+
+  const middleware = resolveMiddlewareList(config.middleware);
+  const metadata = normalizeCommandMetadata(config);
+
+  return buildCommandRoute<
+    E | AckE,
+    R,
+    AckR,
+    never,
+    never,
+    MwE,
+    MwR,
+    "top-level",
+    EmptyCommandOptions,
+    readonly [Trigger]
+  >(
+    "top-level",
+    config.name,
+    "",
+    triggers,
+    emptyCompiledCommandOptions<EmptyCommandOptions>(),
+    metadata,
+    resolveAckPolicy,
+    middleware,
+    ({ invocation }) => config.handler({ invocation }),
+    Option.none(),
+  );
+};
+
 function makeSlashCommand<
   const Name extends string | undefined = undefined,
   const Desc extends string = string,
@@ -475,8 +539,8 @@ function makeSlashCommand<
   Policy extends AckPolicy = "Immediate",
   AckE = never,
   AckR = never,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
@@ -496,8 +560,9 @@ function makeSlashCommand<
     Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
     ResponderRequirementsFor<Policy>
   >,
-  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
-  Exclude<AutocompleteMapRequirements<AutoMap>, MiddlewareInputAutoProvides<Mws>>
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
+  | Exclude<AutocompleteMapRequirements<AutoMap>, MiddlewareInputAutoProvides<Mws>>
+  | MiddlewareInputAutoRequirements<Mws>
 >;
 function makeSlashCommand<
   Opts extends CommandOptionsSchema,
@@ -525,8 +590,8 @@ function makeSubcommand<
   Policy extends AckPolicy = "Immediate",
   AckE = never,
   AckR = never,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
@@ -546,8 +611,9 @@ function makeSubcommand<
     Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
     ResponderRequirementsFor<Policy>
   >,
-  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
-  Exclude<AutocompleteMapRequirements<AutoMap>, MiddlewareInputAutoProvides<Mws>>
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
+  | Exclude<AutocompleteMapRequirements<AutoMap>, MiddlewareInputAutoProvides<Mws>>
+  | MiddlewareInputAutoRequirements<Mws>
 >;
 function makeSubcommand<
   Opts extends CommandOptionsSchema,
@@ -573,20 +639,20 @@ function makeUserMenuCommand<
   Policy extends AckPolicy = "Immediate",
   AckE = never,
   AckR = never,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
 >(
   config: UserMenuOptions<Name, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
-): TopLevelCommandRouteDefinition<
+): UserMenuCommandRouteDefinition<
   E | AckE | MiddlewareInputError<Mws>,
   Exclude<
     Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
     ResponderRequirementsFor<Policy>
   >,
-  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   never
 >;
 function makeUserMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, E, R>(
@@ -596,38 +662,8 @@ function makeUserMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, E, 
     readonly middleware?: MiddlewareInput<MwE, MwR>;
     readonly handler: (context: UserMenuHandlerContext) => Effect.Effect<void, E, R>;
   },
-): TopLevelCommandRouteDefinition<E | AckE | MwE, R | MwR, AckR, MwR> {
-  const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
-    Option.fromUndefinedOr(config.ackPolicy),
-    "Immediate",
-  );
-
-  const middleware = resolveMiddlewareList(config.middleware);
-  const metadata = normalizeCommandMetadata(config);
-
-  return buildCommandRoute<
-    E | AckE,
-    R,
-    AckR,
-    never,
-    never,
-    MwE,
-    MwR,
-    "top-level",
-    EmptyCommandOptions,
-    readonly ["user-menu"]
-  >(
-    "top-level",
-    config.name,
-    "",
-    USER_MENU_TRIGGERS,
-    emptyCompiledCommandOptions<EmptyCommandOptions>(),
-    metadata,
-    resolveAckPolicy,
-    middleware,
-    ({ invocation }) => config.handler({ invocation }),
-    Option.none(),
-  );
+): UserMenuCommandRouteDefinition<E | AckE | MwE, R | MwR, AckR, MwR> {
+  return createContextMenuCommand(USER_MENU_TRIGGERS, config);
 }
 
 function makeMessageMenuCommand<
@@ -635,20 +671,20 @@ function makeMessageMenuCommand<
   Policy extends AckPolicy = "Immediate",
   AckE = never,
   AckR = never,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
 >(
   config: MessageMenuOptions<Name, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
-): TopLevelCommandRouteDefinition<
+): MessageMenuCommandRouteDefinition<
   E | AckE | MiddlewareInputError<Mws>,
   Exclude<
     Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
     ResponderRequirementsFor<Policy>
   >,
-  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   never
 >;
 function makeMessageMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, E, R>(
@@ -658,51 +694,9 @@ function makeMessageMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, 
     readonly middleware?: MiddlewareInput<MwE, MwR>;
     readonly handler: (context: MessageMenuHandlerContext) => Effect.Effect<void, E, R>;
   },
-): TopLevelCommandRouteDefinition<E | AckE | MwE, R | MwR, AckR, MwR> {
-  const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
-    Option.fromUndefinedOr(config.ackPolicy),
-    "Immediate",
-  );
-
-  const middleware = resolveMiddlewareList(config.middleware);
-  const metadata = normalizeCommandMetadata(config);
-
-  return buildCommandRoute<
-    E | AckE,
-    R,
-    AckR,
-    never,
-    never,
-    MwE,
-    MwR,
-    "top-level",
-    EmptyCommandOptions,
-    readonly ["message-menu"]
-  >(
-    "top-level",
-    config.name,
-    "",
-    MESSAGE_MENU_TRIGGERS,
-    emptyCompiledCommandOptions<EmptyCommandOptions>(),
-    metadata,
-    resolveAckPolicy,
-    middleware,
-    ({ invocation }) => config.handler({ invocation }),
-    Option.none(),
-  );
+): MessageMenuCommandRouteDefinition<E | AckE | MwE, R | MwR, AckR, MwR> {
+  return createContextMenuCommand(MESSAGE_MENU_TRIGGERS, config);
 }
-
-const bindCommandName = <
-  const Name extends string,
-  E,
-  R,
-  AckR,
-  Scope extends CommandRouteScope,
-  AutoR = never,
->(
-  route: UnboundCommandRouteDefinition<E, R, AckR, Scope, AutoR>,
-  name: Name & ValidSlashName<NoInfer<Name>>,
-): CommandRouteDefinition<E, R, AckR, Scope, AutoR> => route.bind(name);
 
 type AnyBoundCommand = CommandRouteDefinition<
   unknown,
@@ -720,18 +714,83 @@ type AnyUnboundCommand = UnboundCommandRouteDefinition<
   unknown
 >;
 
-type AnyTopLevelCommand = TopLevelCommandRouteDefinition<unknown, unknown, unknown, unknown>;
+type AnyUserMenuCommand = UserMenuCommandRouteDefinition<unknown, unknown, unknown, unknown>;
+
+type AnyMessageMenuCommand = MessageMenuCommandRouteDefinition<unknown, unknown, unknown, unknown>;
+
+const isUnboundCommandRoute = (value: unknown): value is AnyUnboundCommand =>
+  Predicate.isObject(value) &&
+  Predicate.hasProperty(value, "kind") &&
+  value.kind === "UnboundCommandRoute" &&
+  Predicate.hasProperty(value, "bind") &&
+  Predicate.isFunction(value.bind);
+
+const isCommandRoute = (value: unknown): value is AnyBoundCommand =>
+  Predicate.isObject(value) &&
+  Predicate.hasProperty(value, "kind") &&
+  value.kind === "CommandRoute" &&
+  Predicate.hasProperty(value, "triggers") &&
+  Array.isArray(value.triggers);
+
+const isContextMenuCommandRoute = <Trigger extends "user-menu" | "message-menu">(
+  value: unknown,
+  expectedTrigger: Trigger,
+): value is TopLevelCommandRouteDefinition<
+  unknown,
+  unknown,
+  unknown,
+  unknown,
+  readonly [Trigger]
+> =>
+  isCommandRoute(value) &&
+  value.scope === "top-level" &&
+  value.triggers.length === 1 &&
+  value.triggers[0] === expectedTrigger;
+
+const bindCommandName = <
+  const Name extends string,
+  E,
+  R,
+  AckR,
+  Scope extends CommandRouteScope,
+  AutoR = never,
+>(
+  route: UnboundCommandRouteDefinition<E, R, AckR, Scope, AutoR>,
+  name: Name & ValidSlashName<NoInfer<Name>>,
+): CommandRouteDefinition<E, R, AckR, Scope, AutoR> => {
+  const candidate: unknown = route;
+
+  if (!isUnboundCommandRoute(candidate)) {
+    throw new TypeError(
+      `Command.bindName expected an unbound command route created with Command.slash or Command.subcommand without a name (target name: "${name}").`,
+    );
+  }
+
+  return route.bind(name);
+};
 
 type ResolvedDefaultExport<T> =
   T extends UnboundCommandRouteDefinition<infer E, infer R, infer AckR, infer Scope, infer AutoR>
     ? CommandRouteDefinition<E, R, AckR, Scope, AutoR>
-    : T extends CommandRouteDefinition<infer E, infer R, infer AckR, infer Scope, infer AutoR>
-      ? CommandRouteDefinition<E, R, AckR, Scope, AutoR>
+    : T extends CommandRouteDefinition<
+          infer E,
+          infer R,
+          infer AckR,
+          infer Scope,
+          infer AutoR,
+          infer Triggers
+        >
+      ? CommandRouteDefinition<E, R, AckR, Scope, AutoR, Triggers>
       : never;
 
-type ResolvedContextMenuExport<T> =
-  T extends TopLevelCommandRouteDefinition<infer E, infer R, infer AckR, infer AutoR>
-    ? TopLevelCommandRouteDefinition<E, R, AckR, AutoR>
+type ResolvedUserMenuExport<T> =
+  T extends UserMenuCommandRouteDefinition<infer E, infer R, infer AckR, infer AutoR>
+    ? UserMenuCommandRouteDefinition<E, R, AckR, AutoR>
+    : never;
+
+type ResolvedMessageMenuExport<T> =
+  T extends MessageMenuCommandRouteDefinition<infer E, infer R, infer AckR, infer AutoR>
+    ? MessageMenuCommandRouteDefinition<E, R, AckR, AutoR>
     : never;
 
 type ValidateOptionalDefaultExport<Mod> = Mod extends { readonly default: infer D }
@@ -745,7 +804,7 @@ type ValidateOptionalDefaultExport<Mod> = Mod extends { readonly default: infer 
 type ValidateOptionalUserMenuExport<Mod> = Mod extends { readonly userMenu: infer U }
   ? [U] extends [undefined]
     ? unknown
-    : [U] extends [AnyTopLevelCommand | undefined]
+    : [U] extends [AnyUserMenuCommand | undefined]
       ? unknown
       : ConducordTypeError<"Named 'userMenu' export must be created with Command.userMenu">
   : unknown;
@@ -753,25 +812,27 @@ type ValidateOptionalUserMenuExport<Mod> = Mod extends { readonly userMenu: infe
 type ValidateOptionalMessageMenuExport<Mod> = Mod extends { readonly messageMenu: infer M }
   ? [M] extends [undefined]
     ? unknown
-    : [M] extends [AnyTopLevelCommand | undefined]
+    : [M] extends [AnyMessageMenuCommand | undefined]
       ? unknown
       : ConducordTypeError<"Named 'messageMenu' export must be created with Command.messageMenu">
   : unknown;
 
+type RequireAtLeastOneRouteExport<Mod> = [
+  | (Mod extends { readonly default: infer D } ? Exclude<D, undefined> : never)
+  | (Mod extends { readonly userMenu: infer U } ? Exclude<U, undefined> : never)
+  | (Mod extends { readonly messageMenu: infer M } ? Exclude<M, undefined> : never),
+] extends [never]
+  ? ConducordTypeError<"Command route module must export at least one of 'default', 'userMenu', or 'messageMenu'">
+  : unknown;
+
 export type CollectedCommandModuleEntry<Mod> =
   | (Mod extends { readonly default: infer D } ? ResolvedDefaultExport<D> : never)
-  | (Mod extends { readonly userMenu: infer U } ? ResolvedContextMenuExport<U> : never)
-  | (Mod extends { readonly messageMenu: infer M } ? ResolvedContextMenuExport<M> : never);
+  | (Mod extends { readonly userMenu: infer U } ? ResolvedUserMenuExport<U> : never)
+  | (Mod extends { readonly messageMenu: infer M } ? ResolvedMessageMenuExport<M> : never);
 
 export type CollectedContextMenuEntry<Mod> =
-  | (Mod extends { readonly userMenu: infer U } ? ResolvedContextMenuExport<U> : never)
-  | (Mod extends { readonly messageMenu: infer M } ? ResolvedContextMenuExport<M> : never);
-
-const isUnboundCommandRoute = (value: unknown): value is AnyUnboundCommand =>
-  Predicate.isObject(value) && "kind" in value && value.kind === "UnboundCommandRoute";
-
-const isCommandRoute = (value: unknown): value is AnyBoundCommand =>
-  Predicate.isObject(value) && "kind" in value && value.kind === "CommandRoute";
+  | (Mod extends { readonly userMenu: infer U } ? ResolvedUserMenuExport<U> : never)
+  | (Mod extends { readonly messageMenu: infer M } ? ResolvedMessageMenuExport<M> : never);
 
 interface CollectibleRouteModule {
   readonly default?: unknown;
@@ -779,34 +840,77 @@ interface CollectibleRouteModule {
   readonly messageMenu?: unknown;
 }
 
+const resolveDefaultExport = (
+  mod: CollectibleRouteModule,
+  name: string,
+): Option.Option<AnyBoundCommand> => {
+  if (!Object.hasOwn(mod, "default") || Predicate.isUndefined(mod.default)) {
+    return Option.none();
+  }
+
+  if (isUnboundCommandRoute(mod.default)) {
+    return Option.some(mod.default.bind(name));
+  }
+
+  if (isCommandRoute(mod.default)) {
+    return Option.some(mod.default);
+  }
+
+  throw new TypeError(
+    `Invalid "default" export in command route module for "${name}": expected a route created with Command.slash, Command.subcommand, Command.userMenu, or Command.messageMenu.`,
+  );
+};
+
+const resolveUserMenuExport = (mod: CollectibleRouteModule): Option.Option<AnyBoundCommand> => {
+  if (!Object.hasOwn(mod, "userMenu") || Predicate.isUndefined(mod.userMenu)) {
+    return Option.none();
+  }
+
+  if (isContextMenuCommandRoute(mod.userMenu, "user-menu")) {
+    return Option.some(mod.userMenu);
+  }
+
+  throw new TypeError(
+    'Invalid "userMenu" export in command route module: expected a route created with Command.userMenu.',
+  );
+};
+
+const resolveMessageMenuExport = (mod: CollectibleRouteModule): Option.Option<AnyBoundCommand> => {
+  if (!Object.hasOwn(mod, "messageMenu") || Predicate.isUndefined(mod.messageMenu)) {
+    return Option.none();
+  }
+
+  if (isContextMenuCommandRoute(mod.messageMenu, "message-menu")) {
+    return Option.some(mod.messageMenu);
+  }
+
+  throw new TypeError(
+    'Invalid "messageMenu" export in command route module: expected a route created with Command.messageMenu.',
+  );
+};
+
 function collectRouteModule<const Mod extends object, const Name extends string>(
   mod: Mod &
+    RequireAtLeastOneRouteExport<NoInfer<Mod>> &
     ValidateOptionalDefaultExport<NoInfer<Mod>> &
     ValidateOptionalUserMenuExport<NoInfer<Mod>> &
     ValidateOptionalMessageMenuExport<NoInfer<Mod>>,
   name: Name & ValidSlashName<NoInfer<Name>>,
 ): ReadonlyArray<CollectedCommandModuleEntry<Mod>>;
-
 function collectRouteModule(
   mod: CollectibleRouteModule,
   name: string,
 ): ReadonlyArray<AnyBoundCommand> {
-  const routes: Array<AnyBoundCommand> = [];
+  const routes = Arr.getSomes([
+    resolveDefaultExport(mod, name),
+    resolveUserMenuExport(mod),
+    resolveMessageMenuExport(mod),
+  ]);
 
-  if ("default" in mod) {
-    if (isUnboundCommandRoute(mod.default)) {
-      routes.push(mod.default.bind(name));
-    } else if (isCommandRoute(mod.default)) {
-      routes.push(mod.default);
-    }
-  }
-
-  if ("userMenu" in mod && isCommandRoute(mod.userMenu)) {
-    routes.push(mod.userMenu);
-  }
-
-  if ("messageMenu" in mod && isCommandRoute(mod.messageMenu)) {
-    routes.push(mod.messageMenu);
+  if (routes.length === 0) {
+    throw new TypeError(
+      `Command route module for "${name}" must export at least one of "default", "userMenu", or "messageMenu".`,
+    );
   }
 
   return routes;
@@ -818,17 +922,7 @@ function collectContextMenus<const Mod extends object>(
     ValidateOptionalMessageMenuExport<NoInfer<Mod>>,
 ): ReadonlyArray<CollectedContextMenuEntry<Mod>>;
 function collectContextMenus(mod: CollectibleRouteModule): ReadonlyArray<AnyBoundCommand> {
-  const routes: Array<AnyBoundCommand> = [];
-
-  if ("userMenu" in mod && isCommandRoute(mod.userMenu)) {
-    routes.push(mod.userMenu);
-  }
-
-  if ("messageMenu" in mod && isCommandRoute(mod.messageMenu)) {
-    routes.push(mod.messageMenu);
-  }
-
-  return routes;
+  return Arr.getSomes([resolveUserMenuExport(mod), resolveMessageMenuExport(mod)]);
 }
 
 export const Command = {

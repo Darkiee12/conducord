@@ -27,6 +27,7 @@ import {
   type MiddlewareInput,
   type MiddlewareInputError,
   type MiddlewareInputPreAckProvides,
+  type MiddlewareInputPreAckRequirements,
   type MiddlewareInputProvides,
   type MiddlewareInputRequirements,
 } from "#bot/middleware";
@@ -483,8 +484,8 @@ function makeButtonAction<
   Policy extends AckPolicy = "DeferUpdate",
   AckE = never,
   AckR = never,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
@@ -497,7 +498,7 @@ function makeButtonAction<
     ResponderRequirementsFor<Policy>
   >,
   InferActionParams<Params>,
-  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   ButtonCustomId
 >;
 function makeButtonAction<
@@ -632,8 +633,8 @@ function makeSelectAction<
   Policy extends AckPolicy = "DeferUpdate",
   AckE = never,
   AckR = never,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
@@ -646,7 +647,7 @@ function makeSelectAction<
     ResponderRequirementsFor<Policy>
   >,
   InferActionParams<Params>,
-  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   SelectCustomId<Kind>
 >;
 function makeSelectAction<
@@ -786,8 +787,8 @@ function makeModalAction<
   Policy extends AckPolicy = "DeferEphemeral",
   AckE = never,
   AckR = never,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
@@ -800,7 +801,7 @@ function makeModalAction<
     ResponderRequirementsFor<Policy>
   >,
   InferActionParams<Params>,
-  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>>,
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   Fields
 >;
 function makeModalAction<

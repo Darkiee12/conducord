@@ -27,16 +27,13 @@ const HealthGroup = RpcGroup.make(HealthRpc);
 
 export const healthPlugin = Plugin.make({
   name: "health",
-  rpcGroup: {
-    group: HealthGroup,
-    handlers: HealthGroup.toLayer({
-      healthCheck: () => Effect.succeed({ ok: true }),
-    }),
-  },
+  rpcGroup: HealthGroup,
   rawRoutes: [
     HttpRouter.route("GET", "/healthz", HttpServerResponse.text("ok")),
   ],
-  layer: Layer.empty,
+  layer: HealthGroup.toLayer({
+    healthCheck: () => Effect.succeed({ ok: true }),
+  }),
 });
 
 export const app = Conducord.make({

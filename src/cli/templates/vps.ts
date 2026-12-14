@@ -123,7 +123,7 @@ const renderVpsAgentsMd = (projectName: string): string =>
     "",
     "## Hard Invariants",
     "",
-    "1. **Default exports for routes:** Every file under `src/routes/bot/` MUST `export default` its route definition. Prefix helper files or folders with `_` to exclude them from codegen (except `_group.ts` / `_group.tsx` inside `commands/`).",
+    "1. **Route exports:** Every file under `src/routes/bot/` MUST `export default` its route definition (command files under `commands/` may also co-locate named `userMenu` and/or `messageMenu` exports, or export only those context menus). Prefix helper files or folders with `_` to exclude them from codegen (except `_group.ts` / `_group.tsx` inside `commands/`).",
     "2. **Never edit `*.gen.ts`:** Always run `bun run generate` (or `bun run dev`) to update manifests.",
     "3. **Zero `console.*`:** Use `Effect.logInfo`, `Effect.logWarn`, `Effect.logError`, or `Console.log` from `effect`.",
     "4. **No HTML tags in TSX:** `jsxImportSource` is `conducord/ui`; only render `conducord/ui` components or typed wrappers returning `UiChild`.",
