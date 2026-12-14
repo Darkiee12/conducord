@@ -178,12 +178,12 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
   readonly onError: Option.Option<(event: TaskFailureEvent) => Effect.Effect<void, never, ErrR>>;
 }): Effect.Effect<InternalTaskRuntime<TaskR, ErrR>, TaskDuplicateError | TaskScheduleError> =>
   Effect.gen(function* () {
-    const globalSemaphore = Option.isSome(options.concurrency)
-      ? Option.some(
-          yield* Semaphore.make(
-            yield* validateConcurrency("conducord/tasks", options.concurrency.value),
-          ),
-        )
+    const validatedGlobalConcurrency = Option.isSome(options.concurrency)
+      ? Option.some(yield* validateConcurrency("conducord/tasks", options.concurrency.value))
+      : Option.none<number>();
+
+    const globalSemaphore = Option.isSome(validatedGlobalConcurrency)
+      ? Option.some(yield* Semaphore.make(validatedGlobalConcurrency.value))
       : Option.none<Semaphore.Semaphore>();
 
     if (Option.isSome(options.defaultRetry)) {
@@ -192,6 +192,8 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
 
     const taskMap = new Map<string, AnyTaskDefinition<TaskR>>();
     const taskSemaphores = new Map<string, Semaphore.Semaphore>();
+    let taskConcurrencySum = 0;
+    let hasTaskConcurrency = false;
 
     for (const task of options.tasks) {
       if (taskMap.has(task.name)) {
@@ -209,10 +211,18 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
       if (Option.isSome(task.concurrency)) {
         const permits = yield* validateConcurrency(task.name, task.concurrency.value);
         taskSemaphores.set(task.name, yield* Semaphore.make(permits));
+        taskConcurrencySum += permits;
+        hasTaskConcurrency = true;
       }
 
       taskMap.set(task.name, task);
     }
+
+    const driverConcurrency: Option.Option<number> = Option.isSome(validatedGlobalConcurrency)
+      ? validatedGlobalConcurrency
+      : hasTaskConcurrency
+        ? Option.some(taskConcurrencySum)
+        : Option.none<number>();
 
     const startedRef = yield* Ref.make(false);
     const contextRef = yield* Ref.make<Option.Option<Context.Context<TaskR | ErrR>>>(Option.none());
@@ -374,7 +384,11 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
         const runner: TaskExecutionHandler = (execution) =>
           executeSingleAttempt(execution, Option.some(ctx));
 
-        yield* options.driver.start(runner).pipe(Scope.provide(options.scope));
+        const startEffect = Option.isSome(driverConcurrency)
+          ? options.driver.start(runner, { concurrency: driverConcurrency.value })
+          : options.driver.start(runner);
+
+        yield* startEffect.pipe(Scope.provide(options.scope));
       });
 
     const ensureRegistered = (

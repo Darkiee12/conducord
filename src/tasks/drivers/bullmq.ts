@@ -225,7 +225,10 @@ const resolveQueueOptions = (
   return base;
 };
 
-const resolveWorkerOptions = (options: BullMQTaskDriverOptions): WorkerOptions => {
+const resolveWorkerOptions = (
+  options: BullMQTaskDriverOptions,
+  startConcurrency: number | undefined,
+): WorkerOptions => {
   const base: WorkerOptions = Predicate.isNotUndefined(options.workerOptions)
     ? {
         ...options.workerOptions,
@@ -235,11 +238,15 @@ const resolveWorkerOptions = (options: BullMQTaskDriverOptions): WorkerOptions =
         connection: options.connection,
       };
 
-  if (Predicate.isNotUndefined(options.prefix)) {
-    return { ...base, prefix: options.prefix };
+  const withPrefix: WorkerOptions = Predicate.isNotUndefined(options.prefix)
+    ? { ...base, prefix: options.prefix }
+    : base;
+
+  if (Predicate.isUndefined(withPrefix.concurrency) && Predicate.isNotUndefined(startConcurrency)) {
+    return { ...withPrefix, concurrency: startConcurrency };
   }
 
-  return base;
+  return withPrefix;
 };
 
 const buildBullMQDriver = (options: BullMQTaskDriverOptions) =>
@@ -256,7 +263,6 @@ const buildBullMQDriver = (options: BullMQTaskDriverOptions) =>
       resolvedDefaultJobOptions;
 
     const queueOptions = resolveQueueOptions(options, resolvedDefaultJobOptions);
-    const workerOptions = resolveWorkerOptions(options);
     const createQueue = options.createQueue ?? defaultCreateQueue;
     const createWorker = options.createWorker ?? defaultCreateWorker;
 
@@ -388,8 +394,9 @@ const buildBullMQDriver = (options: BullMQTaskDriverOptions) =>
         yield* tryBullMQ("cancel", () => queue.removeJobScheduler(jobId));
       });
 
-    const start: TaskDriverService["start"] = (handler) =>
+    const start: TaskDriverService["start"] = (handler, startOptions) =>
       Effect.gen(function* () {
+        const workerOptions = resolveWorkerOptions(options, startOptions?.concurrency);
         const services = yield* Effect.context<never>();
         const runPromiseExit = Effect.runPromiseExitWith(services);
 

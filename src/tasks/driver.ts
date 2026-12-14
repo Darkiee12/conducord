@@ -47,11 +47,16 @@ export type TaskExecutionHandler = (
   execution: TaskDriverExecution,
 ) => Effect.Effect<TaskExecutionOutcome, TaskExecutionError, never>;
 
+export interface TaskDriverStartOptions {
+  readonly concurrency?: number | undefined;
+}
+
 export interface TaskDriverService {
   readonly enqueue: (job: TaskDriverJob) => Effect.Effect<TaskJobId, TaskDriverError>;
   readonly cancel: (jobId: TaskJobId) => Effect.Effect<void, TaskDriverError>;
   readonly start: (
     handler: TaskExecutionHandler,
+    options?: TaskDriverStartOptions,
   ) => Effect.Effect<void, TaskDriverError, Scope.Scope>;
   readonly list?: Effect.Effect<ReadonlyArray<ScheduledTaskInfo>, TaskDriverError>;
 }

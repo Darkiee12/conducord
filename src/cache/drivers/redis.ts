@@ -1,4 +1,4 @@
-import { Clock, Effect, Layer, Option, Predicate, Record as EffectRecord, Schema } from "effect";
+import { Effect, Layer, Option, Predicate, Record as EffectRecord, Schema } from "effect";
 import { CacheStoreError, type CacheStoreOperation } from "#cache/errors";
 import { CacheStore, type CacheStoreService, deduplicateStrings } from "#cache/store";
 
@@ -14,6 +14,7 @@ export interface RedisCacheClient {
   ) => Promise<RedisCommandReply>;
   readonly del: (...keys: ReadonlyArray<string>) => Promise<RedisCommandReply>;
   readonly mget?: (...keys: ReadonlyArray<string>) => Promise<ReadonlyArray<string | null>>;
+  readonly incr?: (key: string) => Promise<number>;
 }
 
 export interface RedisCacheDriverOptions {
@@ -62,7 +63,6 @@ export const makeRedisCacheStore = (
 ): Effect.Effect<CacheStoreService> =>
   Effect.sync(() => {
     const keyPrefix = options?.keyPrefix ?? DEFAULT_REDIS_KEY_PREFIX;
-    let epochSequence = 0;
 
     const readTagEpochs = (
       tags: ReadonlyArray<string>,
@@ -203,16 +203,23 @@ export const makeRedisCacheStore = (
           Effect.asVoid,
         ),
 
-      invalidateTag: (tag) =>
-        Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis;
-          epochSequence += 1;
-          const epoch = `${String(now)}-${String(epochSequence)}`;
+      invalidateTag: (tag) => {
+        const tagKey = formatTagKey(keyPrefix, tag);
+        const incr = client.incr;
 
-          yield* runRedis("invalidateTag", Option.some(tag), () =>
-            client.set(formatTagKey(keyPrefix, tag), epoch),
+        if (incr !== undefined) {
+          return runRedis("invalidateTag", Option.some(tag), () => incr(tagKey)).pipe(
+            Effect.asVoid,
           );
-        }),
+        }
+
+        return Effect.sync(() => crypto.randomUUID()).pipe(
+          Effect.flatMap((epoch) =>
+            runRedis("invalidateTag", Option.some(tag), () => client.set(tagKey, epoch)),
+          ),
+          Effect.asVoid,
+        );
+      },
     };
 
     return store;
