@@ -5,11 +5,54 @@ on:
     branches:
       - master
       - "feat/**"
+    paths-ignore:
+      - "website/**"
+      - "docs/**"
+      - "README.md"
+      - "CHANGELOG.md"
+      - "CONTRIBUTING.md"
+      - "LICENSE"
+      - "context7.json"
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Check changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          FILES=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" --jq '.[].filename')
+          if echo "$FILES" | grep -Evq '^(website/|docs/|README\.md$|CHANGELOG\.md$|CONTRIBUTING\.md$|LICENSE$|context7\.json$)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   validate:
     name: Bun (JSC) — validate
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +74,8 @@ jobs:
 
   node:
     name: Node ${{ matrix.node }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -59,6 +104,8 @@ jobs:
 
   deno:
     name: Deno 2
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -83,6 +130,8 @@ jobs:
 
   workerd:
     name: Cloudflare Workers (workerd)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -131,3 +180,24 @@ jobs:
               await mf.dispose();
             }
           '
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [changes, validate, node, deno, workerd]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify CI status
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          NODE_RESULT: ${{ needs.node.result }}
+          DENO_RESULT: ${{ needs.deno.result }}
+          WORKERD_RESULT: ${{ needs.workerd.result }}
+        run: |
+          for r in "$CHANGES_RESULT" "$VALIDATE_RESULT" "$NODE_RESULT" "$DENO_RESULT" "$WORKERD_RESULT"; do
+            if [ "$r" != "success" ] && [ "$r" != "skipped" ]; then
+              echo "CI failed: changes=$CHANGES_RESULT validate=$VALIDATE_RESULT node=$NODE_RESULT deno=$DENO_RESULT workerd=$WORKERD_RESULT"
+              exit 1
+            fi
+          done
