@@ -1,7 +1,8 @@
-import { Layer, Option } from "effect";
+import { type Effect, Layer, Option, Schema } from "effect";
 import type { HttpRouter } from "effect/http";
 import type { Rpc, RpcGroup } from "effect/rpc";
 import type { Invocation } from "#bot/invocation";
+import type { IngressInterceptor } from "#bot/lifecycle";
 import type { ConducordTypeError } from "#bot/metadata";
 import {
   resolveMiddlewareList,
@@ -29,6 +30,16 @@ export type PluginMiddlewareTuple<MwE = never, MwR = never> = MiddlewareInput<Mw
 
 export type { DisallowRespondersInMiddleware };
 
+export const PluginDaemonStartPhase = Schema.Literals(["boot", "ready"]);
+
+export type PluginDaemonStartPhase = typeof PluginDaemonStartPhase.Type;
+
+export interface PluginDaemon<E = never, R = never> {
+  readonly name: string;
+  readonly startAfter: PluginDaemonStartPhase;
+  readonly run: Effect.Effect<void, E, R>;
+}
+
 export interface PluginRpcGroup extends RpcGroup.Any {
   readonly requests: ReadonlyMap<string, Rpc.Any>;
 }
@@ -48,6 +59,9 @@ export interface PluginSpec {
   readonly autoMwProvides: unknown;
   readonly httpE: unknown;
   readonly httpR: unknown;
+  readonly daemonE: unknown;
+  readonly daemonR: unknown;
+  readonly ingressR: unknown;
 }
 
 export interface EmptyPluginSpec extends PluginSpec {
@@ -65,6 +79,9 @@ export interface EmptyPluginSpec extends PluginSpec {
   readonly autoMwProvides: never;
   readonly httpE: never;
   readonly httpR: never;
+  readonly daemonE: never;
+  readonly daemonR: never;
+  readonly ingressR: never;
 }
 
 export interface AnyPluginSpec extends PluginSpec {
@@ -89,6 +106,9 @@ export interface PluginMakeOptions<
   Rpcs extends Rpc.Any = never,
   RawE = never,
   RawR = never,
+  DaemonE = never,
+  DaemonR = never,
+  IngressR = never,
 > {
   readonly name: Name;
   readonly routes?: Routes & ValidatePluginRoutes<NoInfer<Routes>>;
@@ -96,6 +116,8 @@ export interface PluginMakeOptions<
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly rpcGroup?: RpcGroup.RpcGroup<Rpcs>;
   readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
+  readonly daemons?: ReadonlyArray<PluginDaemon<DaemonE, DaemonR>>;
+  readonly ingressInterceptors?: ReadonlyArray<IngressInterceptor<IngressR>>;
 }
 
 export interface PluginDefinition<
@@ -115,6 +137,8 @@ export interface PluginDefinition<
   readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, Spec["mwE"], Spec["mwR"]>>;
   readonly rpcGroup: Option.Option<PluginRpcGroup>;
   readonly rawRoutes: ReadonlyArray<HttpRouter.Route<Spec["httpE"], Spec["httpR"]>>;
+  readonly daemons: ReadonlyArray<PluginDaemon<Spec["daemonE"], Spec["daemonR"]>>;
+  readonly ingressInterceptors: ReadonlyArray<IngressInterceptor<Spec["ingressR"]>>;
 }
 
 export type AnyPlugin = PluginDefinition<string, AnyPluginSpec>;
@@ -150,9 +174,19 @@ export type PluginHttpE<P> = PluginSpecOf<P, "httpE">;
 
 export type PluginHttpR<P> = PluginSpecOf<P, "httpR">;
 
+export type PluginDaemonE<P> = PluginSpecOf<P, "daemonE">;
+
+export type PluginDaemonR<P> = PluginSpecOf<P, "daemonR">;
+
+export type PluginIngressR<P> = PluginSpecOf<P, "ingressR">;
+
 const EMPTY_ROUTES: ReadonlyArray<AnyBotRoute<never, never, never, never>> = [];
 
 const EMPTY_RAW_ROUTES: ReadonlyArray<HttpRouter.Route<never, never>> = [];
+
+const EMPTY_DAEMONS: ReadonlyArray<PluginDaemon<never, never>> = [];
+
+const EMPTY_INGRESS_INTERCEPTORS: ReadonlyArray<IngressInterceptor<never>> = [];
 
 function makePlugin<
   const Name extends string,
@@ -166,6 +200,9 @@ function makePlugin<
   Rpcs extends Rpc.Any = never,
   RawE = never,
   RawR = never,
+  DaemonE = never,
+  DaemonR = never,
+  IngressR = never,
 >(
   options: PluginMakeOptions<
     Name,
@@ -178,7 +215,10 @@ function makePlugin<
     Mws,
     Rpcs,
     RawE,
-    RawR
+    RawR,
+    DaemonE,
+    DaemonR,
+    IngressR
   >,
 ): PluginDefinition<
   Name,
@@ -197,6 +237,9 @@ function makePlugin<
     readonly autoMwProvides: MiddlewareInputAutoProvides<Mws>;
     readonly httpE: RawE;
     readonly httpR: RawR;
+    readonly daemonE: DaemonE;
+    readonly daemonR: DaemonR;
+    readonly ingressR: IngressR;
   }
 >;
 function makePlugin<
@@ -213,6 +256,9 @@ function makePlugin<
   Rpcs extends Rpc.Any = never,
   RawE = never,
   RawR = never,
+  DaemonE = never,
+  DaemonR = never,
+  IngressR = never,
 >(
   options: PluginMakeOptions<
     Name,
@@ -225,7 +271,10 @@ function makePlugin<
     Mws,
     Rpcs,
     RawE,
-    RawR
+    RawR,
+    DaemonE,
+    DaemonR,
+    IngressR
   >,
 ): PluginDefinition<
   Name,
@@ -244,6 +293,9 @@ function makePlugin<
     readonly autoMwProvides: MiddlewareInputAutoProvides<Mws>;
     readonly httpE: RawE;
     readonly httpR: RawR;
+    readonly daemonE: DaemonE;
+    readonly daemonR: DaemonR;
+    readonly ingressR: IngressR;
   }
 > {
   const routes: ReadonlyArray<AnyBotRoute<RouteE, RouteR, RouteAckR, RouteAutoR>> =
@@ -258,6 +310,11 @@ function makePlugin<
   const rawRoutes: ReadonlyArray<HttpRouter.Route<RawE, RawR>> =
     options.rawRoutes ?? EMPTY_RAW_ROUTES;
 
+  const daemons: ReadonlyArray<PluginDaemon<DaemonE, DaemonR>> = options.daemons ?? EMPTY_DAEMONS;
+
+  const ingressInterceptors: ReadonlyArray<IngressInterceptor<IngressR>> =
+    options.ingressInterceptors ?? EMPTY_INGRESS_INTERCEPTORS;
+
   return {
     [PluginTypeId]: {},
     kind: "Plugin",
@@ -267,6 +324,8 @@ function makePlugin<
     middleware,
     rpcGroup,
     rawRoutes,
+    daemons,
+    ingressInterceptors,
   };
 }
 
