@@ -30,7 +30,7 @@ const app = Conducord.make({
 
 ### Redis Driver
 
-`CacheDriver.redis` accepts any Redis client matching `RedisCacheClient` (`get`, `set`, `del`, and optional `mget`), such as `ioredis` or Upstash Redis:
+`CacheDriver.redis` accepts any Redis client matching `RedisCacheClient` (`get`, `set`, `del`, and optional `mget` / `incr`), such as `ioredis` or Upstash Redis. When `incr` is provided, tag invalidation uses atomic `INCR` tag-epoch counters:
 
 ```ts
 import Redis from "ioredis";

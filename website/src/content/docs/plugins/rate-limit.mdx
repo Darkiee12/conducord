@@ -1,9 +1,9 @@
 ---
 title: Rate Limiting
-description: Enforce scoped interaction cooldowns, per-route rules, role/user overrides, and bypass policies with conducord/rate-limit.
+description: Enforce scoped interaction cooldowns, Redis-backed distributed limits, and HTTP/RPC rate limiting with conducord/rate-limit.
 ---
 
-`conducord/rate-limit` provides `"pre-ack"` interaction rate limiting backed by a pluggable `RateLimitStore` (in-memory by default, or any custom/Redis store). Denied requests fail with `GuardError` (`retryAfterMs` included) and default to an ephemeral reply.
+`conducord/rate-limit` provides `"pre-ack"` interaction rate limiting and HTTP/RPC rate-limiting middleware backed by a pluggable `RateLimitStore` (`RateLimitStore.memory`, `RateLimitStore.redis`, or any custom store). Denied interactions fail with `GuardError` (`retryAfterMs` included) and default to an ephemeral reply.
 
 ## Global Plugin Setup (`RateLimitPlugin`)
 
@@ -61,8 +61,28 @@ const app = Conducord.make({
 
 ### Other `RateLimitPlugin` Constructors
 
-- `RateLimitPlugin.storeOnly({ store? })` — provides `RateLimitStore` without global middleware (for opting in per route with `RateLimit.guard`).
+- `RateLimitPlugin.storeOnly({ store? })` — provides `RateLimitStore` without global middleware (for opting in per route with `RateLimit.guard`, `RateLimit.check`, or `RateLimit.httpMiddleware`).
 - `RateLimitPlugin.withExternalStore(options)` — attaches global middleware when `RateLimitStore` is already provided by your `appLayer`.
+
+## Redis Store (`RateLimitStore.redis`)
+
+For multi-instance or edge deployments, use `RateLimitStore.redis(client, options?)` with any client matching `RedisRateLimitClient` (`incr`, `pexpire`, `pttl`, `get`, `del`, and optional `eval`):
+
+```ts
+import Redis from "ioredis";
+import { RateLimitPlugin, RateLimitStore } from "conducord/rate-limit";
+
+const redis = new Redis(process.env.REDIS_URL);
+
+const rateLimitPlugin = RateLimitPlugin.make({
+  store: RateLimitStore.redis(redis, {
+    keyPrefix: "mybot:rl",
+  }),
+  defaultPolicy: { window: "10 seconds", limit: 3 },
+});
+```
+
+When `client.eval` is available, `RateLimitStore.redis` runs an atomic fixed-window Lua `EVAL` script (`INCR` + `PEXPIRE` + `PTTL` in one round-trip). If `eval` is omitted (such as on restricted REST Redis clients), it automatically uses a safe `INCR` / `PEXPIRE` / `PTTL` fallback that repairs missing TTLs.
 
 ## Per-Route Rate Limit Guard (`RateLimit.guard`)
 
@@ -85,6 +105,63 @@ export default Command.slash({
   handler: () =>
     InitialResponder.replyUi(<Message content="Query complete!" ephemeral />),
 });
+```
+
+## HTTP & Direct Rate Limiting
+
+Use `RateLimit.httpMiddleware`, `RateLimit.check`, `RateLimit.headers`, and `extractHttpClientKey` to enforce limits on `HttpEdge` RPC and raw HTTP routes or inside custom Effect services.
+
+### HTTP Middleware (`RateLimit.httpMiddleware`)
+
+Pass `RateLimit.httpMiddleware` to `HttpEdge.fromApp` or `HttpEdge.httpFromApp` via `middleware`:
+
+```ts
+import { HttpEdge } from "conducord/http";
+import { RateLimit } from "conducord/rate-limit";
+
+const http = HttpEdge.httpFromApp(builtApp, {
+  middleware: RateLimit.httpMiddleware({
+    window: "1 minute",
+    limit: 60,
+    trustProxy: "cloudflare",
+    onStoreError: "fail-open",
+    includeHeaders: true,
+  }),
+});
+```
+
+By default, `RateLimit.httpMiddleware` returns `429 Too Many Requests` with standard rate-limit headers (`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` when limited), attaches remaining quota headers to allowed responses (`includeHeaders: true`), and returns `503` if `onStoreError: "fail-closed"` is set. You can also supply a custom `keyResolver` or `onLimited` response builder.
+
+### Proxy Trust (`HttpProxyTrust` & `extractHttpClientKey`)
+
+Client IP extraction via `extractHttpClientKey(request, options?)` is **secure by default**: `trustProxy` defaults to `"none"`, which only reads `request.remoteAddress` and ignores spoofable proxy headers unless explicitly opted in.
+
+| `trustProxy` (`HttpProxyTrust`) | Header / Source Used | Notes |
+| --- | --- | --- |
+| `"none"` *(default)* | `request.remoteAddress` | Ignores proxy headers to prevent IP spoofing. |
+| `"cloudflare"` | `CF-Connecting-IP` (falls back to `remoteAddress`) | Use behind Cloudflare Workers / Cloudflare proxy. |
+| `"x-forwarded-for"` | `X-Forwarded-For` (falls back to `remoteAddress`) | Selects the entry `trustedProxyHops` hops from the right (default `1`). |
+| `"x-real-ip"` | `X-Real-IP` (falls back to `remoteAddress`) | Use behind Nginx or a single trusted reverse proxy setting `X-Real-IP`. |
+
+### Direct Checks & Headers (`RateLimit.check` / `RateLimit.headers`)
+
+Check an arbitrary key directly against `RateLimitStore` and format response headers:
+
+```ts
+import { Effect } from "effect";
+import { RateLimit, RateLimitResult } from "conducord/rate-limit";
+
+const result = yield* RateLimit.check(`user:${userId}`, {
+  window: "1 minute",
+  limit: 10,
+  keyPrefix: "api:export",
+});
+
+const headers = RateLimit.headers(result);
+
+if (RateLimitResult.$is("Limited")(result)) {
+  // handle result.retryAfterMs
+}
 ```
 
 ## Policy Options Reference

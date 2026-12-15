@@ -1,6 +1,6 @@
 ---
 name: conducord
-description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, segmented Command constructors & co-located context menus, ordered MiddlewareStack, Discord JSX UI & Modal V2, typed Actions & ActionLinks, Plugins (cache, rate-limit, tasks, prefix), and VPS Gateway or Cloudflare Worker runtimes.
+description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, segmented Command constructors & co-located context menus, ordered MiddlewareStack, Discord JSX UI & Modal V2, typed Actions & ActionLinks, Plugins (cache, rate-limit, tasks, prefix), lifecycle daemons & ingress interceptors, and VPS Gateway or Cloudflare Worker runtimes.
 ---
 
 # Conducord Agent Skill
@@ -130,14 +130,17 @@ export const AppStateLive = Layer.sync(AppState, () => ({ count: Effect.succeed(
 - `DiscordRest.layerFetch(Redacted.make(token))` from `"effecord/rest"` (for REST calls inside Cloudflare Workers).
 
 ### AckPolicy -> Responder Mapping
-- `"Immediate"` -> `InitialResponder` (`reply`, `replyUi`, `modal`, `modalUi`), `UpdateResponder` (`update`, `updateUi`, on components/component-triggered modals), `FollowupResponder` (`followup`, `followupUi`).
-- `"Defer" | "DeferEphemeral" | "DeferUpdate"` -> `DeferredResponder` (`editReply`, `editReplyUi`), `FollowupResponder` (`followup`, `followupUi`).
+- `"Immediate"` -> `InitialResponder` (`reply`, `replyUi`, `modal`, `modalUi`), `UpdateResponder` (`update`, `updateUi`, on components/component-triggered modals), `FollowupResponder`.
+- `"Defer" | "DeferEphemeral" | "DeferUpdate"` -> `DeferredResponder` and `FollowupResponder`:
+  - `DeferredResponder`: `editReply` / `editReplyUi` (return `Message`), `getOriginal(options?)` (returns `Message`), and `deleteReply` (lazy `Effect` property: `yield* deferred.deleteReply`).
+  - `FollowupResponder`: `followup` / `followupUi` / `editFollowup` / `editFollowupUi` / `getFollowup` (return `Message`), and `deleteFollowup(messageId, options?)`.
 
-### `Conducord.make` & Runtimes
-- `Conducord.make({ routes: botRoutes, plugins?, middleware?, commandDefaults?, defaultAllowedMentions?, validateUi?, appLayer, onError? })` accepts heterogeneous route tuples/arrays directly (mixes `Immediate`, `Defer*`, commands, actions, events, and distinct `E`/`R` unions automatically).
+### `Conducord.make`, Lifecycle & Runtimes
+- `Conducord.make({ routes: botRoutes, plugins?, middleware?, ingressInterceptors?, rpcGroup?, rpcGroups?, rawRoutes?, commandDefaults?, defaultAllowedMentions?, validateUi?, appLayer, onError? })` accepts heterogeneous route tuples/arrays directly, composes `plugins` layers left-to-right via `Layer.provideMerge` (so later plugins can depend on `appLayer` or earlier plugins), and validates top-level `rpcGroup`/`rpcGroups`/`rawRoutes` collisions eagerly.
+- `IngressInterceptor` (`{ name?, onInteraction?, onGatewayEvent? }`) returns `IngressDecision` (`Allow`/`Deny`, helpers `allow`, `deny`, `denyEphemeral`, `denyRaw`) with `IngressDenyResponse` (`Default`/`Ephemeral`/`Raw`), supported on `Conducord.make`, `Plugin.make`, `InteractionDispatcher.make`, and `BotRunner.make`.
 - `onError: ({ cause, traceId, interaction, routeKey, invocation, locale, guildLocale }) => Effect<InteractionResponseInput>`.
-- **Worker**: `export default WorkerHandler.make(Effect.runSync(app), { publicKey: (env) => env.DISCORD_PUBLIC_KEY, requestLayer: (_req, env) => Layer.succeed(EnvBindings, env) })` (or `HttpEdge.fromApp` from `conducord/http` when combining interactions + RPC + raw HTTP routes).
-- **VPS**: `const runner = BotRunner.make(yield* app); yield* Effect.promise(() => DiscordClient.run(runner.start, { eventTypes: runner.requiredGatewayEvents }))`.
+- **Worker / HTTP Edge**: `export default WorkerHandler.make(Effect.runSync(app), { publicKey: (env) => env.DISCORD_PUBLIC_KEY, requestLayer: (_req, env) => Layer.succeed(EnvBindings, env) })`, `HttpEdge.fromApp(app, { publicKey, middleware?, requestLayer?, requestContext?, ... })` (interactions + RPC + raw HTTP), or `HttpEdge.httpFromApp(app, { rpcPath?, middleware?, memoMap? })` (standalone HTTP/RPC without interaction verification).
+- **VPS**: `const runner = BotRunner.make(yield* app, { eventsOnly?, interactionConcurrency?, eventConcurrency?, shutdownDrainTimeout?, memoMap? }); yield* Effect.promise(() => DiscordClient.run(runner.start, { eventTypes: runner.requiredGatewayEvents }))`. `runner.requiredGatewayEvents` always includes `"Ready"`, completing `ReadinessGate` (`await`/`complete`) and unblocking `Plugin.make({ daemons })` with `startAfter: "ready"` (vs `"boot"`).
 
 ## 4. Reference Routing Map
 

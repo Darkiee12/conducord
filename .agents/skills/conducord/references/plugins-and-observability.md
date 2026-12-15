@@ -35,20 +35,36 @@ yield* Cache.invalidateTag(`guild:${guildId}`);
 ## `conducord/rate-limit` (Edge-Safe)
 
 ```ts
-import { RateLimit, RateLimitPlugin, RateLimitStore } from "conducord/rate-limit";
+import {
+  RateLimit,
+  RateLimitPlugin,
+  RateLimitStore,
+  extractHttpClientKey,
+} from "conducord/rate-limit";
 
 const rateLimitPlugin = RateLimitPlugin.make({
-  store: RateLimitStore.memory(),
+  // Memory store or Redis store (atomic Lua EVAL when client.eval is provided,
+  // with safe INCR/PEXPIRE/PTTL fallback otherwise):
+  store: RateLimitStore.memory(), // or RateLimitStore.redis(redisClient, { keyPrefix: "bot:rl" })
 });
 
-// Per-route middleware (pre-ack, fails with GuardError):
+// Per-route Discord middleware (pre-ack, fails with GuardError):
 const guard = RateLimit.guard({
   name: "expensive-op",
   scope: "user", // "guild-user" | "user" | "channel" | "channel-user" | "guild" | "global"
   limit: 3,
   window: "30 seconds",
 });
+
+// HTTP edge middleware (secure-by-default trustProxy: "none"):
+const httpLimit = RateLimit.httpMiddleware({
+  limit: 60,
+  window: "1 minute",
+  trustProxy: "cloudflare", // "none" | "cloudflare" | "x-forwarded-for" | "x-real-ip"
+  // trustedProxyHops: 1, // used when trustProxy === "x-forwarded-for"
+});
 ```
+- Low-level helpers: `RateLimit.check(key, { window, limit?, keyPrefix? })` returns `RateLimitResult`, `RateLimit.headers(result)` formats `X-RateLimit-*` / `Retry-After` headers, and `extractHttpClientKey(request, { trustProxy?, trustedProxyHops? })` extracts client IPs using `HttpProxyTrust` (`"none"` default uses `request.remoteAddress` only).
 
 ## `conducord/tasks` (Edge-Safe) & `conducord/tasks/bullmq` (Node/Bun)
 
@@ -77,6 +93,7 @@ yield* scheduler.schedule(
   TaskSchedule.Once({ runAt: new Date(Date.now() + 60_000) }),
 );
 ```
+- Custom `TaskDriver` implementations receive `TaskDriverStartOptions.concurrency` as `Option.Option<number>`.
 
 ## `conducord/prefix` (Gateway / VPS Only)
 
@@ -143,6 +160,14 @@ const obsLayer = Observability.layer({
 
 ## Custom Plugins, `conducord/http` & `conducord/client`
 
-- `Plugin.make({ name, routes?, layer?, middleware?, rpcGroup?, rawRoutes? })` — use `Layer.scoped` + `Effect.acquireRelease` for resource cleanup.
-- `HttpEdge.fromApp(builtApp, { publicKey, ... })` (from `conducord/http`) mounts Discord interactions (`/interactions`), plugin RPC groups (`/api/rpc`), and `rawRoutes` on one shared `Layer.MemoMap`.
-- `Client.make<RpcContract>({ url })` (from `conducord/client`) provides a zero-Effect browser JSON-RPC client.
+- `Plugin.make({ name, routes?, layer?, middleware?, rpcGroup?, rawRoutes?, daemons?, ingressInterceptors? })`:
+  - Use `Layer.scoped` + `Effect.acquireRelease` for resource cleanup.
+  - `daemons`: `ReadonlyArray<{ name, startAfter: "boot" | "ready", run }>` forked by `BotRunner` (`"ready"` waits on `ReadinessGate.await`).
+  - `Conducord.make({ plugins })` composes plugin layers sequentially left-to-right via `Layer.provideMerge` so later plugins can depend on services from `appLayer` or earlier plugins.
+- `Conducord.make` also accepts top-level `rpcGroup`, `rpcGroups`, `rawRoutes`, and `ingressInterceptors`.
+- `HttpEdge.fromApp(builtApp, { publicKey, interactionsPath?, rpcPath?, middleware?, requestLayer?, requestContext?, memoMap? })` (from `conducord/http`) mounts Discord interactions (`/interactions`), app/plugin RPC groups (`/api/rpc`), and `rawRoutes` on one shared `Layer.MemoMap`.
+- `HttpEdge.httpFromApp(builtApp, { rpcPath?, middleware?, memoMap? })` serves app/plugin RPC groups and `rawRoutes` standalone without Discord interaction verification.
+- `conducord/client` (zero Effect runtime):
+  - `Client.make<RpcContract>({ url, fetch?, headers?, getTraceparent?, credentials?, timeoutMs? })`
+  - `Client.fromRequest<RpcContract>(request, options)` forwards `cookie`, `authorization`, and `traceparent` headers for SSR.
+  - `Client.withOptions(client, { signal?, timeoutMs?, headers? })` derives a scoped proxy; individual RPC calls with payloads also accept `ClientCallOptions` (`{ signal?, timeoutMs?, headers? }`).
