@@ -98,6 +98,7 @@ export {
 export {
   ConducordMetrics,
   IngressDecision,
+  IngressDenyResponse,
   InteractionDispatcher,
   type DispatcherOptions,
   type ErrorFormatter,
@@ -211,7 +212,7 @@ export {
   type PluginDaemon,
   type PluginDaemonE,
   type PluginDaemonR,
-  type PluginDaemonStartPhase,
+  PluginDaemonStartPhase,
   type PluginDefinition,
   type PluginHttpE,
   type PluginHttpR,

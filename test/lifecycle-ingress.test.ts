@@ -407,10 +407,10 @@ describe("IngressInterceptor", () => {
             interaction.type !== InteractionType.enums.Ping &&
             interaction.user?.id === BigInt(policy.blockedUserId)
           ) {
-            return IngressDecision.Deny({ response: "Blocked by ingress policy." });
+            return IngressDecision.denyEphemeral("Blocked by ingress policy.");
           }
 
-          return IngressDecision.Allow({ annotations: { tenant: policy.tenant } });
+          return IngressDecision.allow({ tenant: policy.tenant });
         }),
     };
 
@@ -494,8 +494,7 @@ describe("IngressInterceptor", () => {
       ingressInterceptors: [
         {
           name: "plugin-tagger",
-          onInteraction: () =>
-            Effect.succeed(IngressDecision.Allow({ annotations: { source: "plugin" } })),
+          onInteraction: () => Effect.succeed(IngressDecision.allow({ source: "plugin" })),
         },
       ],
     });
@@ -508,8 +507,7 @@ describe("IngressInterceptor", () => {
         ingressInterceptors: [
           {
             name: "app-tagger",
-            onInteraction: () =>
-              Effect.succeed(IngressDecision.Allow({ annotations: { env: "test" } })),
+            onInteraction: () => Effect.succeed(IngressDecision.allow({ env: "test" })),
           },
         ],
       }),
@@ -570,10 +568,10 @@ describe("IngressInterceptor", () => {
       name: "message-filter",
       onGatewayEvent: (event) => {
         if (Predicate.isTagged(event, "MessageCreate") && event.data.content === "drop-me") {
-          return Effect.succeed(IngressDecision.Deny({}));
+          return Effect.succeed(IngressDecision.deny());
         }
 
-        return Effect.succeed(IngressDecision.Allow({ annotations: { ingress_checked: true } }));
+        return Effect.succeed(IngressDecision.allow({ ingress_checked: true }));
       },
     };
 

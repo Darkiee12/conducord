@@ -1,4 +1,4 @@
-import { type Effect, Layer, Option } from "effect";
+import { type Effect, Layer, Option, Schema } from "effect";
 import type { HttpRouter } from "effect/http";
 import type { Rpc, RpcGroup } from "effect/rpc";
 import type { Invocation } from "#bot/invocation";
@@ -30,7 +30,9 @@ export type PluginMiddlewareTuple<MwE = never, MwR = never> = MiddlewareInput<Mw
 
 export type { DisallowRespondersInMiddleware };
 
-export type PluginDaemonStartPhase = "boot" | "ready";
+export const PluginDaemonStartPhase = Schema.Literals(["boot", "ready"]);
+
+export type PluginDaemonStartPhase = typeof PluginDaemonStartPhase.Type;
 
 export interface PluginDaemon<E = never, R = never> {
   readonly name: string;

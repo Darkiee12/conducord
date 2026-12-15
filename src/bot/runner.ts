@@ -11,6 +11,7 @@ import {
   Layer,
   Option,
   Predicate,
+  Record as EffectRecord,
   type Scope,
   Stream,
   type Struct,
@@ -149,18 +150,21 @@ export const dispatchGatewayEvent = <E, R, IngressR = never>(
     return runRoutes();
   }
 
-  return runGatewayEventIngress(ingressInterceptors, event).pipe(
-    Effect.flatMap((decision) =>
-      IngressDecision.$match(decision, {
-        Deny: () => Effect.void,
-        Allow: ({ annotations }) =>
-          Predicate.isNotUndefined(annotations)
-            ? runRoutes().pipe(Effect.annotateLogs(annotations))
-            : runRoutes(),
-      }),
-    ),
-    Effect.catchCause((cause) => Effect.logError("Gateway event ingress failed", cause)),
-  );
+  return Effect.gen(function* () {
+    const decision = yield* runGatewayEventIngress(ingressInterceptors, event);
+
+    if (IngressDecision.$is("Deny")(decision)) {
+      return;
+    }
+
+    if (EffectRecord.isEmptyRecord(decision.annotations)) {
+      yield* runRoutes();
+
+      return;
+    }
+
+    yield* runRoutes().pipe(Effect.annotateLogs(decision.annotations));
+  }).pipe(Effect.catchCause((cause) => Effect.logError("Gateway event ingress failed", cause)));
 };
 
 const forkPluginDaemon = <DaemonE, R>(
@@ -193,27 +197,25 @@ const drainInFlightFollowups = (
   fiberSet: FiberSet.FiberSet<void, never>,
   timeout: Duration.Input,
 ): Effect.Effect<void> =>
-  FiberSet.size(fiberSet).pipe(
-    Effect.flatMap((inFlight) =>
-      inFlight === 0
-        ? Effect.void
-        : Effect.logInfo("Draining in-flight interaction followups").pipe(
-            Effect.annotateLogs({ in_flight: inFlight }),
-            Effect.andThen(
-              FiberSet.awaitEmpty(fiberSet).pipe(
-                Effect.timeoutOption(timeout),
-                Effect.flatMap((drained) =>
-                  Option.isNone(drained)
-                    ? Effect.logWarning(
-                        "Timed out draining in-flight interaction followups; interrupting remaining fibers",
-                      )
-                    : Effect.void,
-                ),
-              ),
-            ),
-          ),
-    ),
-  );
+  Effect.gen(function* () {
+    const inFlight = yield* FiberSet.size(fiberSet);
+
+    if (inFlight === 0) {
+      return;
+    }
+
+    yield* Effect.logInfo("Draining in-flight interaction followups").pipe(
+      Effect.annotateLogs({ in_flight: inFlight }),
+    );
+
+    const drained = yield* FiberSet.awaitEmpty(fiberSet).pipe(Effect.timeoutOption(timeout));
+
+    if (Option.isNone(drained)) {
+      yield* Effect.logWarning(
+        "Timed out draining in-flight interaction followups; interrupting remaining fibers",
+      );
+    }
+  });
 
 export const BotRunner = {
   make: <
