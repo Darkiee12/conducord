@@ -1512,6 +1512,193 @@ describe("RateLimitStore.redis and HTTP rate-limit helpers", () => {
     }
   });
 
+  it("uses atomic Lua EVAL path when Redis client provides eval and validates reply", async () => {
+    const evalCalls: Array<{
+      readonly script: string;
+      readonly numKeys: number;
+      readonly args: ReadonlyArray<string>;
+    }> = [];
+
+    let fallbackCalled = false;
+    let hitCount = 0;
+
+    const evalClient: RedisRateLimitClient = {
+      incr: () => {
+        fallbackCalled = true;
+
+        return Promise.resolve(1);
+      },
+      pexpire: () => {
+        fallbackCalled = true;
+
+        return Promise.resolve(1);
+      },
+      pttl: () => {
+        fallbackCalled = true;
+
+        return Promise.resolve(10_000);
+      },
+      get: () => Promise.resolve(null),
+      del: () => Promise.resolve(1),
+      eval: (script, numKeys, ...args) => {
+        evalCalls.push({ script, numKeys, args });
+        hitCount += 1;
+
+        if (hitCount === 1) {
+          return Promise.resolve([1, 10_000]);
+        }
+
+        if (hitCount === 2) {
+          return Promise.resolve(["2", "7500"]);
+        }
+
+        return Promise.resolve("invalid-reply");
+      },
+    };
+
+    const program = Effect.gen(function* () {
+      const store = yield* RateLimitStore;
+      const now = yield* Clock.currentTimeMillis;
+
+      const first = yield* store.consume("atomic:1", 1, 10_000);
+      expect(first).toEqual(
+        RateLimitResult.Allowed({ limit: 1, remaining: 0, resetAtMs: now + 10_000 }),
+      );
+
+      const second = yield* store.consume("atomic:1", 1, 10_000);
+      expect(second).toEqual(
+        RateLimitResult.Limited({
+          limit: 1,
+          remaining: 0,
+          retryAfterMs: 7_500,
+          resetAtMs: now + 7_500,
+        }),
+      );
+
+      const badExit = yield* Effect.exit(store.consume("atomic:1", 1, 10_000));
+      expect(Exit.isFailure(badExit)).toBe(true);
+
+      if (Exit.isFailure(badExit)) {
+        const err = Cause.findErrorOption(badExit.cause);
+        expect(Option.isSome(err)).toBe(true);
+
+        if (Option.isSome(err)) {
+          expect(err.value.operation).toBe("consume");
+          expect(err.value.key).toBe("atomic:1");
+        }
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(RateLimitStore.redis(evalClient), TestClock.layer())));
+
+    await Effect.runPromise(program);
+
+    expect(fallbackCalled).toBe(false);
+    expect(evalCalls).toHaveLength(3);
+    expect(evalCalls[0]?.numKeys).toBe(1);
+    expect(evalCalls[0]?.args).toEqual(["conducord:rl:atomic:1", "10000"]);
+  });
+
+  it("recovers from pttl === -2 race without calling pexpire on a dead key and clamps peek retryAfterMs >= 1 on pttl === -1", async () => {
+    const ops: Array<string> = [];
+    let incrCall = 0;
+
+    const racingClient: RedisRateLimitClient = {
+      incr: (key) => {
+        incrCall += 1;
+        ops.push(`incr:${key}#${String(incrCall)}`);
+
+        return Promise.resolve(incrCall === 1 ? 2 : 1);
+      },
+      pttl: (key) => {
+        ops.push(`pttl:${key}`);
+
+        return Promise.resolve(incrCall === 1 ? -2 : -1);
+      },
+      pexpire: (key, ms) => {
+        ops.push(`pexpire:${key}:${String(ms)}`);
+
+        return Promise.resolve(1);
+      },
+      get: (key) => {
+        ops.push(`get:${key}`);
+
+        return Promise.resolve("3");
+      },
+      del: () => Promise.resolve(1),
+    };
+
+    const program = Effect.gen(function* () {
+      const store = yield* RateLimitStore;
+      const now = yield* Clock.currentTimeMillis;
+
+      const recovered = yield* store.consume("race:k", 2, 8_000);
+      expect(recovered).toEqual(
+        RateLimitResult.Allowed({ limit: 2, remaining: 1, resetAtMs: now + 8_000 }),
+      );
+
+      const peekNoTtl = yield* store.peek("race:k", 2);
+      expect(RateLimitResult.$is("Limited")(peekNoTtl)).toBe(true);
+
+      if (RateLimitResult.$is("Limited")(peekNoTtl)) {
+        expect(peekNoTtl.retryAfterMs).toBeGreaterThanOrEqual(1);
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(RateLimitStore.redis(racingClient), TestClock.layer())));
+
+    await Effect.runPromise(program);
+
+    expect(ops).toEqual([
+      "incr:conducord:rl:race:k#1",
+      "pttl:conducord:rl:race:k",
+      "incr:conducord:rl:race:k#2",
+      "pexpire:conducord:rl:race:k:8000",
+      "get:conducord:rl:race:k",
+      "pttl:conducord:rl:race:k",
+    ]);
+  });
+
+  it("omits rate-limit headers on both 200 and 429 responses when includeHeaders is false", async () => {
+    const limitNoHeaders = RateLimit.httpMiddleware({
+      window: "10 seconds",
+      limit: 1,
+      includeHeaders: false,
+    });
+
+    const web = HttpEdge.toWebHandler(
+      HttpRouter.add(
+        "GET",
+        "/api/silent",
+        limitNoHeaders(Effect.succeed(HttpServerResponse.text("ok"))),
+      ).pipe(Layer.provideMerge(RateLimitStore.memory())),
+    );
+
+    try {
+      const first = await web.fetch(
+        new Request("https://example.com/api/silent", {
+          headers: { "cf-connecting-ip": "198.51.100.42" },
+        }),
+      );
+
+      expect(first.status).toBe(200);
+      expect(first.headers.get("x-ratelimit-limit")).toBeNull();
+      expect(first.headers.get("x-ratelimit-remaining")).toBeNull();
+      expect(first.headers.get("x-ratelimit-reset")).toBeNull();
+
+      const second = await web.fetch(
+        new Request("https://example.com/api/silent", {
+          headers: { "cf-connecting-ip": "198.51.100.42" },
+        }),
+      );
+
+      expect(second.status).toBe(429);
+      expect(await second.text()).toBe("Too Many Requests");
+      expect(second.headers.get("x-ratelimit-limit")).toBeNull();
+      expect(second.headers.get("x-ratelimit-remaining")).toBeNull();
+      expect(second.headers.get("x-ratelimit-reset")).toBeNull();
+      expect(second.headers.get("retry-after")).toBeNull();
+    } finally {
+      await web.dispose();
+    }
+  });
+
   it("keeps src/rate-limit/* 100% edge-safe with zero node:* imports", async () => {
     const rateLimitDir = resolve(process.cwd(), "src", "rate-limit");
     const files = (await readdir(rateLimitDir)).filter((name) => name.endsWith(".ts"));

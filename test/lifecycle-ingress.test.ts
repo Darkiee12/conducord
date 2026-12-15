@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import {
   Context,
@@ -516,8 +517,8 @@ describe("IngressInterceptor", () => {
     const dispatcher = InteractionDispatcher.make(app.registry, {
       ingressInterceptors: app.ingressInterceptors,
       followupAdapter: () => ({
-        editReply: () => Effect.void,
-        followup: () => Effect.void,
+        editReply: () => Effect.succeed(MOCK_MESSAGE),
+        followup: () => Effect.succeed(MOCK_MESSAGE),
       }),
     });
 

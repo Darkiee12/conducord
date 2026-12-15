@@ -28,6 +28,7 @@ export const ResponderOperation = Schema.Literals([
   "followup",
   "editFollowup",
   "deleteFollowup",
+  "getFollowup",
 ]);
 
 export type ResponderOperation = typeof ResponderOperation.Type;

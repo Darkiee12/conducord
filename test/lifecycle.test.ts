@@ -654,6 +654,21 @@ describe("Phase 2 bot lifecycle", () => {
         );
       }
 
+      if (request.method === "GET" && request.url.endsWith("/messages/100000000000000002")) {
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(
+              JSON.stringify(makeRawMessageJson("100000000000000002", "fetched-followup")),
+              {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              },
+            ),
+          ),
+        );
+      }
+
       if (request.method === "PATCH" && request.url.endsWith("/messages/@original")) {
         return Effect.succeed(
           HttpClientResponse.fromWeb(
@@ -719,11 +734,14 @@ describe("Phase 2 bot lifecycle", () => {
           const sentFollowup = yield* followup.followup("followup-msg");
           observed.push(`followup:${String(sentFollowup.id)}:${sentFollowup.content}`);
 
+          const fetchedFollowup = yield* followup.getFollowup(sentFollowup.id);
+          observed.push(`getFollowup:${String(fetchedFollowup.id)}:${fetchedFollowup.content}`);
+
           const editedFollowup = yield* followup.editFollowup(sentFollowup.id, "edited-followup");
           observed.push(`editFollowup:${String(editedFollowup.id)}:${editedFollowup.content}`);
 
           yield* followup.deleteFollowup(followupMessageId);
-          yield* deferred.deleteReply();
+          yield* deferred.deleteReply;
         }),
     });
 
@@ -756,6 +774,7 @@ describe("Phase 2 bot lifecycle", () => {
       "editReply:100000000000000001:edited-reply",
       "getOriginal:100000000000000001:original",
       "followup:100000000000000002:followup-msg",
+      "getFollowup:100000000000000002:fetched-followup",
       "editFollowup:100000000000000002:edited-followup",
     ]);
 
@@ -763,6 +782,7 @@ describe("Phase 2 bot lifecycle", () => {
       "PATCH /api/v10/webhooks/200000000000000002/test-interaction-token/messages/@original",
       "GET /api/v10/webhooks/200000000000000002/test-interaction-token/messages/@original",
       "POST /api/v10/webhooks/200000000000000002/test-interaction-token",
+      "GET /api/v10/webhooks/200000000000000002/test-interaction-token/messages/100000000000000002",
       "PATCH /api/v10/webhooks/200000000000000002/test-interaction-token/messages/100000000000000002",
       "DELETE /api/v10/webhooks/200000000000000002/test-interaction-token/messages/100000000000000002",
       "DELETE /api/v10/webhooks/200000000000000002/test-interaction-token/messages/@original",
@@ -770,6 +790,95 @@ describe("Phase 2 bot lifecycle", () => {
 
     expect(requests[0]?.body).toContain('"allowed_mentions":{"parse":[]}');
     expect(requests[2]?.body).toContain('"allowed_mentions":{"parse":[]}');
-    expect(requests[3]?.body).toContain('"allowed_mentions":{"parse":[]}');
+    expect(requests[4]?.body).toContain('"allowed_mentions":{"parse":[]}');
+  });
+
+  it("handles FollowupResponder.getFollowup and zero-arg DeferredResponder.deleteReply on custom and missing adapters", async () => {
+    const decodeMessageId = Schema.decodeSync(MessageId);
+    const followupMessageId = decodeMessageId("100000000000000009");
+    const observed: Array<string> = [];
+
+    const customAdapter: FollowupAdapter = {
+      editReply: () => Effect.succeed(MOCK_MESSAGE),
+      followup: () => Effect.succeed(MOCK_MESSAGE),
+      deleteReply: Effect.sync(() => {
+        observed.push("custom:deleteReply");
+      }),
+      getFollowup: (messageId) =>
+        Effect.sync(() => {
+          observed.push(`custom:getFollowup:${String(messageId)}`);
+
+          return MOCK_MESSAGE;
+        }),
+    };
+
+    const minimalAdapter: FollowupAdapter = {
+      editReply: () => Effect.succeed(MOCK_MESSAGE),
+      followup: () => Effect.succeed(MOCK_MESSAGE),
+    };
+
+    const checkResponders = Command.slash({
+      name: "check-followup-get",
+      description: "Exercise getFollowup and deleteReply",
+      ackPolicy: "Defer",
+      handler: () =>
+        Effect.gen(function* () {
+          const deferred = yield* DeferredResponder;
+          const followup = yield* FollowupResponder;
+
+          const getExit = yield* Effect.exit(followup.getFollowup(followupMessageId));
+
+          if (Exit.isFailure(getExit)) {
+            const err = Cause.findErrorOption(getExit.cause);
+
+            if (Option.isSome(err)) {
+              observed.push(`err:${err.value.operation}:${err.value.reason}`);
+            }
+          }
+
+          const deleteExit = yield* Effect.exit(deferred.deleteReply);
+
+          if (Exit.isFailure(deleteExit)) {
+            const err = Cause.findErrorOption(deleteExit.cause);
+
+            if (Option.isSome(err)) {
+              observed.push(`err:${err.value.operation}:${err.value.reason}`);
+            }
+          }
+        }),
+    });
+
+    const registry = await Effect.runPromise(RouteRegistry.make([checkResponders]));
+
+    const runWithAdapter = async (adapter?: FollowupAdapter) => {
+      const dispatcher = Predicate.isNotUndefined(adapter)
+        ? InteractionDispatcher.make(registry, { followupAdapter: () => adapter })
+        : InteractionDispatcher.make(registry);
+
+      const dispatchWithFollowup = Option.getOrThrow(
+        Option.fromUndefinedOr(dispatcher.dispatchWithFollowup),
+      );
+
+      const res = await Effect.runPromise(
+        dispatchWithFollowup(makeSlashInteraction("check-followup-get")),
+      );
+
+      if (Option.isSome(res.followup)) {
+        await Effect.runPromise(res.followup.value);
+      }
+    };
+
+    await runWithAdapter(customAdapter);
+    await runWithAdapter(minimalAdapter);
+    await runWithAdapter();
+
+    expect(observed).toEqual([
+      "custom:getFollowup:100000000000000009",
+      "custom:deleteReply",
+      "err:getFollowup:Configured followupAdapter does not implement getFollowup.",
+      "err:deleteReply:Configured followupAdapter does not implement deleteReply.",
+      "err:getFollowup:Followup responder requires a DiscordRest-backed adapter.",
+      "err:deleteReply:Deferred responder requires a DiscordRest-backed adapter.",
+    ]);
   });
 });

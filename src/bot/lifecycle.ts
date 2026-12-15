@@ -123,7 +123,7 @@ export interface FollowupAdapter {
     payload: FollowupEditInput,
     options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
   ) => Effect.Effect<Message, ResponderError>;
-  readonly deleteReply?: (options?: Record<never, never>) => Effect.Effect<void, ResponderError>;
+  readonly deleteReply?: Effect.Effect<void, ResponderError>;
   readonly getOriginal?: (
     options?: FollowupThreadOptions,
   ) => Effect.Effect<Message, ResponderError>;
@@ -140,6 +140,10 @@ export interface FollowupAdapter {
     messageId: MessageId,
     options?: FollowupThreadOptions,
   ) => Effect.Effect<void, ResponderError>;
+  readonly getFollowup?: (
+    messageId: MessageId,
+    options?: FollowupThreadOptions,
+  ) => Effect.Effect<Message, ResponderError>;
 }
 
 const DEFAULT_AUTOCOMPLETE_TIMEOUT_MS = 2500;
@@ -840,15 +844,18 @@ const makeDeferredResponders = (
 ): DeferredResponderPair =>
   Option.match(adapter, {
     onSome: (resolveAdapter) => {
-      let cached: FollowupAdapter | undefined = undefined;
+      let cached: Option.Option<FollowupAdapter> = Option.none();
 
-      const getAdapter = (): FollowupAdapter => {
-        if (cached === undefined) {
-          cached = resolveAdapter(interaction);
-        }
+      const getAdapter = (): FollowupAdapter =>
+        Option.match(cached, {
+          onSome: (resolved) => resolved,
+          onNone: () => {
+            const resolved = resolveAdapter(interaction);
+            cached = Option.some(resolved);
 
-        return cached;
-      };
+            return resolved;
+          },
+        });
 
       return {
         deferred: {
@@ -857,30 +864,29 @@ const makeDeferredResponders = (
               normalizeFollowupEditPayload(payload, defaultAllowedMentions),
               options,
             ),
-          deleteReply: () => {
-            const fn = getAdapter().deleteReply;
-
-            return fn !== undefined
-              ? fn()
-              : Effect.fail(
+          deleteReply: Effect.suspend(() =>
+            Option.match(Option.fromUndefinedOr(getAdapter().deleteReply), {
+              onSome: (effect) => effect,
+              onNone: () =>
+                Effect.fail(
                   new ResponderError({
                     operation: "deleteReply",
                     reason: "Configured followupAdapter does not implement deleteReply.",
                   }),
-                );
-          },
-          getOriginal: (options) => {
-            const fn = getAdapter().getOriginal;
-
-            return fn !== undefined
-              ? fn(options)
-              : Effect.fail(
+                ),
+            }),
+          ),
+          getOriginal: (options) =>
+            Option.match(Option.fromUndefinedOr(getAdapter().getOriginal), {
+              onSome: (fn) => fn(options),
+              onNone: () =>
+                Effect.fail(
                   new ResponderError({
                     operation: "getOriginal",
                     reason: "Configured followupAdapter does not implement getOriginal.",
                   }),
-                );
-          },
+                ),
+            }),
         },
         followup: {
           followup: (payload, options) =>
@@ -888,34 +894,44 @@ const makeDeferredResponders = (
               normalizeFollowupSendPayload(payload, defaultAllowedMentions),
               options,
             ),
-          editFollowup: (messageId, payload, options) => {
-            const fn = getAdapter().editFollowup;
-
-            return fn !== undefined
-              ? fn(
+          editFollowup: (messageId, payload, options) =>
+            Option.match(Option.fromUndefinedOr(getAdapter().editFollowup), {
+              onSome: (fn) =>
+                fn(
                   messageId,
                   normalizeFollowupEditPayload(payload, defaultAllowedMentions),
                   options,
-                )
-              : Effect.fail(
+                ),
+              onNone: () =>
+                Effect.fail(
                   new ResponderError({
                     operation: "editFollowup",
                     reason: "Configured followupAdapter does not implement editFollowup.",
                   }),
-                );
-          },
-          deleteFollowup: (messageId, options) => {
-            const fn = getAdapter().deleteFollowup;
-
-            return fn !== undefined
-              ? fn(messageId, options)
-              : Effect.fail(
+                ),
+            }),
+          deleteFollowup: (messageId, options) =>
+            Option.match(Option.fromUndefinedOr(getAdapter().deleteFollowup), {
+              onSome: (fn) => fn(messageId, options),
+              onNone: () =>
+                Effect.fail(
                   new ResponderError({
                     operation: "deleteFollowup",
                     reason: "Configured followupAdapter does not implement deleteFollowup.",
                   }),
-                );
-          },
+                ),
+            }),
+          getFollowup: (messageId, options) =>
+            Option.match(Option.fromUndefinedOr(getAdapter().getFollowup), {
+              onSome: (fn) => fn(messageId, options),
+              onNone: () =>
+                Effect.fail(
+                  new ResponderError({
+                    operation: "getFollowup",
+                    reason: "Configured followupAdapter does not implement getFollowup.",
+                  }),
+                ),
+            }),
         },
       };
     },
@@ -928,13 +944,12 @@ const makeDeferredResponders = (
               reason: "Deferred responder requires a DiscordRest-backed adapter.",
             }),
           ),
-        deleteReply: () =>
-          Effect.fail(
-            new ResponderError({
-              operation: "deleteReply",
-              reason: "Deferred responder requires a DiscordRest-backed adapter.",
-            }),
-          ),
+        deleteReply: Effect.fail(
+          new ResponderError({
+            operation: "deleteReply",
+            reason: "Deferred responder requires a DiscordRest-backed adapter.",
+          }),
+        ),
         getOriginal: () =>
           Effect.fail(
             new ResponderError({
@@ -965,6 +980,13 @@ const makeDeferredResponders = (
               reason: "Followup responder requires a DiscordRest-backed adapter.",
             }),
           ),
+        getFollowup: () =>
+          Effect.fail(
+            new ResponderError({
+              operation: "getFollowup",
+              reason: "Followup responder requires a DiscordRest-backed adapter.",
+            }),
+          ),
       },
     }),
   });
@@ -990,17 +1012,16 @@ const makeRestFollowupAdapter = (
             }),
         ),
       ),
-    deleteReply: () =>
-      client.deleteOriginal().pipe(
-        Effect.provideService(DiscordRest, rest),
-        Effect.mapError(
-          (err) =>
-            new ResponderError({
-              operation: "deleteReply",
-              reason: String(err),
-            }),
-        ),
+    deleteReply: Effect.suspend(() => client.deleteOriginal()).pipe(
+      Effect.provideService(DiscordRest, rest),
+      Effect.mapError(
+        (err) =>
+          new ResponderError({
+            operation: "deleteReply",
+            reason: String(err),
+          }),
       ),
+    ),
     getOriginal: (options) =>
       client.getOriginal(options).pipe(
         Effect.provideService(DiscordRest, rest),
@@ -1045,6 +1066,17 @@ const makeRestFollowupAdapter = (
             }),
         ),
       ),
+    getFollowup: (messageId, options) =>
+      client.get(messageId, options).pipe(
+        Effect.provideService(DiscordRest, rest),
+        Effect.mapError(
+          (err) =>
+            new ResponderError({
+              operation: "getFollowup",
+              reason: String(err),
+            }),
+        ),
+      ),
   };
 };
 
@@ -1056,13 +1088,12 @@ const unsupportedDeferredEdit = (trigger: string): DeferredResponderService => (
         reason: `Deferred editReply is unavailable during Immediate ${trigger} handling.`,
       }),
     ),
-  deleteReply: () =>
-    Effect.fail(
-      new ResponderError({
-        operation: "deleteReply",
-        reason: `Deferred deleteReply is unavailable during Immediate ${trigger} handling.`,
-      }),
-    ),
+  deleteReply: Effect.fail(
+    new ResponderError({
+      operation: "deleteReply",
+      reason: `Deferred deleteReply is unavailable during Immediate ${trigger} handling.`,
+    }),
+  ),
   getOriginal: () =>
     Effect.fail(
       new ResponderError({

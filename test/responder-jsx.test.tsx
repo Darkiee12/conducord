@@ -75,7 +75,7 @@ describe("*Responder.*Ui helpers (symbol-decoupled JSX)", () => {
 
             return MOCK_MESSAGE;
           }),
-        deleteReply: () => Effect.void,
+        deleteReply: Effect.void,
         getOriginal: () => Effect.succeed(MOCK_MESSAGE),
       }),
       Layer.succeed(UpdateResponder, {
@@ -93,6 +93,7 @@ describe("*Responder.*Ui helpers (symbol-decoupled JSX)", () => {
           }),
         editFollowup: () => Effect.succeed(MOCK_MESSAGE),
         deleteFollowup: () => Effect.void,
+        getFollowup: () => Effect.succeed(MOCK_MESSAGE),
       }),
     );
 

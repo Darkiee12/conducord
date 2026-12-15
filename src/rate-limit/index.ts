@@ -39,6 +39,7 @@ export {
   type MemoryRateLimitStoreOptions,
   type RateLimitStoreService,
   type RedisRateLimitClient,
+  type RedisRateLimitEvalReply,
   type RedisRateLimitReply,
   type RedisRateLimitStoreOptions,
 } from "./store.ts";

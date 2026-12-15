@@ -1,4 +1,4 @@
-import { Clock, Data, Duration, Effect, Match, Option } from "effect";
+import { Array as Arr, Clock, Data, Duration, Effect, Match, Option } from "effect";
 import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { RateLimitStoreError } from "./errors.ts";
 import { RateLimitStore } from "./store.ts";
@@ -44,7 +44,13 @@ const decodeWindowMs = (window: Duration.Input): Option.Option<number> =>
   );
 
 const formatPrefixedKey = (keyPrefix: string | undefined, key: string): string =>
-  keyPrefix !== undefined && keyPrefix.length > 0 ? `${keyPrefix}:${key}` : key;
+  Option.match(
+    Option.fromUndefinedOr(keyPrefix).pipe(Option.filter((prefix) => prefix.length > 0)),
+    {
+      onNone: () => key,
+      onSome: (prefix) => `${prefix}:${key}`,
+    },
+  );
 
 export const checkRateLimit = (
   key: string,
@@ -116,11 +122,8 @@ export const extractHttpClientKey = (
   }
 
   const forwarded = readHeaderTrimmed(request, "x-forwarded-for").pipe(
-    Option.map((header) => {
-      const first = header.split(",")[0];
-
-      return first !== undefined ? first.trim() : "";
-    }),
+    Option.flatMap((header) => Arr.head(header.split(","))),
+    Option.map((first) => first.trim()),
     Option.filter((value) => value.length > 0),
   );
 
@@ -148,6 +151,9 @@ export const createHttpRateLimitMiddleware = <KeyE = never, KeyR = never>(
   const keyPrefix = options.keyPrefix ?? DEFAULT_HTTP_RATE_LIMIT_KEY_PREFIX;
   const onStoreError = options.onStoreError ?? "fail-open";
   const includeHeaders = options.includeHeaders ?? true;
+  const keyResolverOption = Option.fromUndefinedOr(options.keyResolver);
+  const limitOption = Option.fromUndefinedOr(options.limit);
+  const onLimitedOption = Option.fromUndefinedOr(options.onLimited);
 
   return <E, R>(
     httpEffect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
@@ -159,19 +165,22 @@ export const createHttpRateLimitMiddleware = <KeyE = never, KeyR = never>(
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
 
-      const keyOption =
-        options.keyResolver !== undefined
-          ? yield* resolveHttpKey(options.keyResolver(request))
-          : Option.orElse(extractHttpClientKey(request), () => Option.some("unknown"));
+      const keyOption = yield* Option.match(keyResolverOption, {
+        onSome: (resolver) => resolveHttpKey(resolver(request)),
+        onNone: () =>
+          Effect.succeed(
+            Option.orElse(extractHttpClientKey(request), () => Option.some("unknown")),
+          ),
+      });
 
       if (Option.isNone(keyOption)) {
         return yield* httpEffect;
       }
 
-      const policy: RateLimitCheckPolicy =
-        options.limit !== undefined
-          ? { window: options.window, limit: options.limit, keyPrefix }
-          : { window: options.window, keyPrefix };
+      const policy: RateLimitCheckPolicy = Option.match(limitOption, {
+        onSome: (limit) => ({ window: options.window, limit, keyPrefix }),
+        onNone: () => ({ window: options.window, keyPrefix }),
+      });
 
       const outcome = yield* checkRateLimit(keyOption.value, policy).pipe(
         Effect.map((result): HttpRateLimitOutcome => HttpRateLimitOutcome.Checked({ result })),
@@ -218,12 +227,18 @@ export const createHttpRateLimitMiddleware = <KeyE = never, KeyR = never>(
           RateLimitResult.$match(result, {
             Limited: (limited) =>
               Effect.succeed(
-                options.onLimited !== undefined
-                  ? options.onLimited(limited, request)
-                  : HttpServerResponse.text("Too Many Requests", {
-                      status: 429,
-                      headers: formatRateLimitHeaders(limited),
-                    }),
+                Option.match(onLimitedOption, {
+                  onSome: (onLimited) => onLimited(limited, request),
+                  onNone: () =>
+                    includeHeaders
+                      ? HttpServerResponse.text("Too Many Requests", {
+                          status: 429,
+                          headers: formatRateLimitHeaders(limited),
+                        })
+                      : HttpServerResponse.text("Too Many Requests", {
+                          status: 429,
+                        }),
+                }),
               ),
             Allowed: (allowed) =>
               Effect.map(httpEffect, (response) =>

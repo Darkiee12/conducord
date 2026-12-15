@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import {
   Context,
@@ -306,8 +307,8 @@ describe("BotRunner.make", () => {
     const runner = BotRunner.make(app, {
       shutdownDrainTimeout: "500 millis",
       followupAdapter: () => ({
-        editReply: () => Effect.void,
-        followup: () => Effect.void,
+        editReply: () => Effect.succeed(MOCK_MESSAGE),
+        followup: () => Effect.succeed(MOCK_MESSAGE),
       }),
     });
 
