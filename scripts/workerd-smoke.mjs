@@ -7,6 +7,7 @@ import {
   InitialResponder,
   WorkerHandler,
 } from "../dist/index.js";
+import { AnalyticsDrivers, AnalyticsPlugin } from "../dist/analytics/index.js";
 import { Cache, CacheDriver } from "../dist/cache/index.js";
 import { Client } from "../dist/client/index.js";
 import { HttpEdge } from "../dist/http/index.js";
@@ -106,7 +107,8 @@ export default {
       typeof Client.make === "function" &&
       typeof HttpEdge.fromApp === "function" &&
       typeof Observability.layer === "function" &&
-      typeof TasksPlugin.make === "function";
+      typeof TasksPlugin.make === "function" &&
+      typeof AnalyticsPlugin.make({ driver: AnalyticsDrivers.memory().layer }).name === "string";
 
     return new Response(JSON.stringify({ ok }), {
       status: ok ? 200 : 500,

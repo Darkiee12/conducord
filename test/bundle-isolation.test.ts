@@ -68,4 +68,19 @@ describe("bundle isolation guardrails", () => {
       expect(source).not.toMatch(/from\s+["']\.\.\/ui\//);
     }
   });
+  it("keeps dist/analytics free of effecord/gateway and node:* imports", async () => {
+    const analyticsDir = join(DIST_DIR, "analytics");
+    const files = (await readdir(analyticsDir)).filter((name) => name.endsWith(".js"));
+
+    expect(files.length).toBeGreaterThan(0);
+
+    const sources = await Promise.all(
+      files.map((file) => readFile(join(analyticsDir, file), "utf8")),
+    );
+
+    for (const source of sources) {
+      expect(source).not.toMatch(/from\s+["']effecord\/gateway/);
+      expect(source).not.toMatch(/from\s+["']node:/);
+    }
+  });
 });

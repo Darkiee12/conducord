@@ -37,6 +37,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Updated `conducord generate` (`src/cli/generate.ts`) to emit namespace imports (`import * as botRoute0 from "..."`) for command files so any route file under `src/routes/bot/commands/` can co-locate `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)` alongside its `export default` slash command or subcommand—lifting context menus to top-level `botRoutes` automatically with zero parser dependencies and full Cloudflare Workers bundle isolation.
 - **Zero-Generic Discriminated `RegistrationConfig` Union**:
   - Shared across `Command.slash`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.make`, and `CommandGroup.meta`: `registration: "guild"` accepts `"guild"` / `GuildInstall` and rejects `"user"` / `UserInstall` at compile time without extra generic parameters.
+- **Analytics Plugin (`conducord/analytics`)**:
+  - Added `TelemetrySink` port, `TelemetryEvent` (`Data.TaggedEnum`), `CurrentTelemetryRun`, and exported redaction helpers in `conducord/observability`.
+  - Instrumented `InteractionDispatcher` (`src/bot/lifecycle.ts`) and `WorkerHandler.scheduled` (`src/app.ts`) for complete Phase 1 / Phase 2 / autocomplete / ingress-denial telemetry with monotonic `Clock.currentTimeNanos` timing.
+  - Added `conducord/analytics` with `AnalyticsPlugin.make`, `Analytics.currentRun`, `Analytics.withNoAnalytics`, `AnalyticsEvent.define`/`decodeOption`, `AnalyticsPrivacyMode` (`Anonymous`, Web Crypto HMAC-SHA256 `Hashed`, `Identified`), `AnalyticsFlushStrategy` (`Auto`, `PerRequest`, `Buffered`), and built-in drivers (`noop`, `console`, `memory`, `callback`, `fanOut`).
 - **Lifecycle & Ingress**:
   - Added `ReadinessGate` service (`await` / `complete`, `ReadinessGate.live`, `ReadyInfo`, `ReadyGatewayEvent`) completed on the first Gateway `"Ready"` event.
   - Added `daemons` support on `Plugin.make` (`PluginDaemon`) with `PluginDaemonStartPhase` (`"boot"` | `"ready"`), plus graceful in-flight interaction followup draining on shutdown (`BotRunnerOptions.shutdownDrainTimeout`).

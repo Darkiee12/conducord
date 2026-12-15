@@ -7,6 +7,7 @@ import {
   type WorkerFetchExport,
 } from "effecord/interactions";
 import type { CommandDefaults } from "#bot/command";
+import { TelemetrySink } from "#observability";
 import type { ConducordTypeError } from "#bot/metadata";
 import type { Invocation } from "#bot/invocation";
 import {
@@ -847,7 +848,19 @@ export function makeDiscordWorkerFetch<
     return {
       fetch: workerExport.fetch,
       scheduled: (controller, env, executionCtx) =>
-        runtime.runPromise(onScheduled(controller, env, executionCtx)),
+        runtime.runPromise(
+          Effect.serviceOption(TelemetrySink).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => onScheduled(controller, env, executionCtx),
+                onSome: (sink) =>
+                  sink.withInvocationBuffer((slot) =>
+                    onScheduled(controller, env, executionCtx).pipe(Effect.ensuring(slot.flush)),
+                  ),
+              }),
+            ),
+          ),
+        ),
       ready: () => runtime.runPromise(Effect.void),
       dispose: () => runtime.dispose(),
     };

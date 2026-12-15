@@ -171,3 +171,7 @@ const obsLayer = Observability.layer({
   - `Client.make<RpcContract>({ url, fetch?, headers?, getTraceparent?, credentials?, timeoutMs? })`
   - `Client.fromRequest<RpcContract>(request, options)` forwards `cookie`, `authorization`, and `traceparent` headers for SSR.
   - `Client.withOptions(client, { signal?, timeoutMs?, headers? })` derives a scoped proxy; individual RPC calls with payloads also accept `ClientCallOptions` (`{ signal?, timeoutMs?, headers? }`).
+
+## `conducord/analytics`
+
+First-party, edge-safe analytics plugin (`AnalyticsPlugin.make`, `AnalyticsDrivers`, `AnalyticsPrivacyMode`, `AnalyticsEvent.define`, `Analytics.currentRun`, `Analytics.withNoAnalytics`). Auto-selects `Buffered` flushing on `BotRunner` (daemon-activated) and `PerRequest` flushing on `WorkerHandler` (`result.followup` / `waitUntil`).

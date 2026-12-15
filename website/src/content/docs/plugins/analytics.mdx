@@ -1,0 +1,59 @@
+---
+title: Analytics
+description: Privacy-safe interaction lifecycle telemetry and custom events across Gateway bots and Cloudflare Workers.
+---
+
+`conducord/analytics` captures structured interaction lifecycle events (`InteractionCompleted`) and custom namespaced application events (`pluginId:suffix`) across both stateful Gateway bots (`BotRunner`) and stateless Cloudflare Workers (`WorkerHandler`), with zero Node-only runtime dependencies.
+
+## Quick Start
+
+```ts
+import { Layer } from "effect";
+import { Conducord } from "conducord";
+import { AnalyticsDrivers, AnalyticsPlugin, AnalyticsPrivacyMode } from "conducord/analytics";
+
+const { layer: analyticsDriver } = AnalyticsDrivers.memory();
+
+export const app = Conducord.make({
+  routes: [],
+  appLayer: Layer.empty,
+  plugins: [
+    AnalyticsPlugin.make({
+      driver: analyticsDriver,
+      privacy: AnalyticsPrivacyMode.Anonymous(),
+    }),
+  ],
+});
+```
+
+## Privacy Modes
+
+- **`AnalyticsPrivacyMode.Anonymous()` (default)**: Omits all Discord user and guild IDs (`AnalyticsIdentity.Anonymous`).
+- **`AnalyticsPrivacyMode.Hashed({ hmacSecret, includeDistinctId, includeGuildId })`**: Hashes snowflakes using Web Crypto HMAC-SHA256 (`AnalyticsIdentity.Hashed`). Supports per-request `AnalyticsHmacSecret` overrides via `WorkerHandler` `requestLayer`.
+- **`AnalyticsPrivacyMode.Identified({ includeDistinctId, includeGuildId })`**: Emits branded `UserId` and `GuildId` (`AnalyticsIdentity.Raw`) for first-party rollups.
+
+## Built-In Drivers
+
+- `AnalyticsDrivers.noop()` — discards all events.
+- `AnalyticsDrivers.console({ pretty? })` — logs summaries via Effect's logger.
+- `AnalyticsDrivers.memory()` — returns `{ layer, store }` for deterministic tests.
+- `AnalyticsDrivers.callback({ name?, onFlush, onShutdown? })` — integrates with custom Postgres/Redis stores using `Match.tag` on `envelope.event`.
+- `AnalyticsDrivers.fanOut({ drivers })` — delivers batches to multiple drivers with failure isolation.
+
+## Custom Events & Scoped Opt-Out
+
+```ts
+import { Effect, Match, Schema } from "effect";
+import { Analytics, AnalyticsEvent } from "conducord/analytics";
+
+const lfgPosted = AnalyticsEvent.define({
+  pluginId: "scu",
+  suffix: "lfg.posted",
+  schema: Schema.Struct({ roomId: Schema.String, slots: Schema.Number }),
+});
+
+const program = Effect.gen(function* () {
+  yield* Analytics.track(lfgPosted, { roomId: "r-1", slots: 4 });
+  yield* Analytics.withNoAnalytics(Analytics.track(lfgPosted, { roomId: "r-2", slots: 1 }));
+});
+```
