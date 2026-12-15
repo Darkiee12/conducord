@@ -837,4 +837,86 @@ describe("conducord/tasks/bullmq", () => {
       "queue.close",
     ]);
   });
+
+  it("forwards TasksPlugin concurrency to BullMQ Worker while respecting explicit workerOptions.concurrency", async () => {
+    const globalHarness = makeFakeBullMQHarness();
+
+    const simpleTask = Task.make({
+      name: "simple-job",
+      execute: () => Effect.void,
+    });
+
+    const globalPlugin = TasksPlugin.make({
+      tasks: [simpleTask],
+      concurrency: 6,
+      driver: BullMQTaskDriver.layer({
+        connection: { host: "127.0.0.1", port: 6379 },
+        createQueue: globalHarness.createQueue,
+        createWorker: globalHarness.createWorker,
+      }),
+    });
+
+    await Effect.runPromise(Effect.scoped(Layer.build(globalPlugin.layer)));
+
+    const globalWorkerOpts = globalHarness.getCreatedWorkerOptions();
+    expect(Option.isSome(globalWorkerOpts)).toBe(true);
+
+    if (Option.isSome(globalWorkerOpts)) {
+      expect(globalWorkerOpts.value.concurrency).toBe(6);
+    }
+
+    const perTaskHarness = makeFakeBullMQHarness();
+
+    const taskA = Task.make({
+      name: "task-a",
+      concurrency: 3,
+      execute: () => Effect.void,
+    });
+
+    const taskB = Task.make({
+      name: "task-b",
+      concurrency: 2,
+      execute: () => Effect.void,
+    });
+
+    const perTaskPlugin = TasksPlugin.make({
+      tasks: [taskA, taskB],
+      driver: BullMQTaskDriver.layer({
+        connection: { host: "127.0.0.1", port: 6379 },
+        createQueue: perTaskHarness.createQueue,
+        createWorker: perTaskHarness.createWorker,
+      }),
+    });
+
+    await Effect.runPromise(Effect.scoped(Layer.build(perTaskPlugin.layer)));
+
+    const perTaskWorkerOpts = perTaskHarness.getCreatedWorkerOptions();
+    expect(Option.isSome(perTaskWorkerOpts)).toBe(true);
+
+    if (Option.isSome(perTaskWorkerOpts)) {
+      expect(perTaskWorkerOpts.value.concurrency).toBe(5);
+    }
+
+    const overrideHarness = makeFakeBullMQHarness();
+
+    const overridePlugin = TasksPlugin.make({
+      tasks: [taskA, taskB],
+      concurrency: 4,
+      driver: BullMQTaskDriver.layer({
+        connection: { host: "127.0.0.1", port: 6379 },
+        workerOptions: { concurrency: 12 },
+        createQueue: overrideHarness.createQueue,
+        createWorker: overrideHarness.createWorker,
+      }),
+    });
+
+    await Effect.runPromise(Effect.scoped(Layer.build(overridePlugin.layer)));
+
+    const overrideWorkerOpts = overrideHarness.getCreatedWorkerOptions();
+    expect(Option.isSome(overrideWorkerOpts)).toBe(true);
+
+    if (Option.isSome(overrideWorkerOpts)) {
+      expect(overrideWorkerOpts.value.concurrency).toBe(12);
+    }
+  });
 });
