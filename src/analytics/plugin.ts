@@ -94,394 +94,466 @@ const CurrentInvocationBufferRef = Context.Reference<
   defaultValue: () => Option.none(),
 });
 
+interface BufferedConfig {
+  readonly maxBatchSize: number;
+  readonly flushInterval: Duration.Duration;
+  readonly maxQueueSize: number;
+  readonly dropStrategy: AnalyticsDropStrategy;
+}
+
+interface ResolvedPluginConfig {
+  readonly captureSet: HashSet.HashSet<AnalyticsInvocationKind>;
+  readonly privacyMode: AnalyticsPrivacyMode;
+  readonly buffered: BufferedConfig;
+  readonly perRequestTimeoutMs: number;
+  readonly shutdownTimeoutMs: number;
+  readonly filter: Option.Option<AnalyticsFilter>;
+}
+
 interface RuntimeSinkState {
   mode: "PerRequest" | "Buffered";
   droppedCount: number;
+  activeFlushQueue: Option.Option<Effect.Effect<void>>;
 }
 
-export const AnalyticsPlugin = {
-  make: <DriverR = never, ErrR = never>(
-    options: AnalyticsPluginOptions<DriverR, ErrR>,
-  ): PluginDefinition<
-    "conducord/analytics",
-    {
-      readonly routeE: never;
-      readonly routeR: never;
-      readonly routeAckR: never;
-      readonly routeAutoR: never;
-      readonly provides: Analytics | TelemetrySink;
-      readonly layerE: never;
-      readonly layerR: DriverR | ErrR;
-      readonly mwE: never;
-      readonly mwR: never;
-      readonly mwProvides: never;
-      readonly preMwProvides: never;
-      readonly autoMwProvides: never;
-      readonly httpE: never;
-      readonly httpR: never;
-      readonly daemonE: never;
-      readonly daemonR: never;
-      readonly ingressR: never;
+interface SinkRuntime {
+  readonly config: ResolvedPluginConfig;
+  readonly state: RuntimeSinkState;
+  readonly queue: Queue.Queue<AnalyticsEnvelope>;
+  readonly baseDriver: AnalyticsDriverService;
+  readonly reportError: (error: AnalyticsDriverError) => Effect.Effect<void>;
+}
+
+const resolveBufferedConfig = (strategy: AnalyticsFlushStrategy): BufferedConfig =>
+  Match.value(strategy).pipe(
+    Match.tag("Buffered", (cfg) => ({
+      maxBatchSize: cfg.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE,
+      flushInterval: cfg.flushInterval ?? DEFAULT_FLUSH_INTERVAL,
+      maxQueueSize: cfg.maxQueueSize ?? DEFAULT_MAX_QUEUE_SIZE,
+      dropStrategy: cfg.dropStrategy ?? DEFAULT_DROP_STRATEGY,
+    })),
+    Match.orElse(() => ({
+      maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
+      flushInterval: DEFAULT_FLUSH_INTERVAL,
+      maxQueueSize: DEFAULT_MAX_QUEUE_SIZE,
+      dropStrategy: DEFAULT_DROP_STRATEGY,
+    })),
+  );
+
+const resolvePerRequestTimeoutMs = (strategy: AnalyticsFlushStrategy): number =>
+  Match.value(strategy).pipe(
+    Match.tag("PerRequest", (cfg) => cfg.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+    Match.orElse(() => DEFAULT_TIMEOUT_MS),
+  );
+
+const resolveInitialMode = (strategy: AnalyticsFlushStrategy): "PerRequest" | "Buffered" =>
+  Match.value(strategy).pipe(
+    Match.tag("Buffered", () => "Buffered" as const),
+    Match.orElse(() => "PerRequest" as const),
+  );
+
+const shouldAttachDaemon = (strategy: AnalyticsFlushStrategy): boolean =>
+  Match.value(strategy).pipe(
+    Match.tag("PerRequest", () => false),
+    Match.orElse(() => true),
+  );
+
+const shouldCaptureEvent = (
+  captureSet: HashSet.HashSet<AnalyticsInvocationKind>,
+  event: TelemetryEvent,
+): boolean =>
+  Match.value(event).pipe(
+    Match.tag("InteractionCompleted", (ev) => HashSet.has(captureSet, ev.kind)),
+    Match.tag("Custom", () => true),
+    Match.exhaustive,
+  );
+
+const makeDriverErrorReporter =
+  <ErrR>(
+    onDriverError: ((error: AnalyticsDriverError) => Effect.Effect<void, never, ErrR>) | undefined,
+    errCtx: Context.Context<ErrR>,
+  ) =>
+  (error: AnalyticsDriverError): Effect.Effect<void> =>
+    onDriverError !== undefined
+      ? onDriverError(error).pipe(Effect.provide(errCtx))
+      : Effect.logWarning("Analytics driver operation failed").pipe(
+          Effect.annotateLogs({
+            driver: error.driver,
+            operation: error.operation,
+            reason: error.reason,
+            retryable: error.retryable,
+          }),
+        );
+
+const flushBatchWithDriver = (
+  driver: AnalyticsDriverService,
+  events: ReadonlyArray<AnalyticsEnvelope>,
+  reportError: (error: AnalyticsDriverError) => Effect.Effect<void>,
+): Effect.Effect<void> => {
+  if (events.length === 0) {
+    return Effect.void;
+  }
+
+  return Effect.gen(function* () {
+    let attempt = 0;
+
+    const attemptFlush: Effect.Effect<void, AnalyticsDriverError> = Effect.gen(function* () {
+      attempt += 1;
+      const flushedAt = yield* DateTime.now;
+
+      const batch: AnalyticsBatch = {
+        events,
+        flushedAt,
+        attempt,
+      };
+
+      yield* driver.flush(batch);
+    });
+
+    yield* attemptFlush.pipe(
+      Effect.retry({
+        schedule: Schedule.exponential(Duration.millis(DEFAULT_RETRY_BASE_DELAY_MS)),
+        times: DEFAULT_MAX_RETRIES,
+        while: (err) => err.retryable,
+      }),
+      Effect.catch(reportError),
+    );
+  });
+};
+
+const resolveActiveDriver = (
+  baseDriver: AnalyticsDriverService,
+): Effect.Effect<AnalyticsDriverService> =>
+  Effect.serviceOption(AnalyticsDriver).pipe(Effect.map(Option.getOrElse(() => baseDriver)));
+
+const flushQueuedBatch = (runtime: SinkRuntime): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const currentSize = yield* Queue.size(runtime.queue);
+
+    if (currentSize === 0) {
+      return;
     }
-  > => {
-    const captureSet = HashSet.fromIterable(options.capture ?? DEFAULT_CAPTURE_KINDS);
-    const privacyMode = options.privacy ?? AnalyticsPrivacyMode.Anonymous();
-    const flushStrategy = options.flush ?? AnalyticsFlushStrategy.Auto();
-    const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
 
-    const bufferedConfig = Match.value(flushStrategy).pipe(
-      Match.tag("Buffered", (cfg) => ({
-        maxBatchSize: cfg.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE,
-        flushInterval: cfg.flushInterval ?? DEFAULT_FLUSH_INTERVAL,
-        maxQueueSize: cfg.maxQueueSize ?? DEFAULT_MAX_QUEUE_SIZE,
-        dropStrategy: cfg.dropStrategy ?? DEFAULT_DROP_STRATEGY,
-      })),
-      Match.orElse(() => ({
-        maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
-        flushInterval: DEFAULT_FLUSH_INTERVAL,
-        maxQueueSize: DEFAULT_MAX_QUEUE_SIZE,
-        dropStrategy: DEFAULT_DROP_STRATEGY,
-      })),
+    const batchEvents = yield* Queue.takeBetween(
+      runtime.queue,
+      1,
+      runtime.config.buffered.maxBatchSize,
+    ).pipe(Effect.timeoutOption(Duration.millis(1)));
+
+    if (Option.isNone(batchEvents) || batchEvents.value.length === 0) {
+      return;
+    }
+
+    yield* flushBatchWithDriver(runtime.baseDriver, batchEvents.value, runtime.reportError);
+  });
+
+const drainAllQueuedEvents = (runtime: SinkRuntime): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const allEvents = yield* Queue.clear(runtime.queue);
+
+    if (allEvents.length === 0) {
+      return;
+    }
+
+    const step = runtime.config.buffered.maxBatchSize;
+
+    for (let i = 0; i < allEvents.length; i += step) {
+      const slice = allEvents.slice(i, i + step);
+      yield* flushBatchWithDriver(runtime.baseDriver, slice, runtime.reportError);
+    }
+  });
+
+const readCurrentRunMetadata: Effect.Effect<AnalyticsMetadata> = Effect.serviceOption(
+  CurrentTelemetryRun,
+).pipe(
+  Effect.flatMap((outer) =>
+    Option.match(Option.flatten(outer), {
+      onNone: () => Effect.succeed<AnalyticsMetadata>({}),
+      onSome: (handle) => handle.snapshot.pipe(Effect.map((snap) => snap.metadata)),
+    }),
+  ),
+);
+
+const buildEnvelope = (
+  config: ResolvedPluginConfig,
+  event: TelemetryEvent,
+): Effect.Effect<Option.Option<AnalyticsEnvelope>> =>
+  Effect.gen(function* () {
+    const disabled = yield* Effect.service(AnalyticsDisabled);
+
+    if (disabled || !shouldCaptureEvent(config.captureSet, event)) {
+      return Option.none();
+    }
+
+    const runMeta = yield* readCurrentRunMetadata;
+
+    const identity = yield* resolveAnalyticsIdentity(
+      config.privacyMode,
+      event.userId,
+      event.guildId,
     );
 
-    const perRequestTimeoutMs = Match.value(flushStrategy).pipe(
-      Match.tag("PerRequest", (cfg) => cfg.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-      Match.orElse(() => DEFAULT_TIMEOUT_MS),
-    );
+    const traceId = yield* currentTraceId;
 
-    const initialMode: "PerRequest" | "Buffered" = Match.value(flushStrategy).pipe(
-      Match.tag("Buffered", () => "Buffered" as const),
-      Match.orElse(() => "PerRequest" as const),
-    );
-
-    const runtimeState: RuntimeSinkState = {
-      mode: initialMode,
-      droppedCount: 0,
+    const rawEnvelope: AnalyticsEnvelope = {
+      id: globalThis.crypto.randomUUID(),
+      timestamp: event.timestamp,
+      identity,
+      traceId,
+      metadata: sanitizeAnalyticsMetadata(runMeta),
+      event,
     };
 
-    const attachDaemon = Match.value(flushStrategy).pipe(
-      Match.tag("PerRequest", () => false),
-      Match.orElse(() => true),
+    if (Option.isNone(config.filter)) {
+      return Option.some(rawEnvelope);
+    }
+
+    return config.filter.value(rawEnvelope);
+  });
+
+const enqueueEnvelope = (runtime: SinkRuntime, envelope: AnalyticsEnvelope): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    if (runtime.config.buffered.dropStrategy === "drop-oldest") {
+      yield* Queue.offer(runtime.queue, envelope);
+
+      return;
+    }
+
+    const offered = yield* Queue.offer(runtime.queue, envelope);
+
+    if (!offered) {
+      runtime.state.droppedCount += 1;
+      yield* Effect.logWarning("Analytics queue full; dropped event").pipe(
+        Effect.annotateLogs({
+          dropped_count: runtime.state.droppedCount,
+          max_queue_size: runtime.config.buffered.maxQueueSize,
+        }),
+      );
+    }
+  });
+
+const flushBufferRef = (
+  runtime: SinkRuntime,
+  bufferRef: Ref.Ref<ReadonlyArray<AnalyticsEnvelope>>,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const events = yield* Ref.getAndSet(bufferRef, []);
+
+    if (events.length === 0) {
+      return;
+    }
+
+    const driver = yield* resolveActiveDriver(runtime.baseDriver);
+    yield* flushBatchWithDriver(driver, events, runtime.reportError).pipe(
+      Effect.timeoutOption(Duration.millis(runtime.config.perRequestTimeoutMs)),
     );
+  });
 
-    let activeFlushQueue: Effect.Effect<void> | undefined;
+const makeTelemetrySinkService = (runtime: SinkRuntime): TelemetrySinkService => ({
+  emit: (event) =>
+    Effect.gen(function* () {
+      const maybeEnvelope = yield* buildEnvelope(runtime.config, event);
 
-    const makeLayer: Layer.Layer<Analytics | TelemetrySink, never, DriverR | ErrR> =
-      Layer.effectContext(
+      if (Option.isNone(maybeEnvelope)) {
+        return;
+      }
+
+      const envelope = maybeEnvelope.value;
+
+      if (runtime.state.mode === "Buffered") {
+        yield* enqueueEnvelope(runtime, envelope);
+
+        return;
+      }
+
+      const maybeBuffer = yield* Effect.service(CurrentInvocationBufferRef);
+
+      if (Option.isSome(maybeBuffer)) {
+        yield* Ref.update(maybeBuffer.value, (items) => [...items, envelope]);
+
+        return;
+      }
+
+      const driver = yield* resolveActiveDriver(runtime.baseDriver);
+      yield* flushBatchWithDriver(driver, [envelope], runtime.reportError).pipe(
+        Effect.timeoutOption(Duration.millis(runtime.config.perRequestTimeoutMs)),
+        Effect.forkDetach,
+        Effect.asVoid,
+      );
+    }),
+
+  withInvocationBuffer: (run) =>
+    Effect.gen(function* () {
+      if (runtime.state.mode === "Buffered") {
+        return yield* run({ flush: Effect.void, hasPendingFlush: false });
+      }
+
+      const bufferRef = yield* Ref.make<ReadonlyArray<AnalyticsEnvelope>>([]);
+      const driver = yield* resolveActiveDriver(runtime.baseDriver);
+
+      const flush: Effect.Effect<void> = flushBufferRef(runtime, bufferRef).pipe(
+        Effect.provideService(AnalyticsDriver, driver),
+      );
+
+      return yield* run({ flush, hasPendingFlush: true }).pipe(
+        Effect.provideService(CurrentInvocationBufferRef, Option.some(bufferRef)),
+        Effect.onError(() => flush),
+      );
+    }),
+});
+
+const makeAnalyticsService = (
+  sinkService: TelemetrySinkService,
+  runtime: SinkRuntime,
+): AnalyticsService => ({
+  track: (definition, payload, trackOptions) =>
+    Effect.gen(function* () {
+      const encodedPayload = yield* Schema.encodeEffect(definition.schema)(payload).pipe(
+        Effect.orDie,
+      );
+
+      const timestamp = yield* DateTime.now;
+      yield* sinkService.emit(
+        TelemetryEvent.Custom({
+          event: definition.event,
+          pluginId: definition.pluginId,
+          suffix: definition.suffix,
+          payload: encodedPayload,
+          guildId: trackOptions?.guildId ?? Option.none(),
+          userId: trackOptions?.userId ?? Option.none(),
+          timestamp,
+        }),
+      );
+    }),
+
+  flush: drainAllQueuedEvents(runtime),
+});
+
+const makePluginLayer = <DriverR, ErrR>(
+  options: AnalyticsPluginOptions<DriverR, ErrR>,
+  config: ResolvedPluginConfig,
+  state: RuntimeSinkState,
+): Layer.Layer<Analytics | TelemetrySink, never, DriverR | ErrR> =>
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const baseDriverCtx = yield* Layer.build(options.driver);
+      const baseDriver = Context.get(baseDriverCtx, AnalyticsDriver);
+      const errCtx = yield* Effect.context<ErrR>();
+
+      const queue =
+        config.buffered.dropStrategy === "drop-oldest"
+          ? yield* Queue.sliding<AnalyticsEnvelope>(config.buffered.maxQueueSize)
+          : yield* Queue.dropping<AnalyticsEnvelope>(config.buffered.maxQueueSize);
+
+      const runtime: SinkRuntime = {
+        config,
+        state,
+        queue,
+        baseDriver,
+        reportError: makeDriverErrorReporter(options.onDriverError, errCtx),
+      };
+
+      state.activeFlushQueue = Option.some(flushQueuedBatch(runtime));
+
+      yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
-          const baseDriverCtx = yield* Layer.build(options.driver);
-          const baseDriver = Context.get(baseDriverCtx, AnalyticsDriver);
-          const errCtx = yield* Effect.context<ErrR>();
-
-          const queue =
-            bufferedConfig.dropStrategy === "drop-oldest"
-              ? yield* Queue.sliding<AnalyticsEnvelope>(bufferedConfig.maxQueueSize)
-              : yield* Queue.dropping<AnalyticsEnvelope>(bufferedConfig.maxQueueSize);
-
-          const reportDriverError = (error: AnalyticsDriverError): Effect.Effect<void> =>
-            options.onDriverError !== undefined
-              ? options.onDriverError(error).pipe(Effect.provide(errCtx))
-              : Effect.logWarning("Analytics driver operation failed").pipe(
-                  Effect.annotateLogs({
-                    driver: error.driver,
-                    operation: error.operation,
-                    reason: error.reason,
-                    retryable: error.retryable,
-                  }),
-                );
-
-          const flushBatchWithDriver = (
-            driver: AnalyticsDriverService,
-            events: ReadonlyArray<AnalyticsEnvelope>,
-          ): Effect.Effect<void> => {
-            if (events.length === 0) {
-              return Effect.void;
-            }
-
-            return Effect.gen(function* () {
-              let attempt = 0;
-
-              const attemptFlush: Effect.Effect<void, AnalyticsDriverError> = Effect.gen(
-                function* () {
-                  attempt += 1;
-                  const flushedAt = yield* DateTime.now;
-
-                  const batch: AnalyticsBatch = {
-                    events,
-                    flushedAt,
-                    attempt,
-                  };
-
-                  yield* driver.flush(batch);
-                },
-              );
-
-              yield* attemptFlush.pipe(
-                Effect.retry({
-                  schedule: Schedule.exponential(Duration.millis(DEFAULT_RETRY_BASE_DELAY_MS)),
-                  times: DEFAULT_MAX_RETRIES,
-                  while: (err) => err.retryable,
-                }),
-                Effect.catch(reportDriverError),
-              );
-            });
-          };
-
-          const resolveActiveDriver: Effect.Effect<AnalyticsDriverService> = Effect.serviceOption(
-            AnalyticsDriver,
-          ).pipe(Effect.map(Option.getOrElse(() => baseDriver)));
-
-          const flushQueuedEvents: Effect.Effect<void> = Effect.gen(function* () {
-            const currentSize = yield* Queue.size(queue);
-
-            if (currentSize === 0) {
-              return;
-            }
-
-            const batchEvents = yield* Queue.takeBetween(
-              queue,
-              1,
-              bufferedConfig.maxBatchSize,
-            ).pipe(Effect.timeoutOption(Duration.millis(1)));
-
-            if (Option.isNone(batchEvents) || batchEvents.value.length === 0) {
-              return;
-            }
-
-            yield* flushBatchWithDriver(baseDriver, batchEvents.value);
-          });
-
-          const drainAllQueuedEvents: Effect.Effect<void> = Effect.gen(function* () {
-            const allEvents = yield* Queue.clear(queue);
-
-            if (allEvents.length === 0) {
-              return;
-            }
-
-            for (let i = 0; i < allEvents.length; i += bufferedConfig.maxBatchSize) {
-              const slice = allEvents.slice(i, i + bufferedConfig.maxBatchSize);
-              yield* flushBatchWithDriver(baseDriver, slice);
-            }
-          });
-
-          activeFlushQueue = flushQueuedEvents;
-
-          yield* Effect.addFinalizer(() =>
-            Effect.gen(function* () {
-              yield* drainAllQueuedEvents.pipe(
-                Effect.timeoutOption(Duration.millis(shutdownTimeoutMs)),
-              );
-
-              if (baseDriver.shutdown !== undefined) {
-                yield* baseDriver.shutdown.pipe(
-                  Effect.catch(reportDriverError),
-                  Effect.timeoutOption(Duration.millis(shutdownTimeoutMs)),
-                );
-              }
-            }),
+          yield* drainAllQueuedEvents(runtime).pipe(
+            Effect.timeoutOption(Duration.millis(config.shutdownTimeoutMs)),
           );
 
-          const shouldCaptureEvent = (event: TelemetryEvent): boolean =>
-            Match.value(event).pipe(
-              Match.tag("InteractionCompleted", (ev) => HashSet.has(captureSet, ev.kind)),
-              Match.tag("Custom", () => true),
-              Match.exhaustive,
+          if (baseDriver.shutdown !== undefined) {
+            yield* baseDriver.shutdown.pipe(
+              Effect.catch(runtime.reportError),
+              Effect.timeoutOption(Duration.millis(config.shutdownTimeoutMs)),
             );
-
-          const buildEnvelope = (
-            event: TelemetryEvent,
-          ): Effect.Effect<Option.Option<AnalyticsEnvelope>> =>
-            Effect.gen(function* () {
-              const disabled = yield* Effect.service(AnalyticsDisabled);
-
-              if (disabled || !shouldCaptureEvent(event)) {
-                return Option.none();
-              }
-
-              const runMeta: AnalyticsMetadata = yield* Effect.serviceOption(
-                CurrentTelemetryRun,
-              ).pipe(
-                Effect.flatMap((outer) =>
-                  Option.match(Option.flatten(outer), {
-                    onNone: () => Effect.succeed<AnalyticsMetadata>({}),
-                    onSome: (handle) => handle.snapshot.pipe(Effect.map((snap) => snap.metadata)),
-                  }),
-                ),
-              );
-
-              const identity = yield* resolveAnalyticsIdentity(
-                privacyMode,
-                event.userId,
-                event.guildId,
-              );
-
-              const traceId = yield* currentTraceId;
-
-              const rawEnvelope: AnalyticsEnvelope = {
-                id: globalThis.crypto.randomUUID(),
-                timestamp: event.timestamp,
-                identity,
-                traceId,
-                metadata: sanitizeAnalyticsMetadata(runMeta),
-                event,
-              };
-
-              if (options.filter === undefined) {
-                return Option.some(rawEnvelope);
-              }
-
-              return options.filter(rawEnvelope);
-            });
-
-          const enqueueEnvelope = (envelope: AnalyticsEnvelope): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              if (bufferedConfig.dropStrategy === "drop-oldest") {
-                yield* Queue.offer(queue, envelope);
-
-                return;
-              }
-
-              const offered = yield* Queue.offer(queue, envelope);
-
-              if (!offered) {
-                runtimeState.droppedCount += 1;
-                yield* Effect.logWarning("Analytics queue full; dropped event").pipe(
-                  Effect.annotateLogs({
-                    dropped_count: runtimeState.droppedCount,
-                    max_queue_size: bufferedConfig.maxQueueSize,
-                  }),
-                );
-              }
-            });
-
-          const flushBufferRef = (
-            bufferRef: Ref.Ref<ReadonlyArray<AnalyticsEnvelope>>,
-          ): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              const events = yield* Ref.getAndSet(bufferRef, []);
-
-              if (events.length === 0) {
-                return;
-              }
-
-              const driver = yield* resolveActiveDriver;
-              yield* flushBatchWithDriver(driver, events).pipe(
-                Effect.timeoutOption(Duration.millis(perRequestTimeoutMs)),
-              );
-            });
-
-          const sinkService: TelemetrySinkService = {
-            emit: (event) =>
-              Effect.gen(function* () {
-                const maybeEnvelope = yield* buildEnvelope(event);
-
-                if (Option.isNone(maybeEnvelope)) {
-                  return;
-                }
-
-                const envelope = maybeEnvelope.value;
-
-                if (runtimeState.mode === "Buffered") {
-                  yield* enqueueEnvelope(envelope);
-
-                  return;
-                }
-
-                const maybeBuffer = yield* Effect.service(CurrentInvocationBufferRef);
-
-                if (Option.isSome(maybeBuffer)) {
-                  yield* Ref.update(maybeBuffer.value, (items) => [...items, envelope]);
-
-                  return;
-                }
-
-                const driver = yield* resolveActiveDriver;
-                yield* flushBatchWithDriver(driver, [envelope]).pipe(
-                  Effect.timeoutOption(Duration.millis(perRequestTimeoutMs)),
-                  Effect.forkDetach,
-                  Effect.asVoid,
-                );
-              }),
-
-            withInvocationBuffer: (run) =>
-              Effect.gen(function* () {
-                if (runtimeState.mode === "Buffered") {
-                  return yield* run({ flush: Effect.void, hasPendingFlush: false });
-                }
-
-                const bufferRef = yield* Ref.make<ReadonlyArray<AnalyticsEnvelope>>([]);
-                const driver = yield* resolveActiveDriver;
-
-                const flush: Effect.Effect<void> = flushBufferRef(bufferRef).pipe(
-                  Effect.provideService(AnalyticsDriver, driver),
-                );
-
-                return yield* run({ flush, hasPendingFlush: true }).pipe(
-                  Effect.provideService(CurrentInvocationBufferRef, Option.some(bufferRef)),
-                  Effect.onError(() => flush),
-                );
-              }),
-          };
-
-          const analyticsService: AnalyticsService = {
-            track: (definition, payload, trackOptions) =>
-              Effect.gen(function* () {
-                const encodedPayload = yield* Schema.encodeEffect(definition.schema)(payload).pipe(
-                  Effect.orDie,
-                );
-
-                const timestamp = yield* DateTime.now;
-                yield* sinkService.emit(
-                  TelemetryEvent.Custom({
-                    event: definition.event,
-                    pluginId: definition.pluginId,
-                    suffix: definition.suffix,
-                    payload: encodedPayload,
-                    guildId: trackOptions?.guildId ?? Option.none(),
-                    userId: trackOptions?.userId ?? Option.none(),
-                    timestamp,
-                  }),
-                );
-              }),
-
-            flush: drainAllQueuedEvents,
-          };
-
-          return Context.make(Analytics, analyticsService).pipe(
-            Context.add(TelemetrySink, sinkService),
-          );
+          }
         }),
       );
 
-    const daemons: ReadonlyArray<PluginDaemon> = attachDaemon
-      ? [
-          {
-            name: "conducord/analytics-flusher",
-            startAfter: "boot",
-            run: Effect.gen(function* () {
-              runtimeState.mode = "Buffered";
+      const sinkService = makeTelemetrySinkService(runtime);
+      const analyticsService = makeAnalyticsService(sinkService, runtime);
 
-              const loop = Effect.gen(function* () {
-                if (activeFlushQueue !== undefined) {
-                  yield* activeFlushQueue;
-                }
-              }).pipe(
-                Effect.repeat(Schedule.spaced(bufferedConfig.flushInterval)),
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Analytics flusher daemon error", cause),
-                ),
-              );
+      return Context.make(Analytics, analyticsService).pipe(
+        Context.add(TelemetrySink, sinkService),
+      );
+    }),
+  );
 
-              yield* loop;
-            }),
-          },
-        ]
-      : [];
+const makeFlusherDaemon = (
+  state: RuntimeSinkState,
+  flushInterval: Duration.Duration,
+): PluginDaemon => ({
+  name: "conducord/analytics-flusher",
+  startAfter: "boot",
+  run: Effect.gen(function* () {
+    state.mode = "Buffered";
 
-    return Plugin.make({
-      name: "conducord/analytics",
-      layer: makeLayer,
-      daemons,
+    const tick = Effect.gen(function* () {
+      if (Option.isSome(state.activeFlushQueue)) {
+        yield* state.activeFlushQueue.value;
+      }
     });
-  },
+
+    yield* tick.pipe(
+      Effect.repeat(Schedule.spaced(flushInterval)),
+      Effect.catchCause((cause) => Effect.logWarning("Analytics flusher daemon error", cause)),
+    );
+  }),
+});
+
+const make = <DriverR = never, ErrR = never>(
+  options: AnalyticsPluginOptions<DriverR, ErrR>,
+): PluginDefinition<
+  "conducord/analytics",
+  {
+    readonly routeE: never;
+    readonly routeR: never;
+    readonly routeAckR: never;
+    readonly routeAutoR: never;
+    readonly provides: Analytics | TelemetrySink;
+    readonly layerE: never;
+    readonly layerR: DriverR | ErrR;
+    readonly mwE: never;
+    readonly mwR: never;
+    readonly mwProvides: never;
+    readonly preMwProvides: never;
+    readonly autoMwProvides: never;
+    readonly httpE: never;
+    readonly httpR: never;
+    readonly daemonE: never;
+    readonly daemonR: never;
+    readonly ingressR: never;
+  }
+> => {
+  const flushStrategy = options.flush ?? AnalyticsFlushStrategy.Auto();
+  const buffered = resolveBufferedConfig(flushStrategy);
+
+  const config: ResolvedPluginConfig = {
+    captureSet: HashSet.fromIterable(options.capture ?? DEFAULT_CAPTURE_KINDS),
+    privacyMode: options.privacy ?? AnalyticsPrivacyMode.Anonymous(),
+    buffered,
+    perRequestTimeoutMs: resolvePerRequestTimeoutMs(flushStrategy),
+    shutdownTimeoutMs: options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS,
+    filter: Option.fromUndefinedOr(options.filter),
+  };
+
+  const state: RuntimeSinkState = {
+    mode: resolveInitialMode(flushStrategy),
+    droppedCount: 0,
+    activeFlushQueue: Option.none(),
+  };
+
+  const daemons: ReadonlyArray<PluginDaemon> = shouldAttachDaemon(flushStrategy)
+    ? [makeFlusherDaemon(state, buffered.flushInterval)]
+    : [];
+
+  return Plugin.make({
+    name: "conducord/analytics",
+    layer: makePluginLayer(options, config, state),
+    daemons,
+  });
+};
+
+export const AnalyticsPlugin = {
+  make,
 } as const;
