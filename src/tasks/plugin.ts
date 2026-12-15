@@ -2,6 +2,7 @@ import {
   Cause,
   Clock,
   Context,
+  Deferred,
   type Duration,
   Effect,
   Layer,
@@ -9,10 +10,9 @@ import {
   Option,
   Predicate,
   Ref,
-  Scope,
+  type Scope,
   Semaphore,
 } from "effect";
-import { Event } from "#bot/event";
 import { Plugin } from "#bot/plugin";
 import { Observability } from "#observability";
 import {
@@ -161,29 +161,29 @@ const withSemaphores =
       : withGlobal;
   };
 
-interface InternalTaskRuntime<TaskR, ErrR> {
+interface InternalTaskRuntime<TaskR> {
   readonly scheduler: TaskSchedulerService;
-  readonly setContext: (ctx: Context.Context<TaskR | ErrR>) => Effect.Effect<void>;
   readonly startWithContext: (
-    ctx: Context.Context<TaskR | ErrR>,
-  ) => Effect.Effect<void, TaskDriverError>;
+    ctx: Context.Context<TaskR>,
+  ) => Effect.Effect<void, TaskDriverError, Scope.Scope>;
 }
 
 const buildTaskRuntime = <TaskR, ErrR>(options: {
   readonly tasks: ReadonlyArray<AnyTaskDefinition<TaskR>>;
   readonly driver: TaskDriverService;
-  readonly scope: Scope.Scope;
+  readonly errContext: Context.Context<ErrR>;
+  readonly taskContext: Option.Option<Context.Context<TaskR>>;
   readonly concurrency: Option.Option<number>;
   readonly defaultRetry: Option.Option<TaskRetryPolicy>;
   readonly onError: Option.Option<(event: TaskFailureEvent) => Effect.Effect<void, never, ErrR>>;
-}): Effect.Effect<InternalTaskRuntime<TaskR, ErrR>, TaskDuplicateError | TaskScheduleError> =>
+}): Effect.Effect<InternalTaskRuntime<TaskR>, TaskDuplicateError | TaskScheduleError> =>
   Effect.gen(function* () {
-    const globalSemaphore = Option.isSome(options.concurrency)
-      ? Option.some(
-          yield* Semaphore.make(
-            yield* validateConcurrency("conducord/tasks", options.concurrency.value),
-          ),
-        )
+    const validatedGlobalConcurrency = Option.isSome(options.concurrency)
+      ? Option.some(yield* validateConcurrency("conducord/tasks", options.concurrency.value))
+      : Option.none<number>();
+
+    const globalSemaphore = Option.isSome(validatedGlobalConcurrency)
+      ? Option.some(yield* Semaphore.make(validatedGlobalConcurrency.value))
       : Option.none<Semaphore.Semaphore>();
 
     if (Option.isSome(options.defaultRetry)) {
@@ -192,6 +192,8 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
 
     const taskMap = new Map<string, AnyTaskDefinition<TaskR>>();
     const taskSemaphores = new Map<string, Semaphore.Semaphore>();
+    let taskConcurrencySum = 0;
+    let hasTaskConcurrency = false;
 
     for (const task of options.tasks) {
       if (taskMap.has(task.name)) {
@@ -209,27 +211,31 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
       if (Option.isSome(task.concurrency)) {
         const permits = yield* validateConcurrency(task.name, task.concurrency.value);
         taskSemaphores.set(task.name, yield* Semaphore.make(permits));
+        taskConcurrencySum += permits;
+        hasTaskConcurrency = true;
       }
 
       taskMap.set(task.name, task);
     }
 
+    const driverConcurrency: Option.Option<number> = Option.isSome(validatedGlobalConcurrency)
+      ? validatedGlobalConcurrency
+      : hasTaskConcurrency
+        ? Option.some(taskConcurrencySum)
+        : Option.none<number>();
+
     const startedRef = yield* Ref.make(false);
-    const contextRef = yield* Ref.make<Option.Option<Context.Context<TaskR | ErrR>>>(Option.none());
 
     const resolveRetryForTask = (task: AnyTaskDefinition<TaskR>): Option.Option<TaskRetryPolicy> =>
       Option.orElse(task.retry, () => options.defaultRetry);
 
-    const notifyError = (
-      event: TaskFailureEvent,
-      capturedCtx: Option.Option<Context.Context<TaskR | ErrR>>,
-    ): Effect.Effect<void> => {
-      if (Option.isNone(options.onError) || Option.isNone(capturedCtx)) {
+    const notifyError = (event: TaskFailureEvent): Effect.Effect<void> => {
+      if (Option.isNone(options.onError)) {
         return Effect.void;
       }
 
       return options.onError.value(event).pipe(
-        Effect.provideContext(capturedCtx.value),
+        Effect.provideContext(options.errContext),
         Effect.catchCause((cause) =>
           Effect.logError("Task onError observer failed", Cause.pretty(cause)).pipe(
             Effect.annotateLogs({ task: event.taskName, job_id: event.jobId }),
@@ -240,7 +246,7 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
 
     const executeSingleAttempt = (
       execution: TaskDriverExecution,
-      capturedCtx: Option.Option<Context.Context<TaskR | ErrR>>,
+      capturedCtx: Option.Option<Context.Context<TaskR>>,
     ): Effect.Effect<TaskExecutionOutcome, TaskExecutionError> =>
       Effect.gen(function* () {
         const attemptId = generateAttemptId();
@@ -264,16 +270,13 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
             Observability.withCorrelation(correlation),
           );
 
-          yield* notifyError(
-            {
-              taskName: execution.taskName,
-              jobId: execution.jobId,
-              attempt: execution.attempt,
-              attemptId,
-              error: notFound,
-            },
-            capturedCtx,
-          );
+          yield* notifyError({
+            taskName: execution.taskName,
+            jobId: execution.jobId,
+            attempt: execution.attempt,
+            attemptId,
+            error: notFound,
+          });
 
           return yield* notFound;
         }
@@ -315,16 +318,13 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
             Effect.logError("Task attempt failed", error.message).pipe(
               Observability.withCorrelation(correlation),
               Effect.andThen(
-                notifyError(
-                  {
-                    taskName: execution.taskName,
-                    jobId: execution.jobId,
-                    attempt: execution.attempt,
-                    attemptId,
-                    error,
-                  },
-                  capturedCtx,
-                ),
+                notifyError({
+                  taskName: execution.taskName,
+                  jobId: execution.jobId,
+                  attempt: execution.attempt,
+                  attemptId,
+                  error,
+                }),
               ),
             ),
           ),
@@ -356,11 +356,9 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
     });
 
     const startWithContext = (
-      ctx: Context.Context<TaskR | ErrR>,
-    ): Effect.Effect<void, TaskDriverError> =>
+      ctx: Context.Context<TaskR>,
+    ): Effect.Effect<void, TaskDriverError, Scope.Scope> =>
       Effect.gen(function* () {
-        yield* Ref.set(contextRef, Option.some(ctx));
-
         const alreadyStarted = yield* Ref.modify(startedRef, (started) =>
           started ? ([true, true] as const) : ([false, true] as const),
         );
@@ -374,7 +372,7 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
         const runner: TaskExecutionHandler = (execution) =>
           executeSingleAttempt(execution, Option.some(ctx));
 
-        yield* options.driver.start(runner).pipe(Scope.provide(options.scope));
+        yield* options.driver.start(runner, { concurrency: driverConcurrency });
       });
 
     const ensureRegistered = (
@@ -460,7 +458,6 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
         const scheduledAt = yield* Clock.currentTimeMillis;
         const jobId = TaskJobId.make(task.name, `run-${crypto.randomUUID()}`);
         const callerCtx = yield* Effect.context<R>();
-        const storedCtx = yield* Ref.get(contextRef);
         const taskSemaphore = Option.fromUndefinedOr(taskSemaphores.get(task.name));
 
         return yield* TaskRetry.runWithPolicy(resolveRetryForTask(registered), (attempt) =>
@@ -501,16 +498,13 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
                 Effect.logError("Task attempt failed", error.message).pipe(
                   Observability.withCorrelation(correlation),
                   Effect.andThen(
-                    notifyError(
-                      {
-                        taskName: task.name,
-                        jobId,
-                        attempt,
-                        attemptId,
-                        error,
-                      },
-                      storedCtx,
-                    ),
+                    notifyError({
+                      taskName: task.name,
+                      jobId,
+                      attempt,
+                      attemptId,
+                      error,
+                    }),
                   ),
                 ),
               ),
@@ -523,7 +517,6 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const scheduledAt = opts?.scheduledAt ?? now;
-        const storedCtx = yield* Ref.get(contextRef);
 
         const matchingTasks: Array<AnyTaskDefinition<TaskR>> = [];
 
@@ -556,7 +549,7 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
                   scheduledAt,
                   attempt,
                 },
-                storedCtx,
+                options.taskContext,
               ),
             ).pipe(
               Effect.map((outcome): TaskTriggerResult => ({
@@ -596,7 +589,6 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
 
     return {
       scheduler,
-      setContext: (ctx: Context.Context<TaskR | ErrR>) => Ref.set(contextRef, Option.some(ctx)),
       startWithContext,
     };
   });
@@ -623,22 +615,21 @@ export const TasksPlugin = {
       TaskScheduler,
       Effect.gen(function* () {
         const driver = yield* TaskDriver;
-        const scope = yield* Effect.scope;
-        const capturedCtx = yield* Effect.context<TaskR | ErrR>();
+        const capturedTaskCtx = yield* Effect.context<TaskR>();
+        const capturedErrCtx = yield* Effect.context<ErrR>();
 
         const runtime = yield* buildTaskRuntime<TaskR, ErrR>({
           tasks: options.tasks,
           driver,
-          scope,
+          errContext: capturedErrCtx,
+          taskContext: Option.some(capturedTaskCtx),
           concurrency: Option.fromUndefinedOr(options.concurrency),
           defaultRetry: Option.fromUndefinedOr(options.defaultRetry),
           onError: Option.fromUndefinedOr(options.onError),
         });
 
-        yield* runtime.setContext(capturedCtx);
-
         if (autoStart) {
-          yield* runtime.startWithContext(capturedCtx);
+          yield* runtime.startWithContext(capturedTaskCtx);
         }
 
         return runtime.scheduler;
@@ -663,57 +654,56 @@ export const TasksPlugin = {
     const pluginName = options.name ?? "conducord/tasks";
     const driverLayer = options.driver ?? MemoryTaskDriver.layer();
 
-    class GatewayStarter extends Context.Service<
-      GatewayStarter,
-      {
-        readonly start: (ctx: Context.Context<TaskR>) => Effect.Effect<void, TaskDriverError>;
-      }
-    >()(`conducord/tasks/GatewayStarter/${pluginName}`) {}
+    const startDeferred =
+      Deferred.makeUnsafe<
+        (ctx: Context.Context<TaskR>) => Effect.Effect<void, TaskDriverError, Scope.Scope>
+      >();
 
     const pluginLayer: Layer.Layer<
-      TaskScheduler | GatewayStarter,
+      TaskScheduler,
       TaskDuplicateError | TaskScheduleError | DriverE,
       DriverR | ErrR
-    > = Layer.effectContext(
+    > = Layer.effect(
+      TaskScheduler,
       Effect.gen(function* () {
         const driver = yield* TaskDriver;
-        const scope = yield* Effect.scope;
         const baseErrCtx = yield* Effect.context<ErrR>();
 
         const runtime = yield* buildTaskRuntime<TaskR, ErrR>({
           tasks: options.tasks,
           driver,
-          scope,
+          errContext: baseErrCtx,
+          taskContext: Option.none(),
           concurrency: Option.fromUndefinedOr(options.concurrency),
           defaultRetry: Option.fromUndefinedOr(options.defaultRetry),
           onError: Option.fromUndefinedOr(options.onError),
         });
 
-        const starter = {
-          start: (readyCtx: Context.Context<TaskR>) =>
-            runtime.startWithContext(Context.merge(baseErrCtx, readyCtx)),
-        };
+        yield* Deferred.succeed(startDeferred, runtime.startWithContext);
 
-        return Context.make(TaskScheduler, runtime.scheduler).pipe(
-          Context.add(GatewayStarter, starter),
-        );
+        return runtime.scheduler;
       }),
     ).pipe(Layer.provide(driverLayer));
-
-    const readyRoute = Event.make({
-      event: "Ready",
-      handler: () =>
-        Effect.gen(function* () {
-          const starter = yield* GatewayStarter;
-          const liveCtx = yield* Effect.context<TaskR>();
-          yield* starter.start(liveCtx);
-        }),
-    });
 
     return Plugin.make({
       name: pluginName,
       layer: pluginLayer,
-      routes: [readyRoute],
+      daemons: [
+        {
+          name: `${pluginName}:scheduler`,
+          startAfter: "ready",
+          run: Effect.scoped(
+            Effect.gen(function* () {
+              const liveCtx = yield* Effect.context<TaskR>();
+              const start = yield* Deferred.await(startDeferred);
+
+              yield* start(liveCtx);
+
+              return yield* Effect.never;
+            }),
+          ),
+        },
+      ],
     });
   },
 } as const;

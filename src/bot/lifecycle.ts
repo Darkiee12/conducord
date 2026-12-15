@@ -3,6 +3,7 @@ import {
   Cause,
   Clock,
   Context,
+  Data,
   Duration,
   Effect,
   HashMap,
@@ -36,6 +37,7 @@ import {
   type InteractionResponseUpdateOptionsWithoutFiles,
   type MultipartInteractionResponse,
 } from "effecord/interactions";
+import type { GatewayEvent } from "effecord/model/gateway";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
@@ -146,12 +148,142 @@ const MAX_AUTOCOMPLETE_CHOICES = 25;
 
 const MAX_AUTOCOMPLETE_TEXT_LENGTH = 100;
 
-export interface DispatcherOptions<E = never, R = never> {
+export type IngressLogAnnotationValue = string | number | boolean | null;
+
+export type IngressLogAnnotations = EffectRecord.ReadonlyRecord<string, IngressLogAnnotationValue>;
+
+export type IngressDenyResponse = Data.TaggedEnum<{
+  readonly Default: {};
+  readonly Ephemeral: {
+    readonly input: FollowupEditInput;
+  };
+  readonly Raw: {
+    readonly payload: InitialResponsePayload;
+  };
+}>;
+
+const IngressDenyResponseEnum = Data.taggedEnum<IngressDenyResponse>();
+
+export const IngressDenyResponse = {
+  Default: IngressDenyResponseEnum.Default,
+  Ephemeral: IngressDenyResponseEnum.Ephemeral,
+  Raw: IngressDenyResponseEnum.Raw,
+  $is: IngressDenyResponseEnum.$is,
+  $match: IngressDenyResponseEnum.$match,
+  toInitialPayload: (
+    response: IngressDenyResponse,
+    defaultAllowedMentions: AllowedMentionsPolicy,
+  ): InitialResponsePayload =>
+    IngressDenyResponseEnum.$match(response, {
+      Default: () => InteractionResponse.ephemeral("This interaction is not permitted."),
+      Ephemeral: ({ input }) => toEphemeralResponsePayload(input, defaultAllowedMentions),
+      Raw: ({ payload }) => payload,
+    }),
+} as const;
+
+export type IngressDecision = Data.TaggedEnum<{
+  readonly Allow: {
+    readonly annotations: IngressLogAnnotations;
+  };
+  readonly Deny: {
+    readonly response: IngressDenyResponse;
+  };
+}>;
+
+const IngressDecisionEnum = Data.taggedEnum<IngressDecision>();
+
+export const IngressDecision = {
+  Allow: IngressDecisionEnum.Allow,
+  Deny: IngressDecisionEnum.Deny,
+  $is: IngressDecisionEnum.$is,
+  $match: IngressDecisionEnum.$match,
+  allow: (annotations: IngressLogAnnotations = {}): IngressDecision =>
+    IngressDecisionEnum.Allow({ annotations }),
+  deny: (response: IngressDenyResponse = IngressDenyResponse.Default()): IngressDecision =>
+    IngressDecisionEnum.Deny({ response }),
+  denyEphemeral: (input: FollowupEditInput): IngressDecision =>
+    IngressDecisionEnum.Deny({ response: IngressDenyResponse.Ephemeral({ input }) }),
+  denyRaw: (payload: InitialResponsePayload): IngressDecision =>
+    IngressDecisionEnum.Deny({ response: IngressDenyResponse.Raw({ payload }) }),
+} as const;
+
+export interface IngressInterceptor<R = never> {
+  readonly name?: string;
+  readonly onInteraction?: (interaction: Interaction) => Effect.Effect<IngressDecision, never, R>;
+  readonly onGatewayEvent?: (event: GatewayEvent) => Effect.Effect<IngressDecision, never, R>;
+}
+
+const EMPTY_INGRESS_ANNOTATIONS: IngressLogAnnotations = {};
+
+export const runInteractionIngress = <R>(
+  interceptors: ReadonlyArray<IngressInterceptor<R>>,
+  interaction: Interaction,
+): Effect.Effect<IngressDecision, never, R> => {
+  if (interceptors.length === 0) {
+    return Effect.succeed(IngressDecision.allow());
+  }
+
+  return Effect.gen(function* () {
+    const mergedAnnotations: Record<string, IngressLogAnnotationValue> = {};
+
+    for (const interceptor of interceptors) {
+      if (Predicate.isUndefined(interceptor.onInteraction)) {
+        continue;
+      }
+
+      const decision = yield* interceptor.onInteraction(interaction);
+
+      if (IngressDecision.$is("Deny")(decision)) {
+        return decision;
+      }
+
+      if (!EffectRecord.isEmptyRecord(decision.annotations)) {
+        Object.assign(mergedAnnotations, decision.annotations);
+      }
+    }
+
+    return IngressDecision.allow(mergedAnnotations);
+  });
+};
+
+export const runGatewayEventIngress = <R>(
+  interceptors: ReadonlyArray<IngressInterceptor<R>>,
+  event: GatewayEvent,
+): Effect.Effect<IngressDecision, never, R> => {
+  if (interceptors.length === 0) {
+    return Effect.succeed(IngressDecision.allow());
+  }
+
+  return Effect.gen(function* () {
+    const mergedAnnotations: Record<string, IngressLogAnnotationValue> = {};
+
+    for (const interceptor of interceptors) {
+      if (Predicate.isUndefined(interceptor.onGatewayEvent)) {
+        continue;
+      }
+
+      const decision = yield* interceptor.onGatewayEvent(event);
+
+      if (IngressDecision.$is("Deny")(decision)) {
+        return decision;
+      }
+
+      if (!EffectRecord.isEmptyRecord(decision.annotations)) {
+        Object.assign(mergedAnnotations, decision.annotations);
+      }
+    }
+
+    return IngressDecision.allow(mergedAnnotations);
+  });
+};
+
+export interface DispatcherOptions<E = never, R = never, IngressR = never> {
   readonly onError?: ErrorFormatter<E, R>;
   readonly followupAdapter?: (interaction: Interaction) => FollowupAdapter;
   readonly autocompleteTimeoutMs?: number;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
+  readonly ingressInterceptors?: ReadonlyArray<IngressInterceptor<IngressR>>;
 }
 
 interface InitialResponderPair {
@@ -600,19 +732,19 @@ const buildCommandInvocation = (
   );
 };
 
-const toImmediateDispatchResult = (
-  payload: InitialResponsePayload,
-): InteractionDispatchResult<never, never> =>
-  isMultipartInteractionResponse(payload)
-    ? {
-        body: payload.body,
-        files: payload.files,
-        followup: Option.none(),
-      }
-    : {
-        body: payload,
-        followup: Option.none(),
-      };
+const DispatchResult = {
+  immediate: (payload: InitialResponsePayload): InteractionDispatchResult<never, never> =>
+    isMultipartInteractionResponse(payload)
+      ? {
+          body: payload.body,
+          files: payload.files,
+          followup: Option.none(),
+        }
+      : {
+          body: payload,
+          followup: Option.none(),
+        },
+} as const;
 
 interface ResponseSlot {
   value: InitialResponsePayload | undefined;
@@ -1500,10 +1632,10 @@ interface PreAckOutcomeSlot {
 }
 
 export const InteractionDispatcher = {
-  make: <E = never, R = never, ErrR = never>(
+  make: <E = never, R = never, ErrR = never, IngressR = never>(
     registry: RouteRegistry<E, R>,
-    options: DispatcherOptions<E, ErrR> = {},
-  ): EffecordInteractionDispatcher<E | LifecycleError, R | ErrR> => {
+    options: DispatcherOptions<E, ErrR, IngressR> = {},
+  ): EffecordInteractionDispatcher<E | LifecycleError, R | ErrR | IngressR> => {
     const onError = Option.fromUndefinedOr(options.onError);
     const configuredAdapter = Option.fromUndefinedOr(options.followupAdapter);
 
@@ -1512,19 +1644,25 @@ export const InteractionDispatcher = {
 
     const autocompleteTimeoutMs = options.autocompleteTimeoutMs ?? DEFAULT_AUTOCOMPLETE_TIMEOUT_MS;
     const validateUi = options.validateUi ?? true;
+    const ingressInterceptors = options.ingressInterceptors ?? [];
 
-    const dispatchWithFollowup = (
+    const dispatchAllowed = (
       interaction: Interaction,
+      ingressAnnotations: IngressLogAnnotations,
     ): Effect.Effect<
       InteractionDispatchResult<E | LifecycleError, R | ErrR>,
       E | LifecycleError,
       R | ErrR
     > => {
       if (interaction.type === InteractionType.enums.ApplicationCommandAutocomplete) {
-        return dispatchAutocomplete(registry, interaction, autocompleteTimeoutMs);
+        const autoEffect = dispatchAutocomplete(registry, interaction, autocompleteTimeoutMs);
+
+        return Predicate.isNotUndefined(ingressAnnotations)
+          ? autoEffect.pipe(Effect.annotateLogs(ingressAnnotations))
+          : autoEffect;
       }
 
-      return Effect.gen(function* () {
+      const mainEffect = Effect.gen(function* () {
         const startedAt = yield* Clock.currentTimeMillis;
 
         const resolvedOrFallback = yield* resolveInteractionRoute(registry, interaction).pipe(
@@ -1557,7 +1695,7 @@ export const InteractionDispatcher = {
         );
 
         if (Predicate.isTagged(resolvedOrFallback, "Fallback")) {
-          return toImmediateDispatchResult(resolvedOrFallback.payload);
+          return DispatchResult.immediate(resolvedOrFallback.payload);
         }
 
         const resolved = resolvedOrFallback.route;
@@ -1679,7 +1817,7 @@ export const InteractionDispatcher = {
         if (Option.isSome(fallbackResponse)) {
           yield* recordImmediateMetrics;
 
-          return toImmediateDispatchResult(fallbackResponse.value);
+          return DispatchResult.immediate(fallbackResponse.value);
         }
 
         const preAckOutcome = preAckOutcomeSlot.value;
@@ -1706,7 +1844,7 @@ export const InteractionDispatcher = {
             });
           }
 
-          return toImmediateDispatchResult(responseSlot.value);
+          return DispatchResult.immediate(responseSlot.value);
         }
 
         const ackBody = yield* ackBodyForPolicy(policy, resolved.trigger, resolved.allowUpdate);
@@ -1790,12 +1928,50 @@ export const InteractionDispatcher = {
           Effect.provide(phase2Context),
         );
 
+        const annotatedPhase2 = EffectRecord.isEmptyRecord(ingressAnnotations)
+          ? phase2Effect
+          : phase2Effect.pipe(Effect.annotateLogs(ingressAnnotations));
+
         return {
           body: ackBody,
-          followup: Option.some(phase2Effect),
+          followup: Option.some(annotatedPhase2),
         };
       });
+
+      return EffectRecord.isEmptyRecord(ingressAnnotations)
+        ? mainEffect
+        : mainEffect.pipe(Effect.annotateLogs(ingressAnnotations));
     };
+
+    const dispatchWithFollowup = (
+      interaction: Interaction,
+    ): Effect.Effect<
+      InteractionDispatchResult<E | LifecycleError, R | ErrR | IngressR>,
+      E | LifecycleError,
+      R | ErrR | IngressR
+    > =>
+      Effect.gen(function* () {
+        if (ingressInterceptors.length === 0) {
+          return yield* dispatchAllowed(interaction, EMPTY_INGRESS_ANNOTATIONS);
+        }
+
+        const decision = yield* runInteractionIngress(ingressInterceptors, interaction);
+
+        if (IngressDecision.$is("Allow")(decision)) {
+          return yield* dispatchAllowed(interaction, decision.annotations);
+        }
+
+        if (interaction.type === InteractionType.enums.ApplicationCommandAutocomplete) {
+          return {
+            body: InteractionResponse.autocomplete([]),
+            followup: Option.none(),
+          };
+        }
+
+        return DispatchResult.immediate(
+          IngressDenyResponse.toInitialPayload(decision.response, defaultAllowedMentions),
+        );
+      });
 
     return {
       dispatch: (interaction) =>
