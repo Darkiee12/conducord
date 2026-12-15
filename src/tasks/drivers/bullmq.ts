@@ -227,7 +227,7 @@ const resolveQueueOptions = (
 
 const resolveWorkerOptions = (
   options: BullMQTaskDriverOptions,
-  startConcurrency: number | undefined,
+  startConcurrency: Option.Option<number>,
 ): WorkerOptions => {
   const base: WorkerOptions = Predicate.isNotUndefined(options.workerOptions)
     ? {
@@ -242,8 +242,8 @@ const resolveWorkerOptions = (
     ? { ...base, prefix: options.prefix }
     : base;
 
-  if (Predicate.isUndefined(withPrefix.concurrency) && Predicate.isNotUndefined(startConcurrency)) {
-    return { ...withPrefix, concurrency: startConcurrency };
+  if (Predicate.isUndefined(withPrefix.concurrency) && Option.isSome(startConcurrency)) {
+    return { ...withPrefix, concurrency: startConcurrency.value };
   }
 
   return withPrefix;
@@ -396,7 +396,11 @@ const buildBullMQDriver = (options: BullMQTaskDriverOptions) =>
 
     const start: TaskDriverService["start"] = (handler, startOptions) =>
       Effect.gen(function* () {
-        const workerOptions = resolveWorkerOptions(options, startOptions?.concurrency);
+        const startConcurrency = Predicate.isNotUndefined(startOptions)
+          ? startOptions.concurrency
+          : Option.none<number>();
+
+        const workerOptions = resolveWorkerOptions(options, startConcurrency);
         const services = yield* Effect.context<never>();
         const runPromiseExit = Effect.runPromiseExitWith(services);
 

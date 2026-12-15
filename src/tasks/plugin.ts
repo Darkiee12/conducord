@@ -384,11 +384,9 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
         const runner: TaskExecutionHandler = (execution) =>
           executeSingleAttempt(execution, Option.some(ctx));
 
-        const startEffect = Option.isSome(driverConcurrency)
-          ? options.driver.start(runner, { concurrency: driverConcurrency.value })
-          : options.driver.start(runner);
-
-        yield* startEffect.pipe(Scope.provide(options.scope));
+        yield* options.driver
+          .start(runner, { concurrency: driverConcurrency })
+          .pipe(Scope.provide(options.scope));
       });
 
     const ensureRegistered = (

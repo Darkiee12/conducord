@@ -48,7 +48,7 @@ export type TaskExecutionHandler = (
 ) => Effect.Effect<TaskExecutionOutcome, TaskExecutionError, never>;
 
 export interface TaskDriverStartOptions {
-  readonly concurrency?: number | undefined;
+  readonly concurrency: Option.Option<number>;
 }
 
 export interface TaskDriverService {
