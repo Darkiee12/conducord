@@ -8,6 +8,7 @@ import {
   InitialResponder,
   WorkerHandler,
 } from "../dist/index.js";
+import { AnalyticsDrivers, AnalyticsPlugin } from "../dist/analytics/index.js";
 import { Cache, CacheDriver } from "../dist/cache/index.js";
 import { Client } from "../dist/client/index.js";
 import { HttpEdge } from "../dist/http/index.js";
@@ -107,3 +108,5 @@ assert.equal(typeof Client.make, "function");
 assert.equal(typeof HttpEdge.fromApp, "function");
 assert.equal(typeof Observability.layer, "function");
 assert.equal(typeof TasksPlugin.make, "function");
+const analyticsMem = AnalyticsDrivers.memory();
+assert.equal(typeof AnalyticsPlugin.make({ driver: analyticsMem.layer }).name, "string");

@@ -16,6 +16,7 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
 - `conducord/tasks`: `Task.make`, `TaskSchedule` (`Once` / `Cron`), `TaskScheduler`, `TaskDriver`, `MemoryTaskDriver`, `TasksPlugin.make`, `TasksPlugin.gateway`, `TaskRetry` (edge-safe, supports Worker `triggerCron`).
 - `conducord/tasks/bullmq`: `BullMQTaskDriver.layer` (optional `bullmq` peer dependency; Node/Bun only, BullMQ v6 `upsertJobScheduler` + LIFO `Scope` shutdown + `UnrecoverableError` for non-retryable failures).
 - `conducord/prefix`: `PrefixPlugin.make`, `PrefixCommand.make`, `PrefixOption` (`string`, `integer`, `number`, `boolean`, `user`, `channel`, `role`, `rest`), `PrefixMiddleware.make`, `PrefixGuards` (`guildOnly`, `dmOnly`, `ownersOnly`, `deny`), `PrefixResponder` (`reply`, `replyUi`, `send`, `react`), `PrefixInvocation` (Gateway only; `@bot` mention default + per-server `resolvePrefix`, zero `#ui/*` imports).
+- `conducord/analytics`: Privacy-safe interaction lifecycle & custom event analytics (`AnalyticsPlugin.make`, `AnalyticsDrivers`, `AnalyticsPrivacyMode`, `AnalyticsEvent`, `Analytics.currentRun`, `Analytics.withNoAnalytics`).
 - `conducord/observability`: `Observability.layer({ mode: "dev" | "prod", verbosity?, colors?, service?, environment?, version?, minLevel?, redactKeys? })`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`.
 
 ## Core APIs (Effect v4)
