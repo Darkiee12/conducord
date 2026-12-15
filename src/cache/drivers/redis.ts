@@ -1,4 +1,4 @@
-import { Clock, Effect, Layer, Option, Predicate, Record as EffectRecord, Schema } from "effect";
+import { Effect, Layer, Option, Predicate, Record as EffectRecord, Schema } from "effect";
 import { CacheStoreError, type CacheStoreOperation } from "#cache/errors";
 import { CacheStore, type CacheStoreService, deduplicateStrings } from "#cache/store";
 
@@ -14,6 +14,7 @@ export interface RedisCacheClient {
   ) => Promise<RedisCommandReply>;
   readonly del: (...keys: ReadonlyArray<string>) => Promise<RedisCommandReply>;
   readonly mget?: (...keys: ReadonlyArray<string>) => Promise<ReadonlyArray<string | null>>;
+  readonly incr?: (key: string) => Promise<number>;
 }
 
 export interface RedisCacheDriverOptions {
@@ -62,61 +63,49 @@ export const makeRedisCacheStore = (
 ): Effect.Effect<CacheStoreService> =>
   Effect.sync(() => {
     const keyPrefix = options?.keyPrefix ?? DEFAULT_REDIS_KEY_PREFIX;
-    let epochSequence = 0;
 
     const readTagEpochs = (
       tags: ReadonlyArray<string>,
       operation: CacheStoreOperation,
       logicalKey: string,
-    ): Effect.Effect<EffectRecord.ReadonlyRecord<string, string>, CacheStoreError> => {
-      const uniqueTags = deduplicateStrings(tags);
+    ): Effect.Effect<EffectRecord.ReadonlyRecord<string, string>, CacheStoreError> =>
+      Effect.gen(function* () {
+        const uniqueTags = deduplicateStrings(tags);
 
-      if (uniqueTags.length === 0) {
-        return Effect.succeed({});
-      }
+        if (uniqueTags.length === 0) {
+          return {};
+        }
 
-      const redisTagKeys = uniqueTags.map((tag) => formatTagKey(keyPrefix, tag));
-      const mget = client.mget;
+        const mget = Option.fromUndefinedOr(client.mget);
 
-      if (mget !== undefined) {
-        return runRedis(operation, Option.some(logicalKey), () => mget(...redisTagKeys)).pipe(
-          Effect.map((values) => {
-            const epochs: Record<string, string> = {};
+        if (Option.isSome(mget)) {
+          const redisTagKeys = uniqueTags.map((tag) => formatTagKey(keyPrefix, tag));
 
-            for (let index = 0; index < uniqueTags.length; index += 1) {
-              const tag = uniqueTags[index];
+          const values = yield* runRedis(operation, Option.some(logicalKey), () =>
+            mget.value(...redisTagKeys),
+          );
 
-              if (tag !== undefined) {
-                epochs[tag] = values[index] ?? INITIAL_TAG_EPOCH;
-              }
-            }
+          return EffectRecord.fromEntries(
+            uniqueTags.map((tag, index): readonly [string, string] => [
+              tag,
+              values[index] ?? INITIAL_TAG_EPOCH,
+            ]),
+          );
+        }
 
-            return epochs;
-          }),
+        const pairs = yield* Effect.forEach(
+          uniqueTags,
+          (tag) =>
+            runRedis(operation, Option.some(logicalKey), () =>
+              client.get(formatTagKey(keyPrefix, tag)),
+            ).pipe(
+              Effect.map((value): readonly [string, string] => [tag, value ?? INITIAL_TAG_EPOCH]),
+            ),
+          { concurrency: TAG_READ_CONCURRENCY },
         );
-      }
 
-      return Effect.forEach(
-        uniqueTags,
-        (tag) =>
-          runRedis(operation, Option.some(logicalKey), () =>
-            client.get(formatTagKey(keyPrefix, tag)),
-          ).pipe(
-            Effect.map((value): readonly [string, string] => [tag, value ?? INITIAL_TAG_EPOCH]),
-          ),
-        { concurrency: TAG_READ_CONCURRENCY },
-      ).pipe(
-        Effect.map((pairs) => {
-          const epochs: Record<string, string> = {};
-
-          for (const [tag, epoch] of pairs) {
-            epochs[tag] = epoch;
-          }
-
-          return epochs;
-        }),
-      );
-    };
+        return EffectRecord.fromEntries(pairs);
+      });
 
     const deleteEntryBestEffort = (fullKey: string): Effect.Effect<void> =>
       runRedis("delete", Option.none(), () => client.del(fullKey)).pipe(Effect.ignore);
@@ -125,13 +114,16 @@ export const makeRedisCacheStore = (
       get: (key) =>
         Effect.gen(function* () {
           const fullKey = formatEntryKey(keyPrefix, key);
-          const raw = yield* runRedis("get", Option.some(key), () => client.get(fullKey));
 
-          if (raw === null) {
+          const rawOption = Option.fromNullOr(
+            yield* runRedis("get", Option.some(key), () => client.get(fullKey)),
+          );
+
+          if (Option.isNone(rawOption)) {
             return Option.none();
           }
 
-          const envelopeOption = yield* decodeRedisEnvelope(raw).pipe(Effect.option);
+          const envelopeOption = yield* decodeRedisEnvelope(rawOption.value).pipe(Effect.option);
 
           if (Option.isNone(envelopeOption)) {
             yield* deleteEntryBestEffort(fullKey);
@@ -205,13 +197,17 @@ export const makeRedisCacheStore = (
 
       invalidateTag: (tag) =>
         Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis;
-          epochSequence += 1;
-          const epoch = `${String(now)}-${String(epochSequence)}`;
+          const tagKey = formatTagKey(keyPrefix, tag);
+          const incr = Option.fromUndefinedOr(client.incr);
 
-          yield* runRedis("invalidateTag", Option.some(tag), () =>
-            client.set(formatTagKey(keyPrefix, tag), epoch),
-          );
+          if (Option.isSome(incr)) {
+            yield* runRedis("invalidateTag", Option.some(tag), () => incr.value(tagKey));
+
+            return;
+          }
+
+          const epoch = yield* Effect.sync(() => crypto.randomUUID());
+          yield* runRedis("invalidateTag", Option.some(tag), () => client.set(tagKey, epoch));
         }),
     };
 

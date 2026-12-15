@@ -54,72 +54,6 @@ import { AllowedMentionsPolicy } from "#bot/responders";
 import { PluginCollisionError, RouteCollisionError, type CommandHierarchyError } from "#errors";
 import { buildRouteRegistry, type RouteRegistry } from "#registry";
 
-export interface ConducordMakeOptions<
-  E,
-  RouteR,
-  AppR,
-  AppE,
-  MwE = unknown,
-  MwR = unknown,
-  Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
-  RouteAckR = never,
-  RouteAutoR = never,
-  ErrR = never,
-  RawE = never,
-  RawR = never,
-> {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
-  readonly appLayer: Layer.Layer<AppR, AppE, never>;
-  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
-  readonly rpcGroup?: PluginRpcGroup;
-  readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
-  readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
-  readonly commandDefaults?: CommandDefaults;
-  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
-  readonly validateUi?: boolean;
-  readonly onError?: ErrorFormatter<E | MiddlewareInputError<NoInfer<Mws>>, ErrR>;
-}
-
-export interface ConducordMakeWithPluginsOptions<
-  Plugins extends ReadonlyArray<AnyPlugin>,
-  E,
-  RouteR,
-  AppR,
-  AppE,
-  MwE = unknown,
-  MwR = unknown,
-  Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
-  RouteAckR = never,
-  RouteAutoR = never,
-  ErrR = never,
-  RawE = never,
-  RawR = never,
-> {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
-  readonly plugins: Plugins &
-    ReadonlyArray<
-      PluginDefinition<
-        string,
-        AnyPluginSpec & { readonly layerR: AppR | PluginProvides<NoInfer<Plugins>[number]> }
-      >
-    >;
-  readonly appLayer: Layer.Layer<AppR, AppE, never>;
-  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
-  readonly rpcGroup?: PluginRpcGroup;
-  readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
-  readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
-  readonly commandDefaults?: CommandDefaults;
-  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
-  readonly validateUi?: boolean;
-  readonly onError?: ErrorFormatter<
-    | E
-    | PluginRouteE<NoInfer<Plugins>[number]>
-    | PluginMwE<NoInfer<Plugins>[number]>
-    | MiddlewareInputError<NoInfer<Mws>>,
-    ErrR
-  >;
-}
-
 export interface ConducordApp<
   E = never,
   RouteR = never,
@@ -353,17 +287,23 @@ type ValidPluginElements<Plugins extends ReadonlyArray<unknown>> = Extract<
   AnyPlugin
 >;
 
+type ValidatePluginLayerOrder<
+  Plugins extends ReadonlyArray<unknown>,
+  Available,
+> = Plugins extends readonly [infer Head, ...infer Tail]
+  ? [Exclude<PluginLayerR<Extract<Head, AnyPlugin>>, Available>] extends [never]
+    ? ValidatePluginLayerOrder<Tail, Available | PluginProvides<Extract<Head, AnyPlugin>>>
+    : ConducordTypeError<"Plugin layer requires a service not provided by appLayer or an earlier plugin">
+  : Plugins extends readonly []
+    ? unknown
+    : [Exclude<PluginLayerR<ValidPluginElements<Plugins>>, Available>] extends [never]
+      ? unknown
+      : ConducordTypeError<"Plugin layer requires a service not provided by appLayer or an earlier plugin">;
+
 type ValidatePlugins<Plugins extends ReadonlyArray<unknown>, AppR> = [
   Exclude<Plugins[number], AnyPlugin>,
 ] extends [never]
-  ? [
-      Exclude<
-        PluginLayerR<ValidPluginElements<Plugins>>,
-        AppR | PluginProvides<ValidPluginElements<Plugins>>
-      >,
-    ] extends [never]
-    ? unknown
-    : ConducordTypeError<"Plugin layer requires a service not provided by appLayer or another plugin">
+  ? ValidatePluginLayerOrder<Plugins, AppR>
   : ConducordTypeError<"All entries in plugins must be PluginDefinition values created with Plugin.make">;
 
 function makeConducord<

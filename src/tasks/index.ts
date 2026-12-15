@@ -5,6 +5,7 @@ export {
   type TaskDriverExecution,
   type TaskDriverJob,
   type TaskDriverService,
+  type TaskDriverStartOptions,
   type TaskExecutionHandler,
 } from "./driver.ts";
 
