@@ -245,7 +245,7 @@ export {
   type UpdateResponderService,
 } from "#bot/responders";
 
-export { BotRunner } from "#bot/runner";
+export { BotRunner, type BotRunnerOptions } from "#bot/runner";
 
 export {
   CommandSync,

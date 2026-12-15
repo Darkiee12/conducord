@@ -51,11 +51,7 @@ import type {
   BotRouteR,
 } from "#bot/primitives";
 import { AllowedMentionsPolicy } from "#bot/responders";
-import {
-  PluginCollisionError,
-  type CommandHierarchyError,
-  type RouteCollisionError,
-} from "#errors";
+import { PluginCollisionError, RouteCollisionError, type CommandHierarchyError } from "#errors";
 import { buildRouteRegistry, type RouteRegistry } from "#registry";
 
 export interface ConducordApp<
@@ -319,11 +315,16 @@ function makeConducord<
   MwR = unknown,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   ErrR = never,
+  RawE = never,
+  RawR = never,
 >(options: {
   readonly routes: Routes;
   readonly plugins?: Plugins & ValidatePlugins<NoInfer<Plugins>, NoInfer<AppR>>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
+  readonly rpcGroup?: PluginRpcGroup;
+  readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
+  readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
@@ -357,8 +358,8 @@ function makeConducord<
     | ErrR,
     AppR | PluginProvides<ValidPluginElements<Plugins>>,
     AppE | PluginLayerE<ValidPluginElements<Plugins>>,
-    PluginHttpR<ValidPluginElements<Plugins>>,
-    PluginHttpE<ValidPluginElements<Plugins>>
+    PluginHttpR<ValidPluginElements<Plugins>> | RawR,
+    PluginHttpE<ValidPluginElements<Plugins>> | RawE
   >,
   [Plugins] extends [readonly []]
     ? RouteCollisionError | CommandHierarchyError
@@ -376,11 +377,16 @@ function makeConducord<
   RouteAckR = never,
   RouteAutoR = never,
   ErrR = never,
+  RawE = never,
+  RawR = never,
 >(options: {
   readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
   readonly plugins?: Plugins;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws;
+  readonly rpcGroup?: PluginRpcGroup;
+  readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
+  readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
@@ -397,7 +403,9 @@ function makeConducord<
       | MiddlewareInputRequirements<Mws>
       | ErrR,
       AppR,
-      AppE
+      AppE,
+      RawR,
+      RawE
     >
   | ConducordApp<
       E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
@@ -418,18 +426,59 @@ function makeConducord<
       | ErrR,
       AppR | PluginProvides<Plugins[number]>,
       AppE | PluginLayerE<Plugins[number]>,
-      PluginHttpR<Plugins[number]>,
-      PluginHttpE<Plugins[number]>
+      PluginHttpR<Plugins[number]> | RawR,
+      PluginHttpE<Plugins[number]> | RawE
     >,
   RouteCollisionError | CommandHierarchyError | PluginCollisionError
 > {
   const defaultAllowedMentions = options.defaultAllowedMentions ?? AllowedMentionsPolicy.None();
   const validateUi = options.validateUi ?? true;
 
-  if (Predicate.isUndefined(options.plugins)) {
-    const emptyRpcGroups: ReadonlyArray<PluginRpcGroup> = [];
-    const emptyRawRoutes: ReadonlyArray<HttpRouter.Route<never, never>> = [];
+  const topLevelRpcGroups: Array<PluginRpcGroup> = [];
 
+  if (Predicate.isNotUndefined(options.rpcGroup)) {
+    topLevelRpcGroups.push(options.rpcGroup);
+  }
+
+  if (Predicate.isNotUndefined(options.rpcGroups)) {
+    topLevelRpcGroups.push(...options.rpcGroups);
+  }
+
+  const topLevelRawRoutes: ReadonlyArray<HttpRouter.Route<RawE, RawR>> = options.rawRoutes ?? [];
+
+  const registerTopLevelHttp = (
+    seenRpcTags: Set<string>,
+    seenRawRoutes: Set<string>,
+  ): Effect.Effect<void, RouteCollisionError> =>
+    Effect.gen(function* () {
+      for (const group of topLevelRpcGroups) {
+        for (const tag of group.requests.keys()) {
+          if (seenRpcTags.has(tag)) {
+            return yield* new RouteCollisionError({
+              routeKey: `rpc:${tag}`,
+              paths: [tag],
+            });
+          }
+
+          seenRpcTags.add(tag);
+        }
+      }
+
+      for (const route of topLevelRawRoutes) {
+        const routeKey = `${route.method.toUpperCase()} ${normalizeHttpPath(route.path)}`;
+
+        if (seenRawRoutes.has(routeKey)) {
+          return yield* new RouteCollisionError({
+            routeKey,
+            paths: [route.path],
+          });
+        }
+
+        seenRawRoutes.add(routeKey);
+      }
+    });
+
+  if (Predicate.isUndefined(options.plugins)) {
     const registryEffect = Predicate.isNotUndefined(options.middleware)
       ? Predicate.isNotUndefined(options.commandDefaults)
         ? buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes, {
@@ -445,18 +494,21 @@ function makeConducord<
           })
         : buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes);
 
-    return registryEffect.pipe(
-      Effect.map((registry) => ({
+    return Effect.gen(function* () {
+      yield* registerTopLevelHttp(new Set<string>(), new Set<string>());
+      const registry = yield* registryEffect;
+
+      return {
         kind: "ConducordApp" as const,
         registry,
         appLayer: options.appLayer,
         onError: Option.fromUndefinedOr(options.onError),
         defaultAllowedMentions,
         validateUi,
-        rpcGroups: emptyRpcGroups,
-        rawRoutes: emptyRawRoutes,
-      })),
-    );
+        rpcGroups: topLevelRpcGroups,
+        rawRoutes: topLevelRawRoutes,
+      };
+    });
   }
 
   const appMiddleware = resolveMiddlewareList(options.middleware);
@@ -467,7 +519,9 @@ function makeConducord<
     const seenNames = new Set<string>();
     const seenRpcTags = new Set<string>();
     const seenRawRoutes = new Set<string>();
-    const rpcGroups: Array<PluginRpcGroup> = [];
+    const rpcGroups: Array<PluginRpcGroup> = [...topLevelRpcGroups];
+
+    yield* registerTopLevelHttp(seenRpcTags, seenRawRoutes);
 
     for (const plugin of plugins) {
       if (seenNames.has(plugin.name)) {
@@ -510,7 +564,9 @@ function makeConducord<
       }
     }
 
-    const rawRoutes = pluginRawRoutesOf(plugins);
+    const rawRoutes: ReadonlyArray<
+      HttpRouter.Route<RawE | PluginHttpE<Plugins[number]>, RawR | PluginHttpR<Plugins[number]>>
+    > = [...topLevelRawRoutes, ...pluginRawRoutesOf(plugins)];
 
     const mergedRoutes: ReadonlyArray<
       AnyBotRoute<
