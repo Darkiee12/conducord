@@ -652,7 +652,10 @@ describe("PR 2: SSR-ready conducord/client", () => {
       },
     });
 
-    const abortedResult = await abortedClient.stats.get({ signal: abortController.signal });
+    const abortedResult = await Client.withOptions(abortedClient, {
+      signal: abortController.signal,
+    }).stats.get();
+
     expect(abortedResult.ok).toBe(false);
 
     if (!abortedResult.ok) {
@@ -686,6 +689,29 @@ describe("PR 2: SSR-ready conducord/client", () => {
         expect(timedOutResult.error.message).toContain("timed out");
       }
     }
+
+    const scopedHeaders: Array<string | null> = [];
+
+    const voidHeaderClient = Client.make<StatsContract>({
+      url: "https://api.example.com/api/rpc",
+      headers: { "x-scope": "base" },
+      fetch: (_input, init) => {
+        scopedHeaders.push(new Headers(init?.headers).get("x-scope"));
+
+        return Promise.resolve(
+          new Response(JSON.stringify({ jsonrpc: "2.0", id: "1", result: { count: 9 } }), {
+            status: 200,
+          }),
+        );
+      },
+    });
+
+    const scopedResult = await Client.withOptions(voidHeaderClient, {
+      headers: { "x-scope": "scoped" },
+    }).stats.get();
+
+    expect(scopedResult).toEqual({ ok: true, value: { count: 9 } });
+    expect(scopedHeaders).toEqual(["scoped"]);
   });
 
   it("forwards cookie, authorization, and traceparent in Client.fromRequest with explicit header overrides", async () => {

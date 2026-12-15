@@ -8,6 +8,7 @@ import {
   Predicate,
   Stream,
   type Struct,
+  type Types,
 } from "effect";
 import { DiscordGateway } from "effecord/gateway";
 import {
@@ -35,45 +36,43 @@ export interface BotRunner<R = never, E = never> {
 export interface BotRunnerOptions<E = never, ErrR = never> extends DispatcherOptions<E, ErrR> {
   readonly eventsOnly?: boolean;
   readonly memoMap?: Layer.MemoMap;
+  readonly interactionConcurrency?: Types.Concurrency;
+  readonly eventConcurrency?: Types.Concurrency;
 }
 
 export const dispatchGatewayInteraction = <E, R>(
   dispatcher: EffecordInteractionDispatcher<E, R>,
   fiberSet: FiberSet.FiberSet<void, never>,
   event: Extract<GatewayEvent, { readonly _tag: "InteractionCreate" }>,
-): Effect.Effect<void, never, DiscordRest | R> => {
-  const dispatchWithFollowup = dispatcher.dispatchWithFollowup;
+): Effect.Effect<void, never, DiscordRest | R> =>
+  Effect.gen(function* () {
+    const dispatchWithFollowup = dispatcher.dispatchWithFollowup;
 
-  if (Predicate.isUndefined(dispatchWithFollowup)) {
-    return Effect.void;
-  }
+    if (Predicate.isUndefined(dispatchWithFollowup)) {
+      return;
+    }
 
-  return dispatchWithFollowup(event.data).pipe(
-    Effect.flatMap(({ body, files, followup }) => {
-      const responsePayload =
-        Predicate.isNotUndefined(files) && Arr.isReadonlyArrayNonEmpty(files)
-          ? InteractionResponse.withFiles(body, files)
-          : body;
+    const { body, files, followup } = yield* dispatchWithFollowup(event.data);
 
-      return sendInteractionResponse(event.data, responsePayload).pipe(
-        Effect.andThen(
-          Option.match(followup, {
-            onNone: () => Effect.void,
-            onSome: (phase2) =>
-              FiberSet.run(fiberSet)(
-                phase2.pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logError("Gateway deferred followup failed", cause),
-                  ),
-                ),
-              ).pipe(Effect.asVoid),
-          }),
-        ),
-      );
-    }),
+    const responsePayload =
+      Predicate.isNotUndefined(files) && Arr.isReadonlyArrayNonEmpty(files)
+        ? InteractionResponse.withFiles(body, files)
+        : body;
+
+    yield* sendInteractionResponse(event.data, responsePayload);
+
+    if (Option.isNone(followup)) {
+      return;
+    }
+
+    yield* FiberSet.run(fiberSet)(
+      followup.value.pipe(
+        Effect.catchCause((cause) => Effect.logError("Gateway deferred followup failed", cause)),
+      ),
+    );
+  }).pipe(
     Effect.catchCause((cause) => Effect.logError("Gateway interaction dispatch failed", cause)),
   );
-};
 
 export const dispatchGatewayEvent = <E, R>(
   eventsByTag: ReadonlyMap<
@@ -116,22 +115,25 @@ export const BotRunner = {
   ): BotRunner<Exclude<RouteR | ErrR, AppR | GatewayCapability>, AppE> => {
     const eventsOnly = options.eventsOnly ?? false;
     const memoMap = options.memoMap ?? Layer.makeMemoMapUnsafe();
+    const interactionConcurrency: Types.Concurrency = options.interactionConcurrency ?? "unbounded";
+    const eventConcurrency: Types.Concurrency = options.eventConcurrency ?? "unbounded";
 
     const requiredGatewayEvents = eventsOnly
       ? GatewayEventBitSet.of(...new Set(app.registry.events.map((evt) => evt.event)))
       : app.registry.requiredGatewayEvents();
 
-    const scopedStart: Effect.Effect<
+    const makeScopedStart = (): Effect.Effect<
       void,
       never,
       DiscordGateway | DiscordRest | GatewayCapability | RouteR | ErrR
-    > = eventsOnly
-      ? Effect.gen(function* () {
+    > => {
+      if (eventsOnly) {
+        return Effect.gen(function* () {
           const gateway = yield* DiscordGateway;
 
           const eventsStream = gateway.events.pipe(
             Stream.mapEffect((event) => dispatchGatewayEvent(app.registry.eventsByTag, event), {
-              concurrency: "unbounded",
+              concurrency: eventConcurrency,
             }),
             Stream.runDrain,
           );
@@ -149,63 +151,65 @@ export const BotRunner = {
           );
 
           yield* Fiber.join(eventFiber);
-        }).pipe(Effect.scoped)
-      : (() => {
-          const effectiveOnError = options.onError ?? Option.getOrUndefined(app.onError);
+        }).pipe(Effect.scoped);
+      }
 
-          const dispatcherOptions: Struct.Mutable<DispatcherOptions<E, RouteR | ErrR>> = {
-            defaultAllowedMentions: options.defaultAllowedMentions ?? app.defaultAllowedMentions,
-            validateUi: options.validateUi ?? app.validateUi,
-          };
+      const effectiveOnError = options.onError ?? Option.getOrUndefined(app.onError);
 
-          if (Predicate.isNotUndefined(effectiveOnError)) {
-            dispatcherOptions.onError = effectiveOnError;
-          }
+      const dispatcherOptions: Struct.Mutable<DispatcherOptions<E, RouteR | ErrR>> = {
+        defaultAllowedMentions: options.defaultAllowedMentions ?? app.defaultAllowedMentions,
+        validateUi: options.validateUi ?? app.validateUi,
+      };
 
-          if (Predicate.isNotUndefined(options.followupAdapter)) {
-            dispatcherOptions.followupAdapter = options.followupAdapter;
-          }
+      if (Predicate.isNotUndefined(effectiveOnError)) {
+        dispatcherOptions.onError = effectiveOnError;
+      }
 
-          if (Predicate.isNotUndefined(options.autocompleteTimeoutMs)) {
-            dispatcherOptions.autocompleteTimeoutMs = options.autocompleteTimeoutMs;
-          }
+      if (Predicate.isNotUndefined(options.followupAdapter)) {
+        dispatcherOptions.followupAdapter = options.followupAdapter;
+      }
 
-          const dispatcher = InteractionDispatcher.make(app.registry, dispatcherOptions);
+      if (Predicate.isNotUndefined(options.autocompleteTimeoutMs)) {
+        dispatcherOptions.autocompleteTimeoutMs = options.autocompleteTimeoutMs;
+      }
 
-          return Effect.gen(function* () {
-            const gateway = yield* DiscordGateway;
-            const fiberSet = yield* FiberSet.make<void, never>();
+      const dispatcher = InteractionDispatcher.make(app.registry, dispatcherOptions);
 
-            const interactionsStream = gateway.fromEvent("InteractionCreate").pipe(
-              Stream.mapEffect((event) => dispatchGatewayInteraction(dispatcher, fiberSet, event), {
-                concurrency: "unbounded",
-              }),
-              Stream.runDrain,
-            );
+      return Effect.gen(function* () {
+        const gateway = yield* DiscordGateway;
+        const fiberSet = yield* FiberSet.make<void, never>();
 
-            const eventsStream = gateway.events.pipe(
-              Stream.mapEffect((event) => dispatchGatewayEvent(app.registry.eventsByTag, event), {
-                concurrency: "unbounded",
-              }),
-              Stream.runDrain,
-            );
+        const interactionsStream = gateway.fromEvent("InteractionCreate").pipe(
+          Stream.mapEffect((event) => dispatchGatewayInteraction(dispatcher, fiberSet, event), {
+            concurrency: interactionConcurrency,
+          }),
+          Stream.runDrain,
+        );
 
-            const interactionFiber = yield* Effect.forkChild(interactionsStream);
-            const eventFiber = yield* Effect.forkChild(eventsStream);
+        const eventsStream = gateway.events.pipe(
+          Stream.mapEffect((event) => dispatchGatewayEvent(app.registry.eventsByTag, event), {
+            concurrency: eventConcurrency,
+          }),
+          Stream.runDrain,
+        );
 
-            yield* Effect.logInfo("Conducord bot started").pipe(
-              Effect.annotateLogs({
-                commands: app.registry.toApplicationCommands().length,
-                actions: app.registry.actions.size,
-                events: app.registry.events.length,
-                shards: gateway.shardCount,
-              }),
-            );
+        const interactionFiber = yield* Effect.forkChild(interactionsStream);
+        const eventFiber = yield* Effect.forkChild(eventsStream);
 
-            yield* Fiber.joinAll([interactionFiber, eventFiber]);
-          }).pipe(Effect.scoped);
-        })();
+        yield* Effect.logInfo("Conducord bot started").pipe(
+          Effect.annotateLogs({
+            commands: app.registry.toApplicationCommands().length,
+            actions: app.registry.actions.size,
+            events: app.registry.events.length,
+            shards: gateway.shardCount,
+          }),
+        );
 
+        yield* Fiber.joinAll([interactionFiber, eventFiber]);
+      }).pipe(Effect.scoped);
+    };
+
+    const scopedStart = makeScopedStart();
     const runnerLayer = Layer.merge(app.appLayer, GatewayCapability.live);
 
     const start: Effect.Effect<
