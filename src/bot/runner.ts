@@ -246,9 +246,11 @@ export const BotRunner = {
     const eventConcurrency: Types.Concurrency = options.eventConcurrency ?? "unbounded";
     const shutdownDrainTimeout = options.shutdownDrainTimeout ?? DEFAULT_SHUTDOWN_DRAIN_TIMEOUT;
 
-    const requiredGatewayEvents = eventsOnly
+    const routeGatewayEvents = eventsOnly
       ? GatewayEventBitSet.of(...new Set(app.registry.events.map((evt) => evt.event)))
       : app.registry.requiredGatewayEvents();
+
+    const requiredGatewayEvents = routeGatewayEvents.add("Ready");
 
     const mergedIngressInterceptors: ReadonlyArray<IngressInterceptor<RouteR | IngressR>> =
       Predicate.isNotUndefined(options.ingressInterceptors) &&

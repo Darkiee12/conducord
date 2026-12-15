@@ -417,6 +417,7 @@ describe("RouteRegistry.requiredGatewayEvents", () => {
   it("omits InteractionCreate for event-only and empty registries", async () => {
     const emptyRegistry = await Effect.runPromise(RouteRegistry.make([]));
     expect(emptyRegistry.requiredGatewayEvents().has("InteractionCreate")).toBe(false);
+    expect(emptyRegistry.requiredGatewayEvents().has("Ready")).toBe(false);
 
     const onMessage = Event.make({
       event: "MessageCreate",
@@ -428,6 +429,7 @@ describe("RouteRegistry.requiredGatewayEvents", () => {
 
     expect(bitSet.has("MessageCreate")).toBe(true);
     expect(bitSet.has("InteractionCreate")).toBe(false);
+    expect(bitSet.has("Ready")).toBe(false);
   });
 
   it("includes InteractionCreate when commands or actions are registered", async () => {

@@ -551,10 +551,12 @@ describe("PR 2: BotRunner eventsOnly mode and shared Layer.MemoMap co-hosting", 
     );
 
     const fullRunner = BotRunner.make(app);
+    expect(fullRunner.requiredGatewayEvents.has("Ready")).toBe(true);
     expect(fullRunner.requiredGatewayEvents.has("InteractionCreate")).toBe(true);
     expect(fullRunner.requiredGatewayEvents.has("MessageCreate")).toBe(true);
 
     const eventsOnlyRunner = BotRunner.make(app, { eventsOnly: true });
+    expect(eventsOnlyRunner.requiredGatewayEvents.has("Ready")).toBe(true);
     expect(eventsOnlyRunner.requiredGatewayEvents.has("InteractionCreate")).toBe(false);
     expect(eventsOnlyRunner.requiredGatewayEvents.has("MessageCreate")).toBe(true);
 

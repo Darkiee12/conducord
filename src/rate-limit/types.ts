@@ -27,6 +27,15 @@ export const RateLimitTarget = Schema.Literals(["commands", "all", "slash", "com
 
 export type RateLimitTarget = typeof RateLimitTarget.Type;
 
+export const HttpProxyTrust = Schema.Literals([
+  "none",
+  "cloudflare",
+  "x-forwarded-for",
+  "x-real-ip",
+]);
+
+export type HttpProxyTrust = typeof HttpProxyTrust.Type;
+
 export type RateLimitResult = Data.TaggedEnum<{
   readonly Allowed: {
     readonly limit: number;

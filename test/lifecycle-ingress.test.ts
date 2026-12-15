@@ -329,6 +329,13 @@ describe("ReadinessGate and Plugin.daemons", () => {
     );
 
     const runner = BotRunner.make(app);
+    expect(runner.requiredGatewayEvents.has("Ready")).toBe(true);
+    expect(app.registry.requiredGatewayEvents().has("Ready")).toBe(false);
+
+    const eventsOnlyRunner = BotRunner.make(app, { eventsOnly: true });
+    expect(eventsOnlyRunner.requiredGatewayEvents.has("Ready")).toBe(true);
+    expect(eventsOnlyRunner.requiredGatewayEvents.has("InteractionCreate")).toBe(false);
+
     const mockGateway = await Effect.runPromise(makeMockGateway());
     const restLayer = makeMockRestLayer();
 

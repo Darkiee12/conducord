@@ -6,6 +6,7 @@ export {
   createHttpRateLimitMiddleware,
   extractHttpClientKey,
   formatRateLimitHeaders,
+  type HttpClientKeyOptions,
   type HttpRateLimitMiddlewareOptions,
   type LimitedRateLimitResult,
   type RateLimitCheckPolicy,
@@ -46,6 +47,7 @@ export {
 
 export {
   DmFallbackPolicy,
+  HttpProxyTrust,
   RateLimitDecision,
   RateLimitOverride,
   RateLimitResult,

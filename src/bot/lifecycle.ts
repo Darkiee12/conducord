@@ -1688,7 +1688,7 @@ export const InteractionDispatcher = {
       if (interaction.type === InteractionType.enums.ApplicationCommandAutocomplete) {
         const autoEffect = dispatchAutocomplete(registry, interaction, autocompleteTimeoutMs);
 
-        return Predicate.isNotUndefined(ingressAnnotations)
+        return !EffectRecord.isEmptyRecord(ingressAnnotations)
           ? autoEffect.pipe(Effect.annotateLogs(ingressAnnotations))
           : autoEffect;
       }

@@ -4,7 +4,7 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.0-rc.1] - 2026-12-13
+## [0.5.0-rc.1] - 2026-12-15
 
 ### Breaking Changes
 
@@ -20,6 +20,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Read-Only Group Child Descriptors (Removed `ResolvedSubcommandLeaf.leaf`)**:
   - Replaced executable child route arrays on `CommandGroupRouteDefinition.children` and `SubcommandGroupDefinition.subcommands` with read-only `CommandGroupChildDescriptor` (`SubcommandLeafDescriptor | SubcommandGroupDescriptor`) objects without `.execute()`.
   - Removed `ResolvedSubcommandLeaf.leaf` so `ResolvedSubcommandLeaf.execute` is the sole execution entry point (preventing callers from bypassing group middleware).
+- **Followup & Deferred Responder Signatures**:
+  - `DeferredResponder.deleteReply` is a lazy `Effect` property (`yield* deferred.deleteReply`) rather than a zero-arg function.
+  - `DeferredResponder.editReply`, `DeferredResponder.editReplyUi`, `FollowupResponder.followup`, `FollowupResponder.followupUi`, `FollowupResponder.editFollowup`, and `FollowupResponder.editFollowupUi` now return `Message` (matching `effecord/interactions`).
+- **Typed `TaskDriverStartOptions.concurrency`**:
+  - `TaskDriverStartOptions.concurrency` now uses `Option.Option<number>` instead of raw `undefined` domain semantics.
 
 ### Added
 
@@ -32,6 +37,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Updated `conducord generate` (`src/cli/generate.ts`) to emit namespace imports (`import * as botRoute0 from "..."`) for command files so any route file under `src/routes/bot/commands/` can co-locate `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)` alongside its `export default` slash command or subcommand—lifting context menus to top-level `botRoutes` automatically with zero parser dependencies and full Cloudflare Workers bundle isolation.
 - **Zero-Generic Discriminated `RegistrationConfig` Union**:
   - Shared across `Command.slash`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.make`, and `CommandGroup.meta`: `registration: "guild"` accepts `"guild"` / `GuildInstall` and rejects `"user"` / `UserInstall` at compile time without extra generic parameters.
+- **Lifecycle & Ingress**:
+  - Added `ReadinessGate` service (`await` / `complete`, `ReadinessGate.live`, `ReadyInfo`, `ReadyGatewayEvent`) completed on the first Gateway `"Ready"` event.
+  - Added `daemons` support on `Plugin.make` (`PluginDaemon`) with `PluginDaemonStartPhase` (`"boot"` | `"ready"`), plus graceful in-flight interaction followup draining on shutdown (`BotRunnerOptions.shutdownDrainTimeout`).
+  - Added `IngressInterceptor` (`onInteraction` / `onGatewayEvent`), `IngressDecision` (`Allow` / `Deny`, plus `allow`, `deny`, `denyEphemeral`, `denyRaw`), and `IngressDenyResponse` (`Default` / `Ephemeral` / `Raw`) across `Conducord.make`, `Plugin.make`, `InteractionDispatcher.make`, and `BotRunner.make`.
+- **HTTP & SSR Decoupling**:
+  - Added top-level `rpcGroup`, `rpcGroups`, and `rawRoutes` options on `Conducord.make` with eager collision checks against plugin and interaction routes.
+  - Added global `middleware`, `requestLayer`, and `requestContext` support on `HttpEdge.fromApp`, plus `HttpEdge.httpFromApp` for serving app RPC and raw HTTP routes standalone without Discord interaction verification.
+  - Added `BotRunnerOptions.eventsOnly`, `interactionConcurrency`, `eventConcurrency`, and `memoMap` for decoupled Gateway topologies and bounded concurrency.
+  - Upgraded the lean zero-dependency JSON-RPC 2.0 `conducord/client` with `Client.fromRequest` (SSR forwarding of `cookie`, `authorization`, and `traceparent`), `Client.withOptions`, `ClientCallOptions` (`signal`, `timeoutMs`, `headers`), and `ClientOptions.credentials` / `timeoutMs`.
+- **Full Followup Responders**:
+  - Added `DeferredResponder.deleteReply`, `DeferredResponder.getOriginal`, `FollowupResponder.getFollowup`, `FollowupResponder.editFollowup`, `FollowupResponder.editFollowupUi`, and `FollowupResponder.deleteFollowup`.
+- **Distributed & HTTP Rate Limiting (`conducord/rate-limit`)**:
+  - Added `RateLimitStore.redis` (`RedisRateLimitClient`) with atomic Lua `EVAL` support when `eval` is provided and safe `INCR` / `PEXPIRE` / `PTTL` fallback otherwise.
+  - Added `RateLimit.check`, `RateLimit.headers`, `RateLimit.httpMiddleware`, `extractHttpClientKey`, and secure-by-default `HttpProxyTrust` (`"none"` | `"cloudflare"` | `"x-forwarded-for"` | `"x-real-ip"`) with `trustedProxyHops` (`HttpClientKeyOptions` / `HttpRateLimitMiddlewareOptions`).
+
+### Changed
+
+- **Sequential Plugin Layer Composition**: `Conducord.make({ plugins })` now composes plugin layers left-to-right via `Layer.provideMerge` with compile-time `ValidatePluginLayerOrder` checking so later plugins can depend on services provided by `appLayer` or earlier plugins.
+- **Package Dependency Hygiene**: Moved `effect-oxlint` from runtime `dependencies` to `devDependencies` and optional `peerDependencies` (`peerDependenciesMeta.effect-oxlint.optional: true`).
+
+### Fixed
+
+- **Gateway `"Ready"` Subscription in `BotRunner.requiredGatewayEvents`**: `BotRunner.requiredGatewayEvents` now always includes `"Ready"` so `ReadinessGate` and `startAfter: "ready"` plugin daemons never deadlock under Effecord's `eventTypes` filter.
+- **Redis Cache Tag-Epoch Atomicity (`conducord/cache`)**: Updated `CacheDriver.redis` to use atomic `INCR` tag-epoch invalidation when `RedisCacheClient.incr` is provided and standardized Effect v4 `Option` boundaries.
 
 ### Migration Guide (v0.4.2 -> v0.5.0-rc.1)
 
@@ -40,7 +69,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 3. **Context menus**: replace `Command.make({ name, description, triggers: ["user-menu"], ... })` with `Command.userMenu({ name, ... })` (and `"message-menu"` with `Command.messageMenu({ name, ... })`), removing the unused `description` and `triggers` fields.
 4. **Programmatic groups**: replace `CommandGroup.fromMeta({ name, meta, subcommands })` with `CommandGroup.make({ name, meta, subcommands })`, and `SubcommandGroup.fromMeta(...)` with `SubcommandGroup.make(...)`.
 5. **Dependent middleware chains**: compose ordered middleware with `Middleware.empty.pipe(Middleware.andThen(mwA), Middleware.andThen(mwB))` or `Middleware.from(mwA).pipe(Middleware.andThen(mwB))`.
-6. **Regenerate manifests**: run `conducord generate` to update `src/conducord.bot.gen.ts` to the new namespace-import format.
+6. **Followup & deferred responders**: yield `deferred.deleteReply` directly as an `Effect` (do not invoke it as a function) and update any custom `FollowupAdapter` mocks to return `Message` from `editReply`, `followup`, and `editFollowup`.
+7. **Custom task drivers**: pass `Option.some(n)` or `Option.none()` for `TaskDriverStartOptions.concurrency`.
+8. **Regenerate manifests**: run `conducord generate` to update `src/conducord.bot.gen.ts` to the new namespace-import format.
 
 ## [0.4.2] - 2026-12-10
 

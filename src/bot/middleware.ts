@@ -342,7 +342,7 @@ export const resolveMiddlewareList = <ContextInput, E, R>(
     | AnyMiddlewareStack<ContextInput, E, R>
     | undefined,
 ): ReadonlyArray<AnyMiddleware<ContextInput, E, R>> => {
-  if (input === undefined) {
+  if (Predicate.isUndefined(input)) {
     return [];
   }
 

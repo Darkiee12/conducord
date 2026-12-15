@@ -15,7 +15,7 @@ import {
   References,
   Schema,
 } from "effect";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { ChannelId } from "effecord/model/channel";
 import { GuildId } from "effecord/model/guild";
@@ -43,6 +43,7 @@ import {
 } from "../src/index";
 import { HttpEdge } from "../src/http/index";
 import {
+  HttpProxyTrust,
   RateLimit,
   RateLimitDecision,
   RateLimitKey,
@@ -51,6 +52,7 @@ import {
   RateLimitResult,
   RateLimitStore,
   RateLimitStoreError,
+  extractHttpClientKey,
   type RedisRateLimitClient,
 } from "../src/rate-limit/index";
 
@@ -1370,6 +1372,7 @@ describe("RateLimitStore.redis and HTTP rate-limit helpers", () => {
     const limitPing = RateLimit.httpMiddleware({
       window: "10 seconds",
       limit: 2,
+      trustProxy: "cloudflare",
     });
 
     const httpLayer = HttpRouter.add(
@@ -1414,7 +1417,7 @@ describe("RateLimitStore.redis and HTTP rate-limit helpers", () => {
 
       const otherIp = await web.fetch(
         new Request("https://example.com/api/ping", {
-          headers: { "x-forwarded-for": "198.51.100.7, 10.0.0.1" },
+          headers: { "cf-connecting-ip": "198.51.100.7" },
         }),
       );
 
@@ -1660,6 +1663,7 @@ describe("RateLimitStore.redis and HTTP rate-limit helpers", () => {
       window: "10 seconds",
       limit: 1,
       includeHeaders: false,
+      trustProxy: "cloudflare",
     });
 
     const web = HttpEdge.toWebHandler(
@@ -1697,6 +1701,287 @@ describe("RateLimitStore.redis and HTTP rate-limit helpers", () => {
     } finally {
       await web.dispose();
     }
+  });
+
+  it("validates HttpProxyTrust literals with Schema.is", () => {
+    const isHttpProxyTrust = Schema.is(HttpProxyTrust);
+
+    expect(isHttpProxyTrust("none")).toBe(true);
+    expect(isHttpProxyTrust("cloudflare")).toBe(true);
+    expect(isHttpProxyTrust("x-forwarded-for")).toBe(true);
+    expect(isHttpProxyTrust("x-real-ip")).toBe(true);
+    expect(isHttpProxyTrust("forwarded")).toBe(false);
+    expect(isHttpProxyTrust("")).toBe(false);
+    expect(isHttpProxyTrust(42)).toBe(false);
+  });
+
+  it("extracts HTTP client keys securely across HttpProxyTrust modes and trustedProxyHops", () => {
+    const makeRequest = (
+      headers: Record<string, string>,
+      remoteAddress: Option.Option<string> = Option.none(),
+    ) =>
+      HttpServerRequest.fromWeb(new Request("https://example.com/api/test", { headers })).modify({
+        remoteAddress,
+      });
+
+    const spoofedWithRemote = makeRequest(
+      {
+        "cf-connecting-ip": "203.0.113.10",
+        "x-forwarded-for": "203.0.113.11, 198.51.100.20",
+        "x-real-ip": "203.0.113.12",
+      },
+      Option.some(" 192.0.2.50 "),
+    );
+
+    expect(extractHttpClientKey(spoofedWithRemote)).toEqual(Option.some("192.0.2.50"));
+    expect(extractHttpClientKey(spoofedWithRemote, { trustProxy: "none" })).toEqual(
+      Option.some("192.0.2.50"),
+    );
+
+    const blankRemote = makeRequest(
+      {
+        "cf-connecting-ip": "203.0.113.10",
+        "x-forwarded-for": "203.0.113.11",
+        "x-real-ip": "203.0.113.12",
+      },
+      Option.some("   "),
+    );
+
+    expect(extractHttpClientKey(blankRemote)).toEqual(Option.none());
+    expect(extractHttpClientKey(makeRequest({ "cf-connecting-ip": "203.0.113.10" }))).toEqual(
+      Option.none(),
+    );
+
+    expect(extractHttpClientKey(spoofedWithRemote, { trustProxy: "cloudflare" })).toEqual(
+      Option.some("203.0.113.10"),
+    );
+
+    const noCfHeader = makeRequest(
+      {
+        "x-forwarded-for": "203.0.113.11",
+        "x-real-ip": "203.0.113.12",
+      },
+      Option.some("192.0.2.51"),
+    );
+
+    expect(extractHttpClientKey(noCfHeader, { trustProxy: "cloudflare" })).toEqual(
+      Option.some("192.0.2.51"),
+    );
+    expect(
+      extractHttpClientKey(makeRequest({ "x-forwarded-for": "203.0.113.11" }), {
+        trustProxy: "cloudflare",
+      }),
+    ).toEqual(Option.none());
+
+    const xffChain = makeRequest(
+      {
+        "cf-connecting-ip": "203.0.113.99",
+        "x-forwarded-for": "198.51.100.1, 203.0.113.20, 198.51.100.30",
+        "x-real-ip": "203.0.113.98",
+      },
+      Option.some("192.0.2.52"),
+    );
+
+    expect(extractHttpClientKey(xffChain, { trustProxy: "x-forwarded-for" })).toEqual(
+      Option.some("198.51.100.30"),
+    );
+    expect(
+      extractHttpClientKey(xffChain, { trustProxy: "x-forwarded-for", trustedProxyHops: 2 }),
+    ).toEqual(Option.some("203.0.113.20"));
+    expect(
+      extractHttpClientKey(xffChain, { trustProxy: "x-forwarded-for", trustedProxyHops: 4 }),
+    ).toEqual(Option.some("192.0.2.52"));
+    expect(
+      extractHttpClientKey(makeRequest({ "x-forwarded-for": "198.51.100.1" }), {
+        trustProxy: "x-forwarded-for",
+        trustedProxyHops: 2,
+      }),
+    ).toEqual(Option.none());
+
+    for (const invalidHops of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        extractHttpClientKey(xffChain, {
+          trustProxy: "x-forwarded-for",
+          trustedProxyHops: invalidHops,
+        }),
+      ).toEqual(Option.some("192.0.2.52"));
+      expect(
+        extractHttpClientKey(makeRequest({ "x-forwarded-for": "198.51.100.1" }), {
+          trustProxy: "x-forwarded-for",
+          trustedProxyHops: invalidHops,
+        }),
+      ).toEqual(Option.none());
+    }
+
+    expect(extractHttpClientKey(spoofedWithRemote, { trustProxy: "x-real-ip" })).toEqual(
+      Option.some("203.0.113.12"),
+    );
+
+    const noRealIpHeader = makeRequest(
+      {
+        "cf-connecting-ip": "203.0.113.10",
+        "x-forwarded-for": "203.0.113.11",
+      },
+      Option.some("192.0.2.53"),
+    );
+
+    expect(extractHttpClientKey(noRealIpHeader, { trustProxy: "x-real-ip" })).toEqual(
+      Option.some("192.0.2.53"),
+    );
+  });
+
+  it("ignores rotating spoofed proxy headers by default and enforces shared bucket", async () => {
+    const defaultLimit = RateLimit.httpMiddleware({
+      window: "10 seconds",
+      limit: 2,
+    });
+
+    const web = HttpEdge.toWebHandler(
+      HttpRouter.add(
+        "GET",
+        "/api/default-trust",
+        defaultLimit(Effect.succeed(HttpServerResponse.text("ok"))),
+      ).pipe(Layer.provideMerge(RateLimitStore.memory())),
+      { disableLogger: true },
+    );
+
+    try {
+      const req1 = await web.fetch(
+        new Request("https://example.com/api/default-trust", {
+          headers: {
+            "cf-connecting-ip": "203.0.113.1",
+            "x-forwarded-for": "203.0.113.1",
+            "x-real-ip": "203.0.113.1",
+          },
+        }),
+      );
+
+      const req2 = await web.fetch(
+        new Request("https://example.com/api/default-trust", {
+          headers: {
+            "cf-connecting-ip": "203.0.113.2",
+            "x-forwarded-for": "203.0.113.2",
+            "x-real-ip": "203.0.113.2",
+          },
+        }),
+      );
+
+      const req3 = await web.fetch(
+        new Request("https://example.com/api/default-trust", {
+          headers: {
+            "cf-connecting-ip": "203.0.113.3",
+            "x-forwarded-for": "203.0.113.3",
+            "x-real-ip": "203.0.113.3",
+          },
+        }),
+      );
+
+      expect(req1.status).toBe(200);
+      expect(req2.status).toBe(200);
+      expect(req3.status).toBe(429);
+    } finally {
+      await web.dispose();
+    }
+  });
+
+  it("ignores spoofed leftmost x-forwarded-for entries and buckets on rightmost untrusted IP", async () => {
+    const xffLimit = RateLimit.httpMiddleware({
+      window: "10 seconds",
+      limit: 1,
+      trustProxy: "x-forwarded-for",
+    });
+
+    const web = HttpEdge.toWebHandler(
+      HttpRouter.add(
+        "GET",
+        "/api/xff",
+        xffLimit(Effect.succeed(HttpServerResponse.text("ok"))),
+      ).pipe(Layer.provideMerge(RateLimitStore.memory())),
+      { disableLogger: true },
+    );
+
+    try {
+      const req1 = await web.fetch(
+        new Request("https://example.com/api/xff", {
+          headers: { "x-forwarded-for": "198.51.100.1, 203.0.113.77" },
+        }),
+      );
+
+      const req2 = await web.fetch(
+        new Request("https://example.com/api/xff", {
+          headers: { "x-forwarded-for": "198.51.100.2, 203.0.113.77" },
+        }),
+      );
+
+      const req3 = await web.fetch(
+        new Request("https://example.com/api/xff", {
+          headers: { "x-forwarded-for": "198.51.100.2, 203.0.113.88" },
+        }),
+      );
+
+      expect(req1.status).toBe(200);
+      expect(req2.status).toBe(429);
+      expect(req3.status).toBe(200);
+    } finally {
+      await web.dispose();
+    }
+  });
+
+  it("logs a warning and enforces shared unknown bucket when remoteAddress is missing", async () => {
+    const capturedLogs: Array<{
+      readonly message: string;
+      readonly trustProxy: unknown;
+    }> = [];
+
+    const captureLogger = Logger.make((options) => {
+      const message = Array.isArray(options.message)
+        ? options.message.map(String).join(" ")
+        : String(options.message);
+
+      const annotations = options.fiber.getRef(References.CurrentLogAnnotations);
+
+      capturedLogs.push({
+        message,
+        trustProxy: annotations.trust_proxy,
+      });
+    });
+
+    const middleware = RateLimit.httpMiddleware({
+      window: "10 seconds",
+      limit: 1,
+    });
+
+    const requestWithoutRemote = HttpServerRequest.fromWeb(
+      new Request("https://example.com/api/no-remote"),
+    ).modify({ remoteAddress: Option.none() });
+
+    const program = Effect.gen(function* () {
+      const first = yield* middleware(Effect.succeed(HttpServerResponse.text("ok")));
+      const second = yield* middleware(Effect.succeed(HttpServerResponse.text("ok")));
+
+      return { first, second };
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          RateLimitStore.memory(),
+          Layer.succeed(HttpServerRequest.HttpServerRequest, requestWithoutRemote),
+          Logger.layer([captureLogger]),
+        ),
+      ),
+    );
+
+    const { first, second } = await Effect.runPromise(program);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(429);
+    expect(
+      capturedLogs.some(
+        (entry) =>
+          entry.message.includes(
+            "HTTP rate limit could not resolve client IP; falling back to shared unknown key",
+          ) && entry.trustProxy === "none",
+      ),
+    ).toBe(true);
   });
 
   it("keeps src/rate-limit/* 100% edge-safe with zero node:* imports", async () => {

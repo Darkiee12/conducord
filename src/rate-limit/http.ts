@@ -2,7 +2,7 @@ import { Array as Arr, Clock, Data, Duration, Effect, Match, Option } from "effe
 import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { RateLimitStoreError } from "./errors.ts";
 import { RateLimitStore } from "./store.ts";
-import { RateLimitResult, type StoreFailureMode } from "./types.ts";
+import { RateLimitResult, type HttpProxyTrust, type StoreFailureMode } from "./types.ts";
 
 export const DEFAULT_HTTP_RATE_LIMIT_KEY_PREFIX = "rl:http";
 
@@ -14,10 +14,17 @@ export interface RateLimitCheckPolicy {
 
 export type LimitedRateLimitResult = Extract<RateLimitResult, { readonly _tag: "Limited" }>;
 
+export interface HttpClientKeyOptions {
+  readonly trustProxy?: HttpProxyTrust;
+  readonly trustedProxyHops?: number;
+}
+
 export interface HttpRateLimitMiddlewareOptions<KeyE = never, KeyR = never> {
   readonly window: Duration.Input;
   readonly limit?: number;
   readonly keyPrefix?: string;
+  readonly trustProxy?: HttpProxyTrust;
+  readonly trustedProxyHops?: number;
   readonly keyResolver?: (
     request: HttpServerRequest.HttpServerRequest,
   ) => Option.Option<string> | Effect.Effect<Option.Option<string>, KeyE, KeyR>;
@@ -112,32 +119,64 @@ const readHeaderTrimmed = (
     Option.filter((value) => value.length > 0),
   );
 
-export const extractHttpClientKey = (
-  request: HttpServerRequest.HttpServerRequest,
-): Option.Option<string> => {
-  const cfIp = readHeaderTrimmed(request, "cf-connecting-ip");
-
-  if (Option.isSome(cfIp)) {
-    return cfIp;
-  }
-
-  const forwarded = readHeaderTrimmed(request, "x-forwarded-for").pipe(
-    Option.flatMap((header) => Arr.head(header.split(","))),
-    Option.map((first) => first.trim()),
+const readRemoteAddress = (request: HttpServerRequest.HttpServerRequest): Option.Option<string> =>
+  request.remoteAddress.pipe(
+    Option.map((value) => value.trim()),
     Option.filter((value) => value.length > 0),
   );
 
-  if (Option.isSome(forwarded)) {
-    return forwarded;
+const readForwardedForIp = (
+  request: HttpServerRequest.HttpServerRequest,
+  trustedProxyHops: number,
+): Option.Option<string> => {
+  if (!Number.isFinite(trustedProxyHops)) {
+    return Option.none();
   }
 
-  const realIp = readHeaderTrimmed(request, "x-real-ip");
+  const hops = Math.floor(trustedProxyHops);
 
-  if (Option.isSome(realIp)) {
-    return realIp;
+  if (hops < 1) {
+    return Option.none();
   }
 
-  return request.remoteAddress;
+  return readHeaderTrimmed(request, "x-forwarded-for").pipe(
+    Option.flatMap((header) => {
+      const entries = header
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+
+      const targetIndex = entries.length - hops;
+
+      return targetIndex >= 0 ? Arr.get(entries, targetIndex) : Option.none();
+    }),
+  );
+};
+
+export const extractHttpClientKey = (
+  request: HttpServerRequest.HttpServerRequest,
+  options?: HttpClientKeyOptions,
+): Option.Option<string> => {
+  const trustProxy: HttpProxyTrust = options?.trustProxy ?? "none";
+  const trustedProxyHops = options?.trustedProxyHops ?? 1;
+
+  return Match.value(trustProxy).pipe(
+    Match.when("none", () => readRemoteAddress(request)),
+    Match.when("cloudflare", () =>
+      Option.orElse(readHeaderTrimmed(request, "cf-connecting-ip"), () =>
+        readRemoteAddress(request),
+      ),
+    ),
+    Match.when("x-forwarded-for", () =>
+      Option.orElse(readForwardedForIp(request, trustedProxyHops), () =>
+        readRemoteAddress(request),
+      ),
+    ),
+    Match.when("x-real-ip", () =>
+      Option.orElse(readHeaderTrimmed(request, "x-real-ip"), () => readRemoteAddress(request)),
+    ),
+    Match.exhaustive,
+  );
 };
 
 const resolveHttpKey = <KeyE, KeyR>(
@@ -151,6 +190,16 @@ export const createHttpRateLimitMiddleware = <KeyE = never, KeyR = never>(
   const keyPrefix = options.keyPrefix ?? DEFAULT_HTTP_RATE_LIMIT_KEY_PREFIX;
   const onStoreError = options.onStoreError ?? "fail-open";
   const includeHeaders = options.includeHeaders ?? true;
+  const trustProxy: HttpProxyTrust = options.trustProxy ?? "none";
+
+  const clientKeyOptions: HttpClientKeyOptions = Option.match(
+    Option.fromUndefinedOr(options.trustedProxyHops),
+    {
+      onNone: () => ({ trustProxy }),
+      onSome: (trustedProxyHops) => ({ trustProxy, trustedProxyHops }),
+    },
+  );
+
   const keyResolverOption = Option.fromUndefinedOr(options.keyResolver);
   const limitOption = Option.fromUndefinedOr(options.limit);
   const onLimitedOption = Option.fromUndefinedOr(options.onLimited);
@@ -168,9 +217,16 @@ export const createHttpRateLimitMiddleware = <KeyE = never, KeyR = never>(
       const keyOption = yield* Option.match(keyResolverOption, {
         onSome: (resolver) => resolveHttpKey(resolver(request)),
         onNone: () =>
-          Effect.succeed(
-            Option.orElse(extractHttpClientKey(request), () => Option.some("unknown")),
-          ),
+          Option.match(extractHttpClientKey(request, clientKeyOptions), {
+            onSome: (key) => Effect.succeedSome(key),
+            onNone: () =>
+              Effect.logWarning(
+                "HTTP rate limit could not resolve client IP; falling back to shared unknown key",
+              ).pipe(
+                Effect.annotateLogs({ trust_proxy: trustProxy }),
+                Effect.as(Option.some("unknown")),
+              ),
+          }),
       });
 
       if (Option.isNone(keyOption)) {
