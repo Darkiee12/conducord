@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { Context, Effect, Layer } from "effect";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { Conducord, Plugin } from "../src/index.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const TSC_BIN = join(REPO_ROOT, "node_modules", ".bin", "tsc");
@@ -567,6 +569,66 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
       );
     `,
     ],
+    [
+      "valid-ordered-plugin-layers.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import { Conducord, Plugin } from ${JSON.stringify(SRC_INDEX)};
+
+      class ServiceA extends Context.Service<ServiceA, { readonly id: string }>()("test/ServiceA") {}
+
+      class ServiceB extends Context.Service<ServiceB, { readonly label: string }>()("test/ServiceB") {}
+
+      const pluginA = Plugin.make({
+        name: "plugin-a",
+        layer: Layer.succeed(ServiceA, { id: "a1" }),
+      });
+
+      const pluginB = Plugin.make({
+        name: "plugin-b",
+        layer: Layer.effect(
+          ServiceB,
+          Effect.map(ServiceA, (a) => ({ label: a.id })),
+        ),
+      });
+
+      export const appEffect = Conducord.make({
+        routes: [],
+        plugins: [pluginA, pluginB],
+        appLayer: Layer.empty,
+      });
+    `,
+    ],
+    [
+      "invalid-reversed-plugin-layers.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import { Conducord, Plugin } from ${JSON.stringify(SRC_INDEX)};
+
+      class ServiceA extends Context.Service<ServiceA, { readonly id: string }>()("test/ServiceA") {}
+
+      class ServiceB extends Context.Service<ServiceB, { readonly label: string }>()("test/ServiceB") {}
+
+      const pluginA = Plugin.make({
+        name: "plugin-a",
+        layer: Layer.succeed(ServiceA, { id: "a1" }),
+      });
+
+      const pluginB = Plugin.make({
+        name: "plugin-b",
+        layer: Layer.effect(
+          ServiceB,
+          Effect.map(ServiceA, (a) => ({ label: a.id })),
+        ),
+      });
+
+      export const appEffect = Conducord.make({
+        routes: [],
+        plugins: [pluginB, pluginA],
+        appLayer: Layer.empty,
+      });
+    `,
+    ],
   ]);
 
   it("reports ConducordTypeError for overlong description without overload fallthrough on name", () => {
@@ -717,5 +779,52 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
     const output = diagnostics.get("invalid-reversed-middleware-stack.ts") ?? "";
 
     expect(output).toContain("AuthContext");
+  });
+
+  it("accepts left-to-right ordered plugin layers and rejects reversed plugin layers", () => {
+    const validOutput = diagnostics.get("valid-ordered-plugin-layers.ts") ?? "";
+    const invalidOutput = diagnostics.get("invalid-reversed-plugin-layers.ts") ?? "";
+
+    expect(validOutput).toBe("");
+    expect(invalidOutput).toContain("ConducordTypeError");
+    expect(invalidOutput).toContain("earlier plugin");
+
+    class ServiceA extends Context.Service<ServiceA, { readonly id: string }>()("diag/ServiceA") {}
+
+    class ServiceB extends Context.Service<ServiceB, { readonly label: string }>()(
+      "diag/ServiceB",
+    ) {}
+
+    const pluginA = Plugin.make({
+      name: "diag-plugin-a",
+      layer: Layer.succeed(ServiceA, { id: "a1" }),
+    });
+
+    const pluginB = Plugin.make({
+      name: "diag-plugin-b",
+      layer: Layer.effect(
+        ServiceB,
+        Effect.map(ServiceA, (a) => ({ label: a.id })),
+      ),
+    });
+
+    const checkTypes = () => {
+      const valid = Conducord.make({
+        routes: [],
+        plugins: [pluginA, pluginB],
+        appLayer: Layer.empty,
+      });
+
+      const invalid = Conducord.make({
+        routes: [],
+        // @ts-expect-error pluginB requires ServiceA which is only provided by later pluginA
+        plugins: [pluginB, pluginA],
+        appLayer: Layer.empty,
+      });
+
+      return [valid, invalid] as const;
+    };
+
+    expect(checkTypes).toBeDefined();
   });
 });

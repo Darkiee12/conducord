@@ -188,8 +188,7 @@
     "prepublishOnly": "bun run validate"
   },
   "dependencies": {
-    "effecord": "^0.2.0",
-    "effect-oxlint": "^0.5.1"
+    "effecord": "^0.2.0"
   },
   "devDependencies": {
     "@effect/tsgo": "^0.76.0",
@@ -197,6 +196,7 @@
     "@types/bun": "latest",
     "bullmq": "^6.7.13",
     "effect": "^4.2.0",
+    "effect-oxlint": "^0.5.1",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
@@ -207,6 +207,7 @@
   "peerDependencies": {
     "bullmq": "^5.0.0 || ^6.0.0",
     "effect": "^4.2.0",
+    "effect-oxlint": "^0.5.1",
     "vite": "^7.0.0 || ^8.0.0"
   },
   "peerDependenciesMeta": {
@@ -214,6 +215,9 @@
       "optional": true
     },
     "bullmq": {
+      "optional": true
+    },
+    "effect-oxlint": {
       "optional": true
     }
   },

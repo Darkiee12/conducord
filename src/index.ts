@@ -2,8 +2,6 @@ export {
   Conducord,
   WorkerHandler,
   type ConducordApp,
-  type ConducordMakeOptions,
-  type ConducordMakeWithPluginsOptions,
   type WorkerHandlerBaseOptions,
   type WorkerHandlerExport,
   type WorkerScheduledController,
