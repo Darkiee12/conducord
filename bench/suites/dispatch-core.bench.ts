@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, Logger, ManagedRuntime, Option, References, Schema } from "effect";
 import { Interaction } from "effecord/model/interaction";
+import { Message } from "effecord/model/message";
 import {
   Action,
   Command,
@@ -240,9 +241,32 @@ const modalIx = decodeInteraction({
   },
 });
 
+const benchMockMessage = Schema.decodeSync(Message)({
+  id: "123456789012345678",
+  channel_id: "234567890123456789",
+  author: {
+    id: "345678901234567890",
+    username: "conducord",
+    discriminator: "0",
+    global_name: null,
+    avatar: null,
+  },
+  content: "",
+  timestamp: "2026-01-01T00:00:00.000Z",
+  edited_timestamp: null,
+  tts: false,
+  mention_everyone: false,
+  mentions: [],
+  mention_roles: [],
+  attachments: [],
+  embeds: [],
+  pinned: false,
+  type: 0,
+});
+
 const noopFollowupAdapter = () => ({
-  editReply: () => Effect.void,
-  followup: () => Effect.void,
+  editReply: () => Effect.succeed(benchMockMessage),
+  followup: () => Effect.succeed(benchMockMessage),
 });
 
 const largeRoutes = [

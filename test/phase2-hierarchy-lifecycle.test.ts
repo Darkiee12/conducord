@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import { Cause, Context, Effect, Exit, Layer, Match, Option, Predicate, Schema } from "effect";
 import { ApplicationIntegrationType } from "effecord/model/application";
@@ -341,8 +342,10 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
       editReply: (payload) =>
         Effect.sync(() => {
           edits.push(Predicate.isString(payload) ? payload : JSON.stringify(payload));
+
+          return MOCK_MESSAGE;
         }),
-      followup: () => Effect.void,
+      followup: () => Effect.succeed(MOCK_MESSAGE),
     };
 
     const dispatcher = InteractionDispatcher.make(app.registry, {
@@ -558,10 +561,14 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
       editReply: (payload) =>
         Effect.sync(() => {
           edits.push(Predicate.isString(payload) ? payload : JSON.stringify(payload));
+
+          return MOCK_MESSAGE;
         }),
       followup: (payload) =>
         Effect.sync(() => {
           followups.push(Predicate.isString(payload) ? payload : JSON.stringify(payload));
+
+          return MOCK_MESSAGE;
         }),
     };
 
@@ -853,8 +860,8 @@ describe("Phase 2 command hierarchy, pre-ack/post-ack middleware, and dynamic ac
     const registry = await Effect.runPromise(RouteRegistry.make([deferredCmd]));
 
     const adapter: FollowupAdapter = {
-      editReply: () => Effect.void,
-      followup: () => Effect.void,
+      editReply: () => Effect.succeed(MOCK_MESSAGE),
+      followup: () => Effect.succeed(MOCK_MESSAGE),
     };
 
     const dispatcher = InteractionDispatcher.make(registry, {

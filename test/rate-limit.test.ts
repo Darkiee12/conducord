@@ -1,9 +1,13 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
 import {
   Cause,
   Context,
+  Clock,
   Duration,
   Effect,
+  Exit,
   Layer,
   Logger,
   Option,
@@ -11,6 +15,7 @@ import {
   References,
   Schema,
 } from "effect";
+import { HttpRouter, HttpServerResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { ChannelId } from "effecord/model/channel";
 import { GuildId } from "effecord/model/guild";
@@ -36,6 +41,7 @@ import {
   UpdateResponder,
   type InitialResponsePayload,
 } from "../src/index";
+import { HttpEdge } from "../src/http/index";
 import {
   RateLimit,
   RateLimitDecision,
@@ -45,6 +51,7 @@ import {
   RateLimitResult,
   RateLimitStore,
   RateLimitStoreError,
+  type RedisRateLimitClient,
 } from "../src/rate-limit/index";
 
 const decodeUserId = Schema.decodeUnknownSync(UserId);
@@ -1077,5 +1084,634 @@ describe("RateLimitPlugin & SCUtilities parity", () => {
 
     expect(Predicate.isFunction(dispatchExternal)).toBe(true);
     expect(Predicate.isFunction(dispatchDynamic)).toBe(true);
+  });
+});
+
+describe("RateLimitStore.redis and HTTP rate-limit helpers", () => {
+  interface FakeRedisState {
+    readonly entries: Map<string, { count: number; expiresAtMs: number | undefined }>;
+    readonly pexpireCalls: Array<{ readonly key: string; readonly ms: number }>;
+    readonly delCalls: Array<string>;
+    nowMs: number;
+  }
+
+  const makeFakeRedisClient = (options?: { readonly numericGet?: boolean }) => {
+    const state: FakeRedisState = {
+      entries: new Map(),
+      pexpireCalls: [],
+      delCalls: [],
+      nowMs: 1_000_000,
+    };
+
+    const readLive = (key: string) => {
+      const entry = state.entries.get(key);
+
+      if (entry === undefined) {
+        return undefined;
+      }
+
+      if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= state.nowMs) {
+        state.entries.delete(key);
+
+        return undefined;
+      }
+
+      return entry;
+    };
+
+    const client: RedisRateLimitClient = {
+      incr: (key) => {
+        const existing = readLive(key);
+
+        if (existing === undefined) {
+          state.entries.set(key, { count: 1, expiresAtMs: undefined });
+
+          return Promise.resolve(1);
+        }
+
+        existing.count += 1;
+
+        return Promise.resolve(existing.count);
+      },
+      pexpire: (key, milliseconds) => {
+        state.pexpireCalls.push({ key, ms: milliseconds });
+        const existing = readLive(key);
+
+        if (existing === undefined) {
+          return Promise.resolve(0);
+        }
+
+        existing.expiresAtMs = state.nowMs + milliseconds;
+
+        return Promise.resolve(1);
+      },
+      pttl: (key) => {
+        const existing = readLive(key);
+
+        if (existing === undefined) {
+          return Promise.resolve(-2);
+        }
+
+        if (existing.expiresAtMs === undefined) {
+          return Promise.resolve(-1);
+        }
+
+        return Promise.resolve(Math.max(0, existing.expiresAtMs - state.nowMs));
+      },
+      get: (key) => {
+        const existing = readLive(key);
+
+        if (existing === undefined) {
+          return Promise.resolve(null);
+        }
+
+        return Promise.resolve(
+          options?.numericGet === true ? existing.count : String(existing.count),
+        );
+      },
+      del: (key) => {
+        state.delCalls.push(key);
+        const existed = state.entries.delete(key);
+
+        return Promise.resolve(existed ? 1 : 0);
+      },
+    };
+
+    return { client, state };
+  };
+
+  it("enforces fixed-window allow/limit, calls pexpire on first hit, supports peek and reset", async () => {
+    const { client, state } = makeFakeRedisClient();
+
+    const program = Effect.gen(function* () {
+      const store = yield* RateLimitStore;
+      const now = yield* Clock.currentTimeMillis;
+
+      const beforePeek = yield* store.peek("api:user:1", 2);
+      expect(beforePeek).toEqual(
+        RateLimitResult.Allowed({ limit: 2, remaining: 2, resetAtMs: now }),
+      );
+
+      const first = yield* store.consume("api:user:1", 2, 10_000);
+      expect(first).toEqual(
+        RateLimitResult.Allowed({ limit: 2, remaining: 1, resetAtMs: now + 10_000 }),
+      );
+      expect(state.pexpireCalls).toEqual([{ key: "conducord:rl:api:user:1", ms: 10_000 }]);
+
+      state.nowMs += 3_000;
+
+      const midPeek = yield* store.peek("api:user:1", 2);
+      expect(midPeek).toEqual(
+        RateLimitResult.Allowed({ limit: 2, remaining: 1, resetAtMs: now + 7_000 }),
+      );
+
+      const second = yield* store.consume("api:user:1", 2, 10_000);
+      expect(second).toEqual(
+        RateLimitResult.Allowed({ limit: 2, remaining: 0, resetAtMs: now + 7_000 }),
+      );
+      expect(state.pexpireCalls).toHaveLength(1);
+
+      const atLimitPeek = yield* store.peek("api:user:1", 2);
+      expect(atLimitPeek).toEqual(
+        RateLimitResult.Limited({
+          limit: 2,
+          remaining: 0,
+          retryAfterMs: 7_000,
+          resetAtMs: now + 7_000,
+        }),
+      );
+
+      const third = yield* store.consume("api:user:1", 2, 10_000);
+      expect(third).toEqual(
+        RateLimitResult.Limited({
+          limit: 2,
+          remaining: 0,
+          retryAfterMs: 7_000,
+          resetAtMs: now + 7_000,
+        }),
+      );
+
+      yield* store.reset("api:user:1");
+      expect(state.delCalls).toEqual(["conducord:rl:api:user:1"]);
+
+      const afterReset = yield* store.consume("api:user:1", 2, 10_000);
+      expect(afterReset).toEqual(
+        RateLimitResult.Allowed({ limit: 2, remaining: 1, resetAtMs: now + 10_000 }),
+      );
+      expect(state.pexpireCalls).toHaveLength(2);
+    }).pipe(Effect.provide(Layer.mergeAll(RateLimitStore.redis(client), TestClock.layer())));
+
+    await Effect.runPromise(program);
+  });
+
+  it("self-heals missing TTL (pttl < 0), supports numeric get replies and custom keyPrefix", async () => {
+    const { client, state } = makeFakeRedisClient({ numericGet: true });
+    state.entries.set("app:rl:orphan", { count: 1, expiresAtMs: undefined });
+
+    const program = Effect.gen(function* () {
+      const store = yield* RateLimitStore;
+      const now = yield* Clock.currentTimeMillis;
+
+      const healed = yield* store.consume("orphan", 3, 5_000);
+      expect(healed).toEqual(
+        RateLimitResult.Allowed({ limit: 3, remaining: 1, resetAtMs: now + 5_000 }),
+      );
+      expect(state.pexpireCalls).toEqual([{ key: "app:rl:orphan", ms: 5_000 }]);
+
+      const peeked = yield* store.peek("orphan", 3);
+      expect(peeked).toEqual(
+        RateLimitResult.Allowed({ limit: 3, remaining: 1, resetAtMs: now + 5_000 }),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(RateLimitStore.redis(client, { keyPrefix: "app:rl" }), TestClock.layer()),
+      ),
+    );
+
+    await Effect.runPromise(program);
+  });
+
+  it("maps rejected Redis promises to RateLimitStoreError for consume, peek, and reset", async () => {
+    const failingClient: RedisRateLimitClient = {
+      incr: () => Promise.reject(new Error("ECONNREFUSED")),
+      pexpire: () => Promise.reject(new Error("ECONNREFUSED")),
+      pttl: () => Promise.reject(new Error("ECONNREFUSED")),
+      get: () => Promise.reject(new Error("read timeout")),
+      del: () => Promise.reject(new Error("write timeout")),
+    };
+
+    const program = Effect.gen(function* () {
+      const store = yield* RateLimitStore;
+
+      const consumeExit = yield* Effect.exit(store.consume("k1", 5, 1_000));
+      expect(Exit.isFailure(consumeExit)).toBe(true);
+
+      if (Exit.isFailure(consumeExit)) {
+        const err = Cause.findErrorOption(consumeExit.cause);
+        expect(Option.isSome(err)).toBe(true);
+
+        if (Option.isSome(err)) {
+          expect(err.value).toEqual(
+            new RateLimitStoreError({
+              operation: "consume",
+              key: "k1",
+              reason: "ECONNREFUSED",
+            }),
+          );
+        }
+      }
+
+      const peekExit = yield* Effect.exit(store.peek("k2", 5));
+      expect(Exit.isFailure(peekExit)).toBe(true);
+
+      if (Exit.isFailure(peekExit)) {
+        const err = Cause.findErrorOption(peekExit.cause);
+
+        if (Option.isSome(err)) {
+          expect(err.value).toEqual(
+            new RateLimitStoreError({
+              operation: "peek",
+              key: "k2",
+              reason: "read timeout",
+            }),
+          );
+        }
+      }
+
+      const resetExit = yield* Effect.exit(store.reset("k3"));
+      expect(Exit.isFailure(resetExit)).toBe(true);
+
+      if (Exit.isFailure(resetExit)) {
+        const err = Cause.findErrorOption(resetExit.cause);
+
+        if (Option.isSome(err)) {
+          expect(err.value).toEqual(
+            new RateLimitStoreError({
+              operation: "reset",
+              key: "k3",
+              reason: "write timeout",
+            }),
+          );
+        }
+      }
+    }).pipe(Effect.provide(RateLimitStore.redis(failingClient)));
+
+    await Effect.runPromise(program);
+  });
+
+  it("supports RateLimit.check, RateLimit.headers, and RateLimit.httpMiddleware with 429 headers", async () => {
+    const { client } = makeFakeRedisClient();
+    const storeLayer = RateLimitStore.redis(client);
+
+    const directResults = await Effect.runPromise(
+      Effect.gen(function* () {
+        const r1 = yield* RateLimit.check("session:abc", {
+          window: "30 seconds",
+          limit: 1,
+          keyPrefix: "rpc",
+        });
+
+        const r2 = yield* RateLimit.check("session:abc", {
+          window: "30 seconds",
+          limit: 1,
+          keyPrefix: "rpc",
+        });
+
+        return { r1, r2 };
+      }).pipe(Effect.provide(Layer.mergeAll(storeLayer, TestClock.layer()))),
+    );
+
+    expect(RateLimitResult.$is("Allowed")(directResults.r1)).toBe(true);
+    expect(RateLimitResult.$is("Limited")(directResults.r2)).toBe(true);
+    expect(RateLimit.headers(directResults.r1)["X-RateLimit-Limit"]).toBe("1");
+    expect(RateLimit.headers(directResults.r1)["X-RateLimit-Remaining"]).toBe("0");
+    expect(RateLimit.headers(directResults.r2)["Retry-After"]).toBe("30");
+
+    const limitPing = RateLimit.httpMiddleware({
+      window: "10 seconds",
+      limit: 2,
+    });
+
+    const httpLayer = HttpRouter.add(
+      "GET",
+      "/api/ping",
+      limitPing(Effect.succeed(HttpServerResponse.text("pong"))),
+    ).pipe(Layer.provideMerge(RateLimitStore.memory()));
+
+    const web = HttpEdge.toWebHandler(httpLayer);
+
+    try {
+      const req1 = await web.fetch(
+        new Request("https://example.com/api/ping", {
+          headers: { "cf-connecting-ip": "203.0.113.10" },
+        }),
+      );
+
+      expect(req1.status).toBe(200);
+      expect(await req1.text()).toBe("pong");
+      expect(req1.headers.get("x-ratelimit-limit")).toBe("2");
+      expect(req1.headers.get("x-ratelimit-remaining")).toBe("1");
+
+      const req2 = await web.fetch(
+        new Request("https://example.com/api/ping", {
+          headers: { "cf-connecting-ip": "203.0.113.10" },
+        }),
+      );
+
+      expect(req2.status).toBe(200);
+      expect(req2.headers.get("x-ratelimit-remaining")).toBe("0");
+
+      const req3 = await web.fetch(
+        new Request("https://example.com/api/ping", {
+          headers: { "cf-connecting-ip": "203.0.113.10" },
+        }),
+      );
+
+      expect(req3.status).toBe(429);
+      expect(req3.headers.get("x-ratelimit-limit")).toBe("2");
+      expect(req3.headers.get("x-ratelimit-remaining")).toBe("0");
+      expect(Number(req3.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+      const otherIp = await web.fetch(
+        new Request("https://example.com/api/ping", {
+          headers: { "x-forwarded-for": "198.51.100.7, 10.0.0.1" },
+        }),
+      );
+
+      expect(otherIp.status).toBe(200);
+      expect(otherIp.headers.get("x-ratelimit-remaining")).toBe("1");
+    } finally {
+      await web.dispose();
+    }
+  });
+
+  it("supports custom keyResolver bypass and fail-open / fail-closed modes in RateLimit.httpMiddleware", async () => {
+    const failingStore = Layer.succeed(RateLimitStore, {
+      consume: (key) =>
+        Effect.fail(
+          new RateLimitStoreError({
+            operation: "consume",
+            key,
+            reason: "redis offline",
+          }),
+        ),
+      peek: (key) =>
+        Effect.fail(
+          new RateLimitStoreError({
+            operation: "peek",
+            key,
+            reason: "redis offline",
+          }),
+        ),
+      reset: (key) =>
+        Effect.fail(
+          new RateLimitStoreError({
+            operation: "reset",
+            key,
+            reason: "redis offline",
+          }),
+        ),
+    });
+
+    const openLimit = RateLimit.httpMiddleware({
+      window: "10 seconds",
+      limit: 1,
+      onStoreError: "fail-open",
+    });
+
+    const closedLimit = RateLimit.httpMiddleware({
+      window: "10 seconds",
+      limit: 1,
+      onStoreError: "fail-closed",
+      keyResolver: (request) =>
+        request.headers["x-bypass"] === "1"
+          ? Option.none()
+          : Option.some(request.headers["x-user-id"] ?? "anon"),
+    });
+
+    const openWeb = HttpEdge.toWebHandler(
+      HttpRouter.add(
+        "GET",
+        "/api/data",
+        openLimit(Effect.succeed(HttpServerResponse.text("ok"))),
+      ).pipe(Layer.provideMerge(failingStore)),
+      { disableLogger: true },
+    );
+
+    const closedWeb = HttpEdge.toWebHandler(
+      HttpRouter.add(
+        "GET",
+        "/api/data",
+        closedLimit(Effect.succeed(HttpServerResponse.text("ok"))),
+      ).pipe(Layer.provideMerge(failingStore)),
+      { disableLogger: true },
+    );
+
+    try {
+      const openRes = await openWeb.fetch(new Request("https://example.com/api/data"));
+      expect(openRes.status).toBe(200);
+
+      const bypassRes = await closedWeb.fetch(
+        new Request("https://example.com/api/data", {
+          headers: { "x-bypass": "1" },
+        }),
+      );
+
+      expect(bypassRes.status).toBe(200);
+
+      const closedRes = await closedWeb.fetch(
+        new Request("https://example.com/api/data", {
+          headers: { "x-user-id": "user-42" },
+        }),
+      );
+
+      expect(closedRes.status).toBe(503);
+    } finally {
+      await openWeb.dispose();
+      await closedWeb.dispose();
+    }
+  });
+
+  it("uses atomic Lua EVAL path when Redis client provides eval and validates reply", async () => {
+    const evalCalls: Array<{
+      readonly script: string;
+      readonly numKeys: number;
+      readonly args: ReadonlyArray<string>;
+    }> = [];
+
+    let fallbackCalled = false;
+    let hitCount = 0;
+
+    const evalClient: RedisRateLimitClient = {
+      incr: () => {
+        fallbackCalled = true;
+
+        return Promise.resolve(1);
+      },
+      pexpire: () => {
+        fallbackCalled = true;
+
+        return Promise.resolve(1);
+      },
+      pttl: () => {
+        fallbackCalled = true;
+
+        return Promise.resolve(10_000);
+      },
+      get: () => Promise.resolve(null),
+      del: () => Promise.resolve(1),
+      eval: (script, numKeys, ...args) => {
+        evalCalls.push({ script, numKeys, args });
+        hitCount += 1;
+
+        if (hitCount === 1) {
+          return Promise.resolve([1, 10_000]);
+        }
+
+        if (hitCount === 2) {
+          return Promise.resolve(["2", "7500"]);
+        }
+
+        return Promise.resolve("invalid-reply");
+      },
+    };
+
+    const program = Effect.gen(function* () {
+      const store = yield* RateLimitStore;
+      const now = yield* Clock.currentTimeMillis;
+
+      const first = yield* store.consume("atomic:1", 1, 10_000);
+      expect(first).toEqual(
+        RateLimitResult.Allowed({ limit: 1, remaining: 0, resetAtMs: now + 10_000 }),
+      );
+
+      const second = yield* store.consume("atomic:1", 1, 10_000);
+      expect(second).toEqual(
+        RateLimitResult.Limited({
+          limit: 1,
+          remaining: 0,
+          retryAfterMs: 7_500,
+          resetAtMs: now + 7_500,
+        }),
+      );
+
+      const badExit = yield* Effect.exit(store.consume("atomic:1", 1, 10_000));
+      expect(Exit.isFailure(badExit)).toBe(true);
+
+      if (Exit.isFailure(badExit)) {
+        const err = Cause.findErrorOption(badExit.cause);
+        expect(Option.isSome(err)).toBe(true);
+
+        if (Option.isSome(err)) {
+          expect(err.value.operation).toBe("consume");
+          expect(err.value.key).toBe("atomic:1");
+        }
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(RateLimitStore.redis(evalClient), TestClock.layer())));
+
+    await Effect.runPromise(program);
+
+    expect(fallbackCalled).toBe(false);
+    expect(evalCalls).toHaveLength(3);
+    expect(evalCalls[0]?.numKeys).toBe(1);
+    expect(evalCalls[0]?.args).toEqual(["conducord:rl:atomic:1", "10000"]);
+  });
+
+  it("recovers from pttl === -2 race without calling pexpire on a dead key and clamps peek retryAfterMs >= 1 on pttl === -1", async () => {
+    const ops: Array<string> = [];
+    let incrCall = 0;
+
+    const racingClient: RedisRateLimitClient = {
+      incr: (key) => {
+        incrCall += 1;
+        ops.push(`incr:${key}#${String(incrCall)}`);
+
+        return Promise.resolve(incrCall === 1 ? 2 : 1);
+      },
+      pttl: (key) => {
+        ops.push(`pttl:${key}`);
+
+        return Promise.resolve(incrCall === 1 ? -2 : -1);
+      },
+      pexpire: (key, ms) => {
+        ops.push(`pexpire:${key}:${String(ms)}`);
+
+        return Promise.resolve(1);
+      },
+      get: (key) => {
+        ops.push(`get:${key}`);
+
+        return Promise.resolve("3");
+      },
+      del: () => Promise.resolve(1),
+    };
+
+    const program = Effect.gen(function* () {
+      const store = yield* RateLimitStore;
+      const now = yield* Clock.currentTimeMillis;
+
+      const recovered = yield* store.consume("race:k", 2, 8_000);
+      expect(recovered).toEqual(
+        RateLimitResult.Allowed({ limit: 2, remaining: 1, resetAtMs: now + 8_000 }),
+      );
+
+      const peekNoTtl = yield* store.peek("race:k", 2);
+      expect(RateLimitResult.$is("Limited")(peekNoTtl)).toBe(true);
+
+      if (RateLimitResult.$is("Limited")(peekNoTtl)) {
+        expect(peekNoTtl.retryAfterMs).toBeGreaterThanOrEqual(1);
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(RateLimitStore.redis(racingClient), TestClock.layer())));
+
+    await Effect.runPromise(program);
+
+    expect(ops).toEqual([
+      "incr:conducord:rl:race:k#1",
+      "pttl:conducord:rl:race:k",
+      "incr:conducord:rl:race:k#2",
+      "pexpire:conducord:rl:race:k:8000",
+      "get:conducord:rl:race:k",
+      "pttl:conducord:rl:race:k",
+    ]);
+  });
+
+  it("omits rate-limit headers on both 200 and 429 responses when includeHeaders is false", async () => {
+    const limitNoHeaders = RateLimit.httpMiddleware({
+      window: "10 seconds",
+      limit: 1,
+      includeHeaders: false,
+    });
+
+    const web = HttpEdge.toWebHandler(
+      HttpRouter.add(
+        "GET",
+        "/api/silent",
+        limitNoHeaders(Effect.succeed(HttpServerResponse.text("ok"))),
+      ).pipe(Layer.provideMerge(RateLimitStore.memory())),
+    );
+
+    try {
+      const first = await web.fetch(
+        new Request("https://example.com/api/silent", {
+          headers: { "cf-connecting-ip": "198.51.100.42" },
+        }),
+      );
+
+      expect(first.status).toBe(200);
+      expect(first.headers.get("x-ratelimit-limit")).toBeNull();
+      expect(first.headers.get("x-ratelimit-remaining")).toBeNull();
+      expect(first.headers.get("x-ratelimit-reset")).toBeNull();
+
+      const second = await web.fetch(
+        new Request("https://example.com/api/silent", {
+          headers: { "cf-connecting-ip": "198.51.100.42" },
+        }),
+      );
+
+      expect(second.status).toBe(429);
+      expect(await second.text()).toBe("Too Many Requests");
+      expect(second.headers.get("x-ratelimit-limit")).toBeNull();
+      expect(second.headers.get("x-ratelimit-remaining")).toBeNull();
+      expect(second.headers.get("x-ratelimit-reset")).toBeNull();
+      expect(second.headers.get("retry-after")).toBeNull();
+    } finally {
+      await web.dispose();
+    }
+  });
+
+  it("keeps src/rate-limit/* 100% edge-safe with zero node:* imports", async () => {
+    const rateLimitDir = resolve(process.cwd(), "src", "rate-limit");
+    const files = (await readdir(rateLimitDir)).filter((name) => name.endsWith(".ts"));
+
+    expect(files.length).toBeGreaterThan(0);
+
+    const sources = await Promise.all(
+      files.map((file) => readFile(join(rateLimitDir, file), "utf8")),
+    );
+
+    for (const source of sources) {
+      expect(source).not.toMatch(/from\s+["']node:/);
+      expect(source).not.toMatch(/import\s+["']node:/);
+    }
   });
 });

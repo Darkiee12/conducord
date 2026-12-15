@@ -3,6 +3,7 @@ import { Guards } from "#bot/guards";
 import type { Invocation } from "#bot/invocation";
 import type { MiddlewareDefinition } from "#bot/middleware";
 import type { GuardError } from "#errors";
+import { checkRateLimit, createHttpRateLimitMiddleware, formatRateLimitHeaders } from "./http.ts";
 import { RateLimitKey } from "./key.ts";
 import { RateLimitPolicyEvaluator } from "./policy.ts";
 import { RateLimitStore } from "./store.ts";
@@ -265,4 +266,7 @@ export const RateLimit = {
     "execute",
     "pre-ack"
   > => buildRateLimitMiddleware(options, "commands", RateLimitKey.DEFAULT_PREFIX),
+  check: checkRateLimit,
+  headers: formatRateLimitHeaders,
+  httpMiddleware: createHttpRateLimitMiddleware,
 } as const;

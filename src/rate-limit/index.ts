@@ -1,6 +1,17 @@
 export { RateLimitStoreError, RateLimitStoreOperation } from "./errors.ts";
 
 export {
+  DEFAULT_HTTP_RATE_LIMIT_KEY_PREFIX,
+  checkRateLimit,
+  createHttpRateLimitMiddleware,
+  extractHttpClientKey,
+  formatRateLimitHeaders,
+  type HttpRateLimitMiddlewareOptions,
+  type LimitedRateLimitResult,
+  type RateLimitCheckPolicy,
+} from "./http.ts";
+
+export {
   DEFAULT_KEY_PREFIX,
   RateLimitKey,
   ROUTE_KEY_PREFIX,
@@ -27,6 +38,10 @@ export {
   RateLimitStore,
   type MemoryRateLimitStoreOptions,
   type RateLimitStoreService,
+  type RedisRateLimitClient,
+  type RedisRateLimitEvalReply,
+  type RedisRateLimitReply,
+  type RedisRateLimitStoreOptions,
 } from "./store.ts";
 
 export {

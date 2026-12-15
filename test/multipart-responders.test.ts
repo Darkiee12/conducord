@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import { Effect, Option, Schema } from "effect";
 import { MessageBuilder } from "effecord/builders";
@@ -219,10 +220,14 @@ describe("Phase 0 multipart responders, followup options, and modal allowUpdate"
       editReply: (_payload, options) =>
         Effect.sync(() => {
           receivedEditOptions.push(Option.fromUndefinedOr(options));
+
+          return MOCK_MESSAGE;
         }),
       followup: (_payload, options) =>
         Effect.sync(() => {
           receivedSendOptions.push(Option.fromUndefinedOr(options));
+
+          return MOCK_MESSAGE;
         }),
     };
 
