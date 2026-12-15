@@ -140,7 +140,8 @@ Conducord ships as a single tree-shakeable package (`"sideEffects": false`) with
 | `conducord/lint` | 10 static Discord JSX Oxlint rules | Dev / CI |
 | `conducord/http` | `HttpEdge.fromApp`, `CloudflareEnv`, `CloudflareExecutionContext`, `effect/http` & `effect/rpc` re-exports | Yes |
 | `conducord/client` | Zero-Effect browser JSON-RPC 2.0 proxy (`Client.make`) | Yes (Browser / Edge) |
-| `conducord/observability` | `Observability.layer`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Yes |
+| `conducord/observability` | `Observability.layer`, `Observability.emitTelemetry`, `TelemetrySink`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Yes |
+| `conducord/analytics` | `AnalyticsPlugin`, `Analytics`, `AnalyticsEvent`, `AnalyticsDrivers`, `AnalyticsPrivacyMode`, `AnalyticsFlushStrategy` | Yes |
 | `conducord/cache` | `Cache.read`, `Cache.readWrite`, `CachePlugin`, Memory & Redis drivers | Yes |
 | `conducord/rate-limit` | `RateLimitPlugin`, `RateLimit.middleware`, `RateLimit.guard`, `RateLimitStore` | Yes |
 | `conducord/tasks` | `Task.make`, `TasksPlugin`, `TaskScheduler`, `MemoryTaskDriver` | Yes |

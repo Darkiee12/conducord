@@ -45,6 +45,12 @@ const app = Conducord.make({
 - `currentTraceId`: Effect that reads the active span's trace ID (`Option.Option<string>`).
 - `withCorrelation(fields)`: Attaches structured correlation annotations (`string | number | boolean`) to all logs emitted within the wrapped Effect.
 
+## Core Telemetry Port (`TelemetrySink`)
+
+`conducord/observability` also provides the decoupled `TelemetrySink` port (`TelemetryEvent`, `TelemetryRunHandle`, `CurrentTelemetryRun`, `Observability.emitTelemetry`) that core interaction dispatch and `WorkerHandler.scheduled` emit into without pulling analytics code into your bundle unless you install [`conducord/analytics`](/conducord/plugins/analytics/).
+
+- `DEFAULT_REDACT_KEYS` & `redactValue`: Reusable redaction primitives shared by structured logging and analytics metadata sanitization.
+
 :::tip
 Never use `console.log` or `console.error` in Conducord handlers. Always use `Effect.logInfo`, `Effect.logDebug`, `Effect.logWarning`, or `Effect.logError` so logs inherit trace IDs, redaction, and your configured `minLevel`.
 :::

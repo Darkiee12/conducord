@@ -1,6 +1,6 @@
 ---
 name: conducord
-description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, segmented Command constructors & co-located context menus, ordered MiddlewareStack, Discord JSX UI & Modal V2, typed Actions & ActionLinks, Plugins (cache, rate-limit, tasks, prefix), lifecycle daemons & ingress interceptors, and VPS Gateway or Cloudflare Worker runtimes.
+description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, segmented Command constructors & co-located context menus, ordered MiddlewareStack, Discord JSX UI & Modal V2, typed Actions & ActionLinks, Plugins (cache, rate-limit, tasks, prefix, analytics), lifecycle daemons & ingress interceptors, and VPS Gateway or Cloudflare Worker runtimes.
 ---
 
 # Conducord Agent Skill
@@ -146,5 +146,5 @@ export const AppStateLive = Layer.sync(AppState, () => ({ count: Effect.succeed(
 
 Read the focused reference file before digging into `src/`:
 - **JSX UI, Components V2, Modal V2, and `conducord/lint`**: read `references/ui-and-modals.md`.
-- **Plugins (`cache`, `rate-limit`, `tasks`, `prefix`), `Plugin.make`, `conducord/http`, `conducord/client`, and `conducord/observability`**: read `references/plugins-and-observability.md`.
+- **Plugins (`cache`, `rate-limit`, `tasks`, `prefix`, `analytics`), `Plugin.make`, `conducord/http`, `conducord/client`, and `conducord/observability`**: read `references/plugins-and-observability.md`.
 - **Full prose guides (in repo)**: `website/src/content/docs/{getting-started,core,ui,plugins,operations}/`.

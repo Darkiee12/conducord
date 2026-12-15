@@ -1,59 +1,140 @@
 ---
 title: Analytics
-description: Privacy-safe interaction lifecycle telemetry and custom events across Gateway bots and Cloudflare Workers.
+description: Privacy-safe interaction lifecycle telemetry and custom events across Gateway bots and Cloudflare Workers via conducord/analytics.
 ---
 
-`conducord/analytics` captures structured interaction lifecycle events (`InteractionCompleted`) and custom namespaced application events (`pluginId:suffix`) across both stateful Gateway bots (`BotRunner`) and stateless Cloudflare Workers (`WorkerHandler`), with zero Node-only runtime dependencies.
+`conducord/analytics` captures structured interaction lifecycle events (`InteractionCompleted`) and typed custom application events (`pluginId:suffix`) across both stateful Gateway bots (`BotRunner`) and stateless Cloudflare Workers (`WorkerHandler`), with zero Node-only or Gateway runtime dependencies.
 
 ## Quick Start
+
+Register `AnalyticsPlugin.make(...)` in `Conducord.make({ plugins })`. Place it first in `plugins` if later plugins emit custom telemetry through `TelemetrySink`:
 
 ```ts
 import { Layer } from "effect";
 import { Conducord } from "conducord";
-import { AnalyticsDrivers, AnalyticsPlugin, AnalyticsPrivacyMode } from "conducord/analytics";
-
-const { layer: analyticsDriver } = AnalyticsDrivers.memory();
+import {
+  AnalyticsDrivers,
+  AnalyticsFlushStrategy,
+  AnalyticsPlugin,
+  AnalyticsPrivacyMode,
+} from "conducord/analytics";
+import { botRoutes } from "./conducord.bot.gen";
 
 export const app = Conducord.make({
-  routes: [],
+  routes: botRoutes,
   appLayer: Layer.empty,
   plugins: [
     AnalyticsPlugin.make({
-      driver: analyticsDriver,
+      driver: AnalyticsDrivers.console({ pretty: true }),
       privacy: AnalyticsPrivacyMode.Anonymous(),
+      flush: AnalyticsFlushStrategy.Auto(),
     }),
   ],
 });
 ```
 
+By default, `AnalyticsPlugin.make` captures `"slash"`, `"user-menu"`, `"message-menu"`, `"component"`, and `"modal"` interactions (including `Immediate` replies, deferred Phase 2 followups, `IngressDecision.Deny`, `RouteNotFoundError`, pre-ack `GuardError`, and `AckPolicyViolationError`). Autocomplete interactions (`"autocomplete"`) are excluded by default to keep volume low; opt in via `capture: [..., "autocomplete"]`.
+
 ## Privacy Modes
 
+`AnalyticsPrivacyMode` is a tagged union defaulting to `Anonymous()`:
+
 - **`AnalyticsPrivacyMode.Anonymous()` (default)**: Omits all Discord user and guild IDs (`AnalyticsIdentity.Anonymous`).
-- **`AnalyticsPrivacyMode.Hashed({ hmacSecret, includeDistinctId, includeGuildId })`**: Hashes snowflakes using Web Crypto HMAC-SHA256 (`AnalyticsIdentity.Hashed`). Supports per-request `AnalyticsHmacSecret` overrides via `WorkerHandler` `requestLayer`.
-- **`AnalyticsPrivacyMode.Identified({ includeDistinctId, includeGuildId })`**: Emits branded `UserId` and `GuildId` (`AnalyticsIdentity.Raw`) for first-party rollups.
+- **`AnalyticsPrivacyMode.Hashed({ hmacSecret, includeDistinctId?, includeGuildId? })`**: Hashes Discord snowflakes using Web Crypto HMAC-SHA256 (`AnalyticsIdentity.Hashed`) so 64-bit snowflakes cannot be reversed via rainbow tables. Pass `hmacSecret` as `Redacted.make(secret)`—and on Cloudflare Workers, you can override the secret per request by providing `AnalyticsHmacSecret` in `WorkerHandler.make({ requestLayer })`.
+- **`AnalyticsPrivacyMode.Identified({ includeDistinctId?, includeGuildId? })`**: Emits branded `UserId` and `GuildId` (`AnalyticsIdentity.Raw`) for first-party database rollups.
+
+```ts
+import { Redacted } from "effect";
+import { AnalyticsPrivacyMode } from "conducord/analytics";
+
+const hashedPrivacy = AnalyticsPrivacyMode.Hashed({
+  hmacSecret: Redacted.make(process.env.ANALYTICS_HMAC_SECRET ?? ""),
+  includeDistinctId: true,
+  includeGuildId: true,
+});
+```
+
+## Flush Strategies (Gateway vs Cloudflare Workers)
+
+`AnalyticsFlushStrategy` adapts automatically to your runtime:
+
+- **`AnalyticsFlushStrategy.Auto()` (default)**: Starts in `PerRequest` mode for stateless Cloudflare Workers (`WorkerHandler` and `HttpEdge.fromApp` flush the per-invocation buffer inside `result.followup` / `ctx.waitUntil` and `scheduled()`). When `BotRunner` starts the plugin's `boot` daemon, it automatically activates `Buffered` mode.
+- **`AnalyticsFlushStrategy.Buffered({ maxBatchSize?, flushInterval?, maxQueueSize?, dropStrategy? })`**: Enqueues envelopes in a bounded Effect `Queue` (`"drop-newest"` via `Queue.dropping` by default, or `"drop-oldest"` via `Queue.sliding`), flushes on a timer, and drains all remaining queued events on scope shutdown within `shutdownTimeoutMs` (default `5_000` ms).
+- **`AnalyticsFlushStrategy.PerRequest({ timeoutMs? })`**: Buffers events per invocation and flushes once at completion (with `timeoutMs`, default `5_000` ms), skipping the background flusher daemon.
 
 ## Built-In Drivers
 
-- `AnalyticsDrivers.noop()` — discards all events.
-- `AnalyticsDrivers.console({ pretty? })` — logs summaries via Effect's logger.
-- `AnalyticsDrivers.memory()` — returns `{ layer, store }` for deterministic tests.
-- `AnalyticsDrivers.callback({ name?, onFlush, onShutdown? })` — integrates with custom Postgres/Redis stores using `Match.tag` on `envelope.event`.
-- `AnalyticsDrivers.fanOut({ drivers })` — delivers batches to multiple drivers with failure isolation.
+Every driver is edge-safe and automatically benefits from exponential backoff retries on retryable `AnalyticsDriverError`s plus credential scrubbing (`token`, `authorization`, `cookie`, `secret`, `password`, etc.):
 
-## Custom Events & Scoped Opt-Out
+- **`AnalyticsDrivers.noop()`** — discards all batches (zero-overhead opt-out).
+- **`AnalyticsDrivers.console({ pretty? })`** — logs batch summaries through Effect's logger (never `console.*`).
+- **`AnalyticsDrivers.memory()`** — returns `{ layer, store }` with `store.events`, `store.batches`, and `store.clear()` for deterministic unit tests.
+- **`AnalyticsDrivers.callback({ name?, onFlush, onShutdown? })`** — bridges batches into custom first-party storage (Postgres, Redis, ClickHouse, queues) using `Match.tag` on `envelope.event`.
+- **`AnalyticsDrivers.fanOut({ drivers })`** — delivers each batch to multiple drivers with failure isolation so one failing sink never blocks the rest.
 
 ```ts
-import { Effect, Match, Schema } from "effect";
+import { Effect, Match, Option } from "effect";
+import { AnalyticsDrivers, AnalyticsEvent } from "conducord/analytics";
+
+const postgresDriver = AnalyticsDrivers.callback({
+  name: "postgres-rollups",
+  onFlush: (batch) =>
+    Effect.forEach(
+      batch.events,
+      (envelope) =>
+        Match.value(envelope.event).pipe(
+          Match.tag("InteractionCompleted", (ev) =>
+            Effect.logDebug(
+              `Command ${Option.getOrElse(ev.commandLabel, () => ev.routeKey)}: ${ev.outcome} (${String(ev.durationMs)}ms)`,
+            ),
+          ),
+          Match.tag("Custom", (ev) =>
+            Effect.logDebug(`Custom event ${ev.event}`),
+          ),
+          Match.exhaustive,
+        ),
+      { discard: true },
+    ),
+});
+```
+
+Handle persistent driver errors with `onDriverError` on `AnalyticsPlugin.make` (defaults to structured warning logs).
+
+## Custom Events, Run Metadata & Scoped Opt-Out
+
+Define typed, namespaced (`pluginId:suffix`) events with `AnalyticsEvent.define`, emit them via `Analytics.track`, enrich the active interaction run via `Analytics.currentRun` (metadata is automatically redacted with `conducord/observability`'s redaction rules), and suppress analytics for sensitive sub-effects with `Analytics.withNoAnalytics`:
+
+```ts
+import { Effect, Option, Schema } from "effect";
 import { Analytics, AnalyticsEvent } from "conducord/analytics";
 
-const lfgPosted = AnalyticsEvent.define({
+export const lfgPosted = AnalyticsEvent.define({
   pluginId: "scu",
   suffix: "lfg.posted",
-  schema: Schema.Struct({ roomId: Schema.String, slots: Schema.Number }),
+  schema: Schema.Struct({
+    roomId: Schema.String,
+    slots: Schema.Finite,
+  }),
 });
 
 const program = Effect.gen(function* () {
+  const run = yield* Analytics.currentRun;
+
+  if (Option.isSome(run)) {
+    yield* run.value.setMetadata("room_size", 4);
+  }
+
   yield* Analytics.track(lfgPosted, { roomId: "r-1", slots: 4 });
-  yield* Analytics.withNoAnalytics(Analytics.track(lfgPosted, { roomId: "r-2", slots: 1 }));
+
+  // Suppressed even when AnalyticsPlugin is active:
+  yield* Analytics.withNoAnalytics(
+    Analytics.track(lfgPosted, { roomId: "r-2", slots: 1 }),
+  );
 });
 ```
+
+Inside a custom driver, decode custom event envelopes safely with `AnalyticsEvent.decodeOption(lfgPosted, envelope)`.
+
+## Filtering Events
+
+Pass `filter: (envelope) => Option.Option<AnalyticsEnvelope>` to `AnalyticsPlugin.make` to drop or transform envelopes before they are enqueued or flushed. Return `Option.none()` to drop an envelope or `Option.some(envelope)` to keep it.
