@@ -2,9 +2,11 @@ import {
   Cause,
   Clock,
   Context,
+  DateTime,
   Deferred,
   type Duration,
   Effect,
+  Exit,
   Layer,
   Match,
   Option,
@@ -14,7 +16,12 @@ import {
   Semaphore,
 } from "effect";
 import { Plugin } from "#bot/plugin";
-import { Observability } from "#observability";
+import {
+  Observability,
+  type TaskTelemetryOutcome,
+  type TaskTelemetryTrigger,
+  TelemetryEvent,
+} from "#observability";
 import {
   defaultListFromDriver,
   MemoryTaskDriver,
@@ -139,6 +146,76 @@ export interface TasksPluginOptions<
   readonly onError?: ((event: TaskFailureEvent) => Effect.Effect<void, never, ErrR>) | undefined;
 }
 
+const extractTaskErrorTag = <E>(cause: Cause.Cause<E>): string => {
+  const errOption = Cause.findErrorOption(cause);
+
+  if (Option.isSome(errOption)) {
+    const err = errOption.value;
+
+    if (Predicate.hasProperty(err, "_tag") && Predicate.isString(err._tag)) {
+      return err._tag;
+    }
+
+    return err instanceof Error ? err.name : "Error";
+  }
+
+  return "Defect";
+};
+
+const emitTaskTelemetry = (
+  taskName: string,
+  trigger: TaskTelemetryTrigger,
+  outcome: TaskTelemetryOutcome,
+  attempt: number,
+  startedAtNanos: bigint,
+  errorTag: Option.Option<string>,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const finishedAtNanos = yield* Clock.currentTimeNanos;
+    const timestamp = yield* DateTime.now;
+    const durationMs = Number(finishedAtNanos - startedAtNanos) / 1_000_000;
+
+    yield* Observability.emitTelemetry(
+      TelemetryEvent.TaskExecuted({
+        taskName,
+        trigger,
+        outcome,
+        attempt,
+        durationMs: durationMs >= 0 ? durationMs : 0,
+        errorTag,
+        timestamp,
+      }),
+    );
+  });
+
+const emitTaskExitTelemetry = (
+  taskName: string,
+  trigger: TaskTelemetryTrigger,
+  attempt: number,
+  startedAtNanos: bigint,
+  exit: Exit.Exit<TaskExecutionOutcome, TaskExecutionError>,
+): Effect.Effect<void> =>
+  Exit.isSuccess(exit)
+    ? emitTaskTelemetry(
+        taskName,
+        trigger,
+        Match.valueTags(exit.value, {
+          Skipped: () => "skipped" as const,
+          Executed: () => "succeeded" as const,
+        }),
+        attempt,
+        startedAtNanos,
+        Option.none(),
+      )
+    : emitTaskTelemetry(
+        taskName,
+        trigger,
+        "failed",
+        attempt,
+        startedAtNanos,
+        Option.some(extractTaskErrorTag(exit.cause)),
+      );
+
 const generateAttemptId = (): string => crypto.randomUUID();
 
 const resolveJobId = (taskName: string, jobKey: string | undefined): TaskJobId =>
@@ -247,10 +324,12 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
     const executeSingleAttempt = (
       execution: TaskDriverExecution,
       capturedCtx: Option.Option<Context.Context<TaskR>>,
+      trigger: TaskTelemetryTrigger = "driver",
     ): Effect.Effect<TaskExecutionOutcome, TaskExecutionError> =>
       Effect.gen(function* () {
         const attemptId = generateAttemptId();
         const startedAt = yield* Clock.currentTimeMillis;
+        const startedAtNanos = yield* Clock.currentTimeNanos;
 
         const correlation = {
           route_key: execution.taskName,
@@ -268,6 +347,15 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
 
           yield* Effect.logWarning("Task definition not found").pipe(
             Observability.withCorrelation(correlation),
+          );
+
+          yield* emitTaskTelemetry(
+            execution.taskName,
+            trigger,
+            "not-found",
+            execution.attempt,
+            startedAtNanos,
+            Option.some("TaskNotFoundError"),
           );
 
           yield* notifyError({
@@ -326,6 +414,15 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
                   error,
                 }),
               ),
+            ),
+          ),
+          Effect.onExit((exit) =>
+            emitTaskExitTelemetry(
+              execution.taskName,
+              trigger,
+              execution.attempt,
+              startedAtNanos,
+              exit,
             ),
           ),
         );
@@ -464,6 +561,7 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
           Effect.gen(function* () {
             const attemptId = generateAttemptId();
             const startedAt = yield* Clock.currentTimeMillis;
+            const startedAtNanos = yield* Clock.currentTimeNanos;
 
             const correlation = {
               route_key: task.name,
@@ -508,6 +606,9 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
                   ),
                 ),
               ),
+              Effect.onExit((exit) =>
+                emitTaskExitTelemetry(task.name, "immediate", attempt, startedAtNanos, exit),
+              ),
             );
           }),
         );
@@ -550,6 +651,7 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
                   attempt,
                 },
                 options.taskContext,
+                "cron",
               ),
             ).pipe(
               Effect.map((outcome): TaskTriggerResult => ({

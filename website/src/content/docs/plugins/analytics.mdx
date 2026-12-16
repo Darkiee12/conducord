@@ -3,7 +3,7 @@ title: Analytics
 description: Privacy-safe interaction lifecycle telemetry and custom events across Gateway bots and Cloudflare Workers via conducord/analytics.
 ---
 
-`conducord/analytics` captures structured interaction lifecycle events (`InteractionCompleted`) and typed custom application events (`pluginId:suffix`) across both stateful Gateway bots (`BotRunner`) and stateless Cloudflare Workers (`WorkerHandler`), with zero Node-only or Gateway runtime dependencies.
+`conducord/analytics` captures structured interaction lifecycle events (`InteractionCompleted`), sibling plugin telemetry (`CacheOperation`, `RateLimitChecked`, `TaskExecuted`), and typed custom application events (`pluginId:suffix`) across both stateful Gateway bots (`BotRunner`) and stateless Cloudflare Workers (`WorkerHandler`), with zero Node-only or Gateway runtime dependencies.
 
 ## Quick Start
 
@@ -87,6 +87,15 @@ const postgresDriver = AnalyticsDrivers.callback({
             Effect.logDebug(
               `Command ${Option.getOrElse(ev.commandLabel, () => ev.routeKey)}: ${ev.outcome} (${String(ev.durationMs)}ms)`,
             ),
+          ),
+          Match.tag("CacheOperation", (ev) =>
+            Effect.logDebug(`Cache ${ev.cacheName} ${ev.operation}: ${ev.outcome}`),
+          ),
+          Match.tag("RateLimitChecked", (ev) =>
+            Effect.logDebug(`Rate limit ${ev.surface} (${ev.bucket}): ${ev.outcome}`),
+          ),
+          Match.tag("TaskExecuted", (ev) =>
+            Effect.logDebug(`Task ${ev.taskName} (${ev.trigger}): ${ev.outcome}`),
           ),
           Match.tag("Custom", (ev) =>
             Effect.logDebug(`Custom event ${ev.event}`),

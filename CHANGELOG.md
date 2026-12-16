@@ -38,7 +38,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Zero-Generic Discriminated `RegistrationConfig` Union**:
   - Shared across `Command.slash`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.make`, and `CommandGroup.meta`: `registration: "guild"` accepts `"guild"` / `GuildInstall` and rejects `"user"` / `UserInstall` at compile time without extra generic parameters.
 - **Analytics Plugin (`conducord/analytics`)**:
-  - Added `TelemetrySink` port, `TelemetryEvent` (`Data.TaggedEnum`), `CurrentTelemetryRun`, and exported redaction helpers in `conducord/observability`.
+  - Added `TelemetrySink` port, `TelemetryEvent` (`Data.TaggedEnum` with `InteractionCompleted`, `CacheOperation`, `RateLimitChecked`, `TaskExecuted`, and `Custom`), `CurrentTelemetryRun`, and exported redaction helpers in `conducord/observability`.
+  - Instrumented sibling plugins (`conducord/cache` -> `CacheOperation`, `conducord/rate-limit` Discord & HTTP middlewares -> `RateLimitChecked`, and `conducord/tasks` -> `TaskExecuted`) via `Observability.emitTelemetry` with zero dependency on `conducord/analytics`.
   - Instrumented `InteractionDispatcher` (`src/bot/lifecycle.ts`) and `WorkerHandler.scheduled` (`src/app.ts`) for complete Phase 1 / Phase 2 / autocomplete / ingress-denial telemetry with monotonic `Clock.currentTimeNanos` timing.
   - Added `conducord/analytics` with `AnalyticsPlugin.make`, `Analytics.currentRun`, `Analytics.withNoAnalytics`, `AnalyticsEvent.define`/`decodeOption`, `AnalyticsPrivacyMode` (`Anonymous`, Web Crypto HMAC-SHA256 `Hashed`, `Identified`), `AnalyticsFlushStrategy` (`Auto`, `PerRequest`, `Buffered`), and built-in drivers (`noop`, `console`, `memory`, `callback`, `fanOut`).
 - **Lifecycle & Ingress**:

@@ -157,7 +157,7 @@ const obsLayer = Observability.layer({
   minLevel: "Info",
 });
 ```
-- Also exports the decoupled telemetry port (`TelemetrySink`, `TelemetryEvent`, `TelemetryRunHandle`, `CurrentTelemetryRun`, `Observability.emitTelemetry`) plus `DEFAULT_REDACT_KEYS` and `redactValue` for custom redaction.
+- Also exports the decoupled telemetry port (`TelemetrySink`, `TelemetryEvent` [`InteractionCompleted`, `CacheOperation`, `RateLimitChecked`, `TaskExecuted`, `Custom`], `TelemetryRunHandle`, `CurrentTelemetryRun`, `Observability.emitTelemetry`) plus `DEFAULT_REDACT_KEYS` and `redactValue` for custom redaction.
 
 ## Custom Plugins, `conducord/http` & `conducord/client`
 

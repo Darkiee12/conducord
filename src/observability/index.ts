@@ -66,6 +66,56 @@ export const TelemetryOutcome = Schema.Literals(["succeeded", "rejected", "faile
 
 export type TelemetryOutcome = typeof TelemetryOutcome.Type;
 
+export const CacheTelemetryOperation = Schema.Literals([
+  "get",
+  "invalidate",
+  "invalidate-tag",
+  "mutate",
+]);
+
+export type CacheTelemetryOperation = typeof CacheTelemetryOperation.Type;
+
+export const CacheTelemetryOutcome = Schema.Literals([
+  "hit",
+  "miss",
+  "store-error",
+  "decode-miss",
+  "encode-error",
+  "write-error",
+  "invalidated",
+  "invalidate-error",
+  "mutated",
+  "mutate-error",
+]);
+
+export type CacheTelemetryOutcome = typeof CacheTelemetryOutcome.Type;
+
+export const RateLimitTelemetrySurface = Schema.Literals(["discord", "http"]);
+
+export type RateLimitTelemetrySurface = typeof RateLimitTelemetrySurface.Type;
+
+export const RateLimitTelemetryOutcome = Schema.Literals([
+  "allowed",
+  "limited",
+  "fail-open",
+  "fail-closed",
+]);
+
+export type RateLimitTelemetryOutcome = typeof RateLimitTelemetryOutcome.Type;
+
+export const TaskTelemetryTrigger = Schema.Literals(["driver", "immediate", "cron"]);
+
+export type TaskTelemetryTrigger = typeof TaskTelemetryTrigger.Type;
+
+export const TaskTelemetryOutcome = Schema.Literals([
+  "succeeded",
+  "skipped",
+  "failed",
+  "not-found",
+]);
+
+export type TaskTelemetryOutcome = typeof TaskTelemetryOutcome.Type;
+
 export type TelemetryPrimitive = string | number | boolean | null;
 
 export type TelemetryPropertyValue = TelemetryPrimitive | ReadonlyArray<TelemetryPrimitive>;
@@ -84,6 +134,31 @@ export type TelemetryEvent = Data.TaggedEnum<{
     readonly locale: Option.Option<string>;
     readonly guildId: Option.Option<GuildId>;
     readonly userId: Option.Option<UserId>;
+    readonly timestamp: DateTime.Utc;
+  };
+  readonly CacheOperation: {
+    readonly cacheName: string;
+    readonly operation: CacheTelemetryOperation;
+    readonly outcome: CacheTelemetryOutcome;
+    readonly durationMs: number;
+    readonly timestamp: DateTime.Utc;
+  };
+  readonly RateLimitChecked: {
+    readonly surface: RateLimitTelemetrySurface;
+    readonly bucket: string;
+    readonly outcome: RateLimitTelemetryOutcome;
+    readonly retryAfterMs: Option.Option<number>;
+    readonly guildId: Option.Option<GuildId>;
+    readonly userId: Option.Option<UserId>;
+    readonly timestamp: DateTime.Utc;
+  };
+  readonly TaskExecuted: {
+    readonly taskName: string;
+    readonly trigger: TaskTelemetryTrigger;
+    readonly outcome: TaskTelemetryOutcome;
+    readonly attempt: number;
+    readonly durationMs: number;
+    readonly errorTag: Option.Option<string>;
     readonly timestamp: DateTime.Utc;
   };
   readonly Custom: {

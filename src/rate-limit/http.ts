@@ -1,10 +1,32 @@
-import { Array as Arr, Clock, Data, Duration, Effect, Match, Option } from "effect";
+import { Array as Arr, Clock, Data, DateTime, Duration, Effect, Match, Option } from "effect";
+import { Observability, type RateLimitTelemetryOutcome, TelemetryEvent } from "#observability";
 import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { RateLimitStoreError } from "./errors.ts";
 import { RateLimitStore } from "./store.ts";
 import { RateLimitResult, type HttpProxyTrust, type StoreFailureMode } from "./types.ts";
 
 export const DEFAULT_HTTP_RATE_LIMIT_KEY_PREFIX = "rl:http";
+
+const emitHttpRateLimitTelemetry = (
+  bucket: string,
+  outcome: RateLimitTelemetryOutcome,
+  retryAfterMs: Option.Option<number>,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const timestamp = yield* DateTime.now;
+
+    yield* Observability.emitTelemetry(
+      TelemetryEvent.RateLimitChecked({
+        surface: "http",
+        bucket,
+        outcome,
+        retryAfterMs,
+        guildId: Option.none(),
+        userId: Option.none(),
+        timestamp,
+      }),
+    );
+  });
 
 export interface RateLimitCheckPolicy {
   readonly window: Duration.Input;
@@ -271,36 +293,53 @@ export const createHttpRateLimitMiddleware = <KeyE = never, KeyR = never>(
         ),
       );
 
+      const telemetryBucket = keyPrefix.length > 0 ? keyPrefix : "http";
+
       return yield* HttpRateLimitOutcome.$match(outcome, {
-        FailOpen: () => httpEffect,
+        FailOpen: () =>
+          emitHttpRateLimitTelemetry(telemetryBucket, "fail-open", Option.none()).pipe(
+            Effect.andThen(httpEffect),
+          ),
         FailClosed: () =>
-          Effect.succeed(
-            HttpServerResponse.text("Rate limit service is temporarily unavailable.", {
-              status: 503,
-            }),
+          emitHttpRateLimitTelemetry(telemetryBucket, "fail-closed", Option.none()).pipe(
+            Effect.as(
+              HttpServerResponse.text("Rate limit service is temporarily unavailable.", {
+                status: 503,
+              }),
+            ),
           ),
         Checked: ({ result }) =>
           RateLimitResult.$match(result, {
             Limited: (limited) =>
-              Effect.succeed(
-                Option.match(onLimitedOption, {
-                  onSome: (onLimited) => onLimited(limited, request),
-                  onNone: () =>
-                    includeHeaders
-                      ? HttpServerResponse.text("Too Many Requests", {
-                          status: 429,
-                          headers: formatRateLimitHeaders(limited),
-                        })
-                      : HttpServerResponse.text("Too Many Requests", {
-                          status: 429,
-                        }),
-                }),
+              emitHttpRateLimitTelemetry(
+                telemetryBucket,
+                "limited",
+                Option.some(limited.retryAfterMs),
+              ).pipe(
+                Effect.as(
+                  Option.match(onLimitedOption, {
+                    onSome: (onLimited) => onLimited(limited, request),
+                    onNone: () =>
+                      includeHeaders
+                        ? HttpServerResponse.text("Too Many Requests", {
+                            status: 429,
+                            headers: formatRateLimitHeaders(limited),
+                          })
+                        : HttpServerResponse.text("Too Many Requests", {
+                            status: 429,
+                          }),
+                  }),
+                ),
               ),
             Allowed: (allowed) =>
-              Effect.map(httpEffect, (response) =>
-                includeHeaders
-                  ? HttpServerResponse.setHeaders(response, formatRateLimitHeaders(allowed))
-                  : response,
+              emitHttpRateLimitTelemetry(telemetryBucket, "allowed", Option.none()).pipe(
+                Effect.andThen(
+                  Effect.map(httpEffect, (response) =>
+                    includeHeaders
+                      ? HttpServerResponse.setHeaders(response, formatRateLimitHeaders(allowed))
+                      : response,
+                  ),
+                ),
               ),
           }),
       });

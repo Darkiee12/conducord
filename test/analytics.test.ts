@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Duration, Effect, Layer, Match, Option, Redacted, Schema } from "effect";
+import { Data, Duration, Effect, Layer, Match, Option, Redacted, Schema } from "effect";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
@@ -25,6 +25,9 @@ import { IngressDecision, InteractionDispatcher, type FollowupAdapter } from "#b
 import { DeferredResponder, InitialResponder } from "#bot/responders";
 import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { Guards } from "#bot/guards";
+import { Cache, CacheDriver, CachePlugin } from "#cache/index";
+import { RateLimit, RateLimitPlugin, RateLimitStore } from "#rate-limit/index";
+import { MemoryTaskDriver, Task, TaskScheduler, TasksPlugin } from "#tasks/index";
 
 const decodeInteraction = Schema.decodeUnknownSync(Interaction);
 
@@ -604,5 +607,230 @@ describe("conducord/analytics", () => {
         false,
       );
     }
+  });
+
+  it("captures sibling CacheOperation telemetry (miss -> hit -> mutate -> miss)", async () => {
+    const { layer: memoryLayer, store } = AnalyticsDrivers.memory();
+
+    let sourceReads = 0;
+
+    const cfgCache = Cache.readWrite({
+      name: "guild-cfg",
+      key: (guildId: string) => guildId,
+      schema: Schema.Struct({ prefix: Schema.String }),
+      ttl: Duration.minutes(5),
+      tags: (guildId) => [`guild:${guildId}`],
+      read: () =>
+        Effect.sync(() => {
+          sourceReads += 1;
+
+          return { prefix: "!" };
+        }),
+      mutate: (input: { readonly guildId: string; readonly prefix: string }) =>
+        Effect.succeed({ prefix: input.prefix }),
+      mutationTags: (input) => [`guild:${input.guildId}`],
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [],
+        appLayer: Layer.empty,
+        plugins: [
+          AnalyticsPlugin.make({
+            driver: memoryLayer,
+            flush: AnalyticsFlushStrategy.Buffered({
+              maxBatchSize: 20,
+              flushInterval: Duration.seconds(60),
+            }),
+          }),
+          CachePlugin.make({
+            driver: CacheDriver.memory(),
+          }),
+        ],
+      }),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* cfgCache.get("g1");
+        yield* cfgCache.get("g1");
+        yield* cfgCache.mutate({ guildId: "g1", prefix: "?" });
+        yield* cfgCache.get("g1");
+        yield* Analytics.flush;
+      }).pipe(Effect.provide(app.appLayer)),
+    );
+
+    expect(sourceReads).toBe(2);
+
+    const cacheEvents = store.events.flatMap((ev) =>
+      Match.value(ev.event).pipe(
+        Match.tag("CacheOperation", (matched) => [matched]),
+        Match.orElse(() => []),
+      ),
+    );
+
+    expect(cacheEvents.map((ev) => `${ev.operation}:${ev.outcome}`)).toEqual([
+      "get:miss",
+      "get:hit",
+      "mutate:mutated",
+      "get:miss",
+    ]);
+    expect(cacheEvents[0]?.cacheName).toBe("guild-cfg");
+  });
+
+  it("captures sibling RateLimitChecked telemetry for Discord guard (allowed -> limited)", async () => {
+    const { layer: memoryLayer, store } = AnalyticsDrivers.memory();
+
+    const limitedPing = Command.slash({
+      name: "limited",
+      description: "Limited",
+      middleware: [
+        RateLimit.guard({
+          name: "ping-limit",
+          limit: 1,
+          window: Duration.seconds(30),
+          scope: "user",
+        }),
+      ],
+      handler: () => Effect.flatMap(InitialResponder, (r) => r.reply({ content: "ok" })),
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [limitedPing],
+        appLayer: Layer.empty,
+        plugins: [
+          AnalyticsPlugin.make({
+            driver: memoryLayer,
+            privacy: AnalyticsPrivacyMode.Identified({
+              includeDistinctId: true,
+              includeGuildId: true,
+            }),
+            flush: AnalyticsFlushStrategy.PerRequest({}),
+          }),
+          RateLimitPlugin.make({
+            store: RateLimitStore.memory(),
+          }),
+        ],
+      }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry, {});
+
+    const dispatch = dispatcher.dispatchWithFollowup;
+
+    expect(dispatch).toBeDefined();
+
+    if (dispatch === undefined) {
+      return;
+    }
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const res1 = yield* dispatch(
+          makeSlashInteraction("limited", { guildId: "111", userId: "222" }),
+        );
+
+        if (Option.isSome(res1.followup)) {
+          yield* res1.followup.value;
+        }
+
+        const res2 = yield* dispatch(
+          makeSlashInteraction("limited", { guildId: "111", userId: "222" }),
+        );
+
+        if (Option.isSome(res2.followup)) {
+          yield* res2.followup.value;
+        }
+      }).pipe(Effect.provide(app.appLayer)),
+    );
+
+    const rlEvents = store.events.flatMap((ev) =>
+      Match.value(ev.event).pipe(
+        Match.tag("RateLimitChecked", (matched) => [matched]),
+        Match.orElse(() => []),
+      ),
+    );
+
+    expect(rlEvents.length).toBe(2);
+    expect(rlEvents[0]?.surface).toBe("discord");
+    expect(rlEvents[0]?.outcome).toBe("allowed");
+    expect(rlEvents[1]?.outcome).toBe("limited");
+    expect(Option.isSome(rlEvents[1]?.retryAfterMs ?? Option.none())).toBe(true);
+  });
+
+  it("captures sibling TaskExecuted telemetry for succeeded, skipped, and failed tasks", async () => {
+    const { layer: memoryLayer, store } = AnalyticsDrivers.memory();
+
+    class TaskBoomError extends Data.TaggedError("TaskBoomError")<{
+      readonly reason: string;
+    }> {}
+
+    const okTask = Task.make({
+      name: "ok-task",
+      schema: Schema.Struct({ n: Schema.Finite }),
+      execute: () => Effect.void,
+    });
+
+    const skipTask = Task.make({
+      name: "skip-task",
+      schema: Schema.Struct({ n: Schema.Finite }),
+      prepare: () => Effect.succeed(false),
+      execute: () => Effect.void,
+    });
+
+    const failTask = Task.make({
+      name: "fail-task",
+      schema: Schema.Struct({ n: Schema.Finite }),
+      execute: () => Effect.fail(new TaskBoomError({ reason: "boom" })),
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [],
+        appLayer: Layer.empty,
+        plugins: [
+          AnalyticsPlugin.make({
+            driver: memoryLayer,
+            flush: AnalyticsFlushStrategy.Buffered({
+              maxBatchSize: 20,
+              flushInterval: Duration.seconds(60),
+            }),
+          }),
+          TasksPlugin.make({
+            driver: MemoryTaskDriver.layer(),
+            tasks: [okTask, skipTask, failTask],
+            autoStart: false,
+          }),
+        ],
+      }),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const scheduler = yield* TaskScheduler;
+
+        yield* scheduler.runNow(okTask, { n: 1 });
+        yield* scheduler.runNow(skipTask, { n: 2 });
+        yield* scheduler.runNow(failTask, { n: 3 }).pipe(Effect.ignore);
+        yield* Analytics.flush;
+      }).pipe(Effect.provide(app.appLayer)),
+    );
+
+    const taskEvents = store.events.flatMap((ev) =>
+      Match.value(ev.event).pipe(
+        Match.tag("TaskExecuted", (matched) => [matched]),
+        Match.orElse(() => []),
+      ),
+    );
+
+    expect(taskEvents.map((ev) => `${ev.taskName}:${ev.trigger}:${ev.outcome}`)).toEqual([
+      "ok-task:immediate:succeeded",
+      "skip-task:immediate:skipped",
+      "fail-task:immediate:failed",
+    ]);
+    expect(Option.getOrUndefined(taskEvents[2]?.errorTag ?? Option.none())).toBe(
+      "TaskExecutionFailedError",
+    );
   });
 });

@@ -2,6 +2,12 @@ import { Data, type DateTime, Match, Option, Schema } from "effect";
 import type { GuildId } from "effecord/model/guild";
 import type { UserId } from "effecord/model/user";
 import {
+  CacheTelemetryOperation,
+  CacheTelemetryOutcome,
+  RateLimitTelemetryOutcome,
+  RateLimitTelemetrySurface,
+  TaskTelemetryOutcome,
+  TaskTelemetryTrigger,
   TelemetryEvent,
   TelemetryInvocationKind,
   TelemetryOutcome,
@@ -12,6 +18,12 @@ import {
 } from "#observability";
 
 export {
+  CacheTelemetryOperation,
+  CacheTelemetryOutcome,
+  RateLimitTelemetryOutcome,
+  RateLimitTelemetrySurface,
+  TaskTelemetryOutcome,
+  TaskTelemetryTrigger,
   TelemetryEvent,
   TelemetryInvocationKind,
   TelemetryOutcome,

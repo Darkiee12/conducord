@@ -164,7 +164,20 @@ const shouldCaptureEvent = (
 ): boolean =>
   Match.value(event).pipe(
     Match.tag("InteractionCompleted", (ev) => HashSet.has(captureSet, ev.kind)),
+    Match.tag("CacheOperation", () => true),
+    Match.tag("RateLimitChecked", () => true),
+    Match.tag("TaskExecuted", () => true),
     Match.tag("Custom", () => true),
+    Match.exhaustive,
+  );
+
+const resolveEventIds = (event: TelemetryEvent) =>
+  Match.value(event).pipe(
+    Match.tag("InteractionCompleted", (ev) => ({ userId: ev.userId, guildId: ev.guildId })),
+    Match.tag("RateLimitChecked", (ev) => ({ userId: ev.userId, guildId: ev.guildId })),
+    Match.tag("Custom", (ev) => ({ userId: ev.userId, guildId: ev.guildId })),
+    Match.tag("CacheOperation", () => ({ userId: Option.none(), guildId: Option.none() })),
+    Match.tag("TaskExecuted", () => ({ userId: Option.none(), guildId: Option.none() })),
     Match.exhaustive,
   );
 
@@ -287,11 +300,9 @@ const buildEnvelope = (
 
     const runMeta = yield* readCurrentRunMetadata;
 
-    const identity = yield* resolveAnalyticsIdentity(
-      config.privacyMode,
-      event.userId,
-      event.guildId,
-    );
+    const ids = resolveEventIds(event);
+
+    const identity = yield* resolveAnalyticsIdentity(config.privacyMode, ids.userId, ids.guildId);
 
     const traceId = yield* currentTraceId;
 
