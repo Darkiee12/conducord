@@ -141,22 +141,15 @@ const resolveBufferedConfig = (strategy: AnalyticsFlushStrategy): BufferedConfig
 };
 
 const resolvePerRequestTimeoutMs = (strategy: AnalyticsFlushStrategy): number =>
-  Match.value(strategy).pipe(
-    Match.tag("PerRequest", (cfg) => cfg.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-    Match.orElse(() => DEFAULT_TIMEOUT_MS),
-  );
+  Predicate.isTagged(strategy, "PerRequest")
+    ? (strategy.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+    : DEFAULT_TIMEOUT_MS;
 
 const resolveInitialMode = (strategy: AnalyticsFlushStrategy): "PerRequest" | "Buffered" =>
-  Match.value(strategy).pipe(
-    Match.tag("Buffered", () => "Buffered" as const),
-    Match.orElse(() => "PerRequest" as const),
-  );
+  Predicate.isTagged(strategy, "Buffered") ? "Buffered" : "PerRequest";
 
 const shouldAttachDaemon = (strategy: AnalyticsFlushStrategy): boolean =>
-  Match.value(strategy).pipe(
-    Match.tag("PerRequest", () => false),
-    Match.orElse(() => true),
-  );
+  !Predicate.isTagged(strategy, "PerRequest");
 
 const shouldCaptureEvent = (
   captureSet: HashSet.HashSet<AnalyticsInvocationKind>,
