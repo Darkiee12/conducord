@@ -96,7 +96,7 @@ describe("RouteCodegen & CommandSync", () => {
         const apiDisk = yield* Effect.promise(() => readFile(result.apiManifestPath, "utf8"));
 
         expect(botDisk).toContain('import botRoute0 from "./routes/bot/actions/confirm";');
-        expect(botDisk).toContain('import botRoute1 from "./routes/bot/commands/ping";');
+        expect(botDisk).toContain('import * as botRoute1 from "./routes/bot/commands/ping";');
         expect(botDisk).toContain("export const botRoutes = [");
 
         expect(apiDisk).toContain('import type { RpcContractEntry } from "conducord/http";');
@@ -278,7 +278,7 @@ describe("RouteCodegen & CommandSync", () => {
             `import { Effect } from "effect";
 import { Command, InitialResponder } from ${JSON.stringify(conducordEntry)};
 
-const ping = Command.make({
+const ping = Command.slash({
   name: "ping",
   description: "Replies with pong",
   handler: () =>

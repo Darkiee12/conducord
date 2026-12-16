@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { Context, Effect, Layer } from "effect";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { Conducord, Plugin } from "../src/index.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const TSC_BIN = join(REPO_ROOT, "node_modules", ".bin", "tsc");
@@ -54,7 +56,7 @@ const runTypeDiagnostics = (
     let currentFile: string | undefined;
 
     for (const line of combined.split("\n")) {
-      const matchedName = names.find((name) => line.includes(name));
+      const matchedName = names.find((name) => line.includes(`/${name}(`));
 
       if (matchedName !== undefined) {
         currentFile = matchedName;
@@ -74,7 +76,7 @@ const runTypeDiagnostics = (
   }
 };
 
-describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signature builders)", () => {
+describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
   const longDesc =
     "This command description is intentionally longer than one hundred characters so Discord rejects it cleanly!";
 
@@ -85,7 +87,7 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
       import { Effect } from "effect";
       import { Command } from ${JSON.stringify(SRC_INDEX)};
 
-      export const cmd = Command.make({
+      export const cmd = Command.slash({
         name: "help",
         description: ${JSON.stringify(longDesc)},
         handler: () => Effect.void,
@@ -98,7 +100,7 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
       import { Effect } from "effect";
       import { Command } from ${JSON.stringify(SRC_INDEX)};
 
-      export const cmd = Command.make({
+      export const cmd = Command.slash({
         name: "Bad Name",
         description: "Valid description",
         handler: () => Effect.void,
@@ -111,7 +113,7 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
       import { Effect } from "effect";
       import { Command, CommandOption } from ${JSON.stringify(SRC_INDEX)};
 
-      export const cmd = Command.make({
+      export const cmd = Command.slash({
         name: "search",
         description: "Search items",
         options: {
@@ -139,7 +141,7 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
       import { Effect } from "effect";
       import { Command } from ${JSON.stringify(SRC_INDEX)};
 
-      export const cmd = Command.make({
+      export const cmd = Command.slash({
         name: "hybrid",
         description: "Invalid guild + user install",
         integrationTypes: ["user"],
@@ -210,6 +212,48 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
     `,
     ],
     [
+      "invalid-any-stack-responder-bypass.ts",
+      `
+      import { Effect, Layer } from "effect";
+      import {
+        Conducord,
+        InitialResponder,
+        Middleware,
+        RouteRegistry,
+        type AckPolicyViolationError,
+        type AnyMiddlewareStack,
+        type Invocation,
+      } from ${JSON.stringify(SRC_INDEX)};
+
+      const responderMw = Middleware.make<never, AckPolicyViolationError, InitialResponder>({
+        name: "exec-responder",
+        scope: "execute",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            const responder = yield* InitialResponder;
+            yield* responder.reply("nope");
+            yield* next;
+          }),
+      });
+
+      const widenedStack: AnyMiddlewareStack<
+        Invocation,
+        AckPolicyViolationError,
+        InitialResponder
+      > = Middleware.from(responderMw);
+
+      export const app = Conducord.make({
+        routes: [],
+        appLayer: Layer.empty,
+        middleware: widenedStack,
+      });
+
+      export const registry = RouteRegistry.make([], {
+        middleware: widenedStack,
+      });
+    `,
+    ],
+    [
       "valid-responder-free-default-scope.ts",
       `
       import { Context, Effect, Layer } from "effect";
@@ -230,7 +274,7 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
         run: (_inv, next) => next.pipe(Effect.provideService(TenantConfig, { prefix: "ok" })),
       });
 
-      const autoCmd = Command.make({
+      const autoCmd = Command.slash({
         name: "lookup",
         description: "Lookup with autocomplete",
         options: {
@@ -278,7 +322,7 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
       import { Effect } from "effect";
       import { Command, CommandGroup } from ${JSON.stringify(SRC_INDEX)};
 
-      const ban = Command.make({
+      const ban = Command.subcommand({
         name: "ban",
         description: "Ban a user",
         handler: () => Effect.void,
@@ -302,6 +346,286 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
         description: "Moderation commands",
         integrationTypes: ["user"],
         registration: "guild",
+      });
+    `,
+    ],
+    [
+      "invalid-subcommand-nsfw.ts",
+      `
+      import { Effect } from "effect";
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      export const sub = Command.subcommand({
+        description: "Ban a user",
+        nsfw: true,
+        handler: () => Effect.void,
+      });
+    `,
+    ],
+    [
+      "invalid-user-menu-description.ts",
+      `
+      import { Effect } from "effect";
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      export const menu = Command.userMenu({
+        name: "Inspect User",
+        description: "Context menus have no description",
+        handler: () => Effect.void,
+      });
+    `,
+    ],
+    [
+      "invalid-bind-named-command.ts",
+      `
+      import { Effect } from "effect";
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      const named = Command.slash({
+        name: "ping",
+        description: "Ping",
+        handler: () => Effect.void,
+      });
+
+      export const rebound = Command.bindName(named, "pong");
+    `,
+    ],
+    [
+      "invalid-wrong-context-menu-export-kind.ts",
+      `
+      import { Effect } from "effect";
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      const wrongUserMod = {
+        userMenu: Command.messageMenu({
+          name: "Quote Message",
+          handler: () => Effect.void,
+        }),
+      };
+
+      const wrongMessageMod = {
+        messageMenu: Command.userMenu({
+          name: "Inspect User",
+          handler: () => Effect.void,
+        }),
+      };
+
+      export const collectedUser = Command.collectRouteModule(wrongUserMod, "wrong-user");
+      export const collectedMessage = Command.collectRouteModule(wrongMessageMod, "wrong-msg");
+    `,
+    ],
+    [
+      "invalid-empty-route-module.ts",
+      `
+      import { Command } from ${JSON.stringify(SRC_INDEX)};
+
+      export const collected = Command.collectRouteModule({}, "empty");
+    `,
+    ],
+    [
+      "invalid-leaf-pre-ack-erased-by-outer-post-ack.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import { Command, Conducord, Middleware, WorkerHandler } from ${JSON.stringify(SRC_INDEX)};
+
+      class PreAckSecret extends Context.Service<PreAckSecret, { readonly token: string }>()(
+        "test/PreAckSecret",
+      ) {}
+
+      const leafPreAck = Middleware.make<never, never, PreAckSecret>({
+        name: "leaf-pre-ack",
+        phase: "pre-ack",
+        scope: "execute",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            yield* PreAckSecret;
+            return yield* next;
+          }),
+      });
+
+      const outerPostAckProvider = Middleware.make<PreAckSecret>({
+        name: "outer-post-ack",
+        phase: "post-ack",
+        scope: "execute",
+        run: (_inv, next) => next.pipe(Effect.provideService(PreAckSecret, { token: "late" })),
+      });
+
+      const cmd = Command.slash({
+        name: "secret",
+        description: "Needs pre-ack secret",
+        middleware: [leafPreAck],
+        handler: () => Effect.void,
+      });
+
+      export const appEffect = Conducord.make({
+        routes: [cmd],
+        appLayer: Layer.empty,
+        middleware: [outerPostAckProvider],
+      });
+
+      export const workerEffect = Effect.map(appEffect, (app) =>
+        WorkerHandler.make(app, { publicKey: "00".repeat(32) }),
+      );
+    `,
+    ],
+    [
+      "valid-ordered-middleware-stack.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import { Command, Conducord, InitialResponder, Middleware, WorkerHandler } from ${JSON.stringify(SRC_INDEX)};
+
+      class AuthContext extends Context.Service<AuthContext, { readonly userId: string }>()(
+        "test/AuthContext",
+      ) {}
+
+      class AuditContext extends Context.Service<AuditContext, { readonly actor: string }>()(
+        "test/AuditContext",
+      ) {}
+
+      const provideAuth = Middleware.make<AuthContext>({
+        name: "provide-auth",
+        run: (_inv, next) => next.pipe(Effect.provideService(AuthContext, { userId: "u1" })),
+      });
+
+      const requireAuthProvideAudit = Middleware.make<AuditContext, never, AuthContext>({
+        name: "audit",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            const auth = yield* AuthContext;
+            return yield* next.pipe(Effect.provideService(AuditContext, { actor: auth.userId }));
+          }),
+      });
+
+      const stack = Middleware.empty.pipe(
+        Middleware.andThen(provideAuth),
+        Middleware.andThen(requireAuthProvideAudit),
+      );
+
+      const cmd = Command.slash({
+        name: "secure",
+        description: "Secure command",
+        middleware: stack,
+        handler: () =>
+          Effect.gen(function* () {
+            const audit = yield* AuditContext;
+            const responder = yield* InitialResponder;
+            yield* responder.reply(audit.actor);
+          }),
+      });
+
+      export const appEffect = Conducord.make({
+        routes: [cmd],
+        appLayer: Layer.empty,
+      });
+
+      export const workerEffect = Effect.map(appEffect, (app) =>
+        WorkerHandler.make(app, { publicKey: "00".repeat(32) }),
+      );
+    `,
+    ],
+    [
+      "invalid-reversed-middleware-stack.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import { Command, Conducord, Middleware, WorkerHandler } from ${JSON.stringify(SRC_INDEX)};
+
+      class AuthContext extends Context.Service<AuthContext, { readonly userId: string }>()(
+        "test/AuthContext",
+      ) {}
+
+      const provideAuth = Middleware.make<AuthContext>({
+        name: "provide-auth",
+        run: (_inv, next) => next.pipe(Effect.provideService(AuthContext, { userId: "u1" })),
+      });
+
+      const requireAuth = Middleware.make<never, never, AuthContext>({
+        name: "require-auth",
+        run: (_inv, next) =>
+          Effect.gen(function* () {
+            yield* AuthContext;
+            return yield* next;
+          }),
+      });
+
+      const reversedStack = Middleware.empty.pipe(
+        Middleware.andThen(requireAuth),
+        Middleware.andThen(provideAuth),
+      );
+
+      const cmd = Command.slash({
+        name: "broken",
+        description: "Reversed middleware",
+        middleware: reversedStack,
+        handler: () => Effect.void,
+      });
+
+      export const appEffect = Conducord.make({
+        routes: [cmd],
+        appLayer: Layer.empty,
+      });
+
+      export const workerEffect = Effect.map(appEffect, (app) =>
+        WorkerHandler.make(app, { publicKey: "00".repeat(32) }),
+      );
+    `,
+    ],
+    [
+      "valid-ordered-plugin-layers.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import { Conducord, Plugin } from ${JSON.stringify(SRC_INDEX)};
+
+      class ServiceA extends Context.Service<ServiceA, { readonly id: string }>()("test/ServiceA") {}
+
+      class ServiceB extends Context.Service<ServiceB, { readonly label: string }>()("test/ServiceB") {}
+
+      const pluginA = Plugin.make({
+        name: "plugin-a",
+        layer: Layer.succeed(ServiceA, { id: "a1" }),
+      });
+
+      const pluginB = Plugin.make({
+        name: "plugin-b",
+        layer: Layer.effect(
+          ServiceB,
+          Effect.map(ServiceA, (a) => ({ label: a.id })),
+        ),
+      });
+
+      export const appEffect = Conducord.make({
+        routes: [],
+        plugins: [pluginA, pluginB],
+        appLayer: Layer.empty,
+      });
+    `,
+    ],
+    [
+      "invalid-reversed-plugin-layers.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import { Conducord, Plugin } from ${JSON.stringify(SRC_INDEX)};
+
+      class ServiceA extends Context.Service<ServiceA, { readonly id: string }>()("test/ServiceA") {}
+
+      class ServiceB extends Context.Service<ServiceB, { readonly label: string }>()("test/ServiceB") {}
+
+      const pluginA = Plugin.make({
+        name: "plugin-a",
+        layer: Layer.succeed(ServiceA, { id: "a1" }),
+      });
+
+      const pluginB = Plugin.make({
+        name: "plugin-b",
+        layer: Layer.effect(
+          ServiceB,
+          Effect.map(ServiceA, (a) => ({ label: a.id })),
+        ),
+      });
+
+      export const appEffect = Conducord.make({
+        routes: [],
+        plugins: [pluginB, pluginA],
+        appLayer: Layer.empty,
       });
     `,
     ],
@@ -337,11 +661,12 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
     expect(output).toContain("cannot specify both 'autocomplete: true' and 'choices'");
   });
 
-  it("reports ConducordTypeError for guild registration combined with user install", () => {
+  it("rejects guild registration combined with user install on Command.slash", () => {
     const output = diagnostics.get("invalid-guild-user-install.ts") ?? "";
 
-    expect(output).toContain("ConducordTypeError");
-    expect(output).toContain("Guild registration ('guild') cannot be combined with UserInstall");
+    expect(output).toContain(
+      "Type '\"user\"' is not assignable to type 'GuildOnlyIntegrationTypeInput'",
+    );
   });
 
   it("reports ConducordTypeError for responder in pre-ack middleware", () => {
@@ -367,6 +692,15 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
     );
   });
 
+  it("reports ConducordTypeError when AnyMiddlewareStack carries a responder requirement into Conducord.make or RouteRegistry.make", () => {
+    const output = diagnostics.get("invalid-any-stack-responder-bypass.ts") ?? "";
+
+    expect(output).toContain("ConducordTypeError");
+    expect(output).toContain(
+      "Global, plugin, and group middleware cannot require responder services",
+    );
+  });
+
   it("keeps responder-free Middleware.make without scope defaulting to all and propagating services to autocomplete", () => {
     const output = diagnostics.get("valid-responder-free-default-scope.ts") ?? "";
 
@@ -376,20 +710,121 @@ describe("Track 3 compile-time diagnostics (ConducordTypeError & single-signatur
   it("rejects widening an empty CommandGroupMeta to fabricate provided services", () => {
     const output = diagnostics.get("invalid-group-meta-widening.ts") ?? "";
 
-    expect(output).toContain("is not assignable to type");
+    expect(output).toContain("preMwProvides");
+    expect(output).toContain("Type 'FakeService' is not assignable to type 'never'");
   });
 
-  it("reports ConducordTypeError for CommandGroup.make with guild registration and user install", () => {
+  it("rejects CommandGroup.make with guild registration and user install", () => {
     const output = diagnostics.get("invalid-group-guild-user-install.ts") ?? "";
 
-    expect(output).toContain("ConducordTypeError");
-    expect(output).toContain("Guild registration ('guild') cannot be combined with UserInstall");
+    expect(output).toContain(
+      "Type '\"user\"' is not assignable to type 'GuildOnlyIntegrationTypeInput'",
+    );
   });
 
-  it("reports ConducordTypeError for CommandGroup.meta with guild registration and user install", () => {
+  it("rejects CommandGroup.meta with guild registration and user install", () => {
     const output = diagnostics.get("invalid-group-meta-guild-user-install.ts") ?? "";
 
-    expect(output).toContain("ConducordTypeError");
-    expect(output).toContain("Guild registration ('guild') cannot be combined with UserInstall");
+    expect(output).toContain(
+      "Type '\"user\"' is not assignable to type 'GuildOnlyIntegrationTypeInput'",
+    );
+  });
+
+  it("rejects top-level-only metadata (nsfw) on Command.subcommand at authoring site", () => {
+    const output = diagnostics.get("invalid-subcommand-nsfw.ts") ?? "";
+
+    expect(output).toContain("'nsfw' does not exist in type");
+  });
+
+  it("rejects description on Command.userMenu at authoring site", () => {
+    const output = diagnostics.get("invalid-user-menu-description.ts") ?? "";
+
+    expect(output).toContain("'description' does not exist in type");
+  });
+
+  it("rejects Command.bindName on already-named commands", () => {
+    const output = diagnostics.get("invalid-bind-named-command.ts") ?? "";
+
+    expect(output).toContain("UnboundCommandRouteDefinition");
+  });
+
+  it("rejects mismatched userMenu/messageMenu export kinds in Command.collectRouteModule", () => {
+    const output = diagnostics.get("invalid-wrong-context-menu-export-kind.ts") ?? "";
+
+    expect(output).toContain("Named 'userMenu' export must be created with Command.userMenu");
+    expect(output).toContain("Named 'messageMenu' export must be created with Command.messageMenu");
+  });
+
+  it("rejects empty module in Command.collectRouteModule", () => {
+    const output = diagnostics.get("invalid-empty-route-module.ts") ?? "";
+
+    expect(output).toContain(
+      "Command route module must export at least one of 'default', 'userMenu', or 'messageMenu'",
+    );
+  });
+
+  it("preserves leaf pre-ack middleware requirements in AckR so outer post-ack middleware cannot erase them", () => {
+    const output = diagnostics.get("invalid-leaf-pre-ack-erased-by-outer-post-ack.ts") ?? "";
+
+    expect(output).toContain("PreAckSecret");
+  });
+
+  it("satisfies downstream middleware requirements in ordered left-to-right MiddlewareStack", () => {
+    const output = diagnostics.get("valid-ordered-middleware-stack.ts") ?? "";
+
+    expect(output).toBe("");
+  });
+
+  it("rejects reversed MiddlewareStack where required service is only provided later", () => {
+    const output = diagnostics.get("invalid-reversed-middleware-stack.ts") ?? "";
+
+    expect(output).toContain("AuthContext");
+  });
+
+  it("accepts left-to-right ordered plugin layers and rejects reversed plugin layers", () => {
+    const validOutput = diagnostics.get("valid-ordered-plugin-layers.ts") ?? "";
+    const invalidOutput = diagnostics.get("invalid-reversed-plugin-layers.ts") ?? "";
+
+    expect(validOutput).toBe("");
+    expect(invalidOutput).toContain("ConducordTypeError");
+    expect(invalidOutput).toContain("earlier plugin");
+
+    class ServiceA extends Context.Service<ServiceA, { readonly id: string }>()("diag/ServiceA") {}
+
+    class ServiceB extends Context.Service<ServiceB, { readonly label: string }>()(
+      "diag/ServiceB",
+    ) {}
+
+    const pluginA = Plugin.make({
+      name: "diag-plugin-a",
+      layer: Layer.succeed(ServiceA, { id: "a1" }),
+    });
+
+    const pluginB = Plugin.make({
+      name: "diag-plugin-b",
+      layer: Layer.effect(
+        ServiceB,
+        Effect.map(ServiceA, (a) => ({ label: a.id })),
+      ),
+    });
+
+    const checkTypes = () => {
+      const valid = Conducord.make({
+        routes: [],
+        plugins: [pluginA, pluginB],
+        appLayer: Layer.empty,
+      });
+
+      const invalid = Conducord.make({
+        routes: [],
+        // @ts-expect-error pluginB requires ServiceA which is only provided by later pluginA
+        plugins: [pluginB, pluginA],
+        appLayer: Layer.empty,
+      });
+
+      return [valid, invalid] as const;
+    };
+
+    expect(checkTypes).toBeDefined();
   });
 });

@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import { Cause, Context, Effect, Exit, FiberSet, Layer, Option, Ref, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -220,15 +221,15 @@ describe("v0.4.0 Track 1: Action split, Context Menu targets, defaultAllowedMent
           onError: app.onError.value,
           defaultAllowedMentions: app.defaultAllowedMentions,
           followupAdapter: () => ({
-            editReply: () => Effect.void,
-            followup: () => Effect.void,
+            editReply: () => Effect.succeed(MOCK_MESSAGE),
+            followup: () => Effect.succeed(MOCK_MESSAGE),
           }),
         }
       : {
           defaultAllowedMentions: app.defaultAllowedMentions,
           followupAdapter: () => ({
-            editReply: () => Effect.void,
-            followup: () => Effect.void,
+            editReply: () => Effect.succeed(MOCK_MESSAGE),
+            followup: () => Effect.succeed(MOCK_MESSAGE),
           }),
         };
 
@@ -273,10 +274,8 @@ describe("v0.4.0 Track 1: Action split, Context Menu targets, defaultAllowedMent
     const seenUsernames: Array<string> = [];
     const missingErrors: Array<unknown> = [];
 
-    const userCmd = Command.make({
+    const userCmd = Command.userMenu({
       name: "Inspect User",
-      description: "Inspect a user",
-      triggers: ["user-menu"],
       handler: ({ invocation }) =>
         Effect.gen(function* () {
           seenUsernames.push(invocation.targetUser.username);
@@ -323,7 +322,7 @@ describe("v0.4.0 Track 1: Action split, Context Menu targets, defaultAllowedMent
   });
 
   it("applies AllowedMentionsPolicy.None() ({ parse: [] }) by default and allows Unrestricted opt-out", async () => {
-    const cmd = Command.make({
+    const cmd = Command.slash({
       name: "say",
       description: "Echo",
       handler: () =>

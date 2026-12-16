@@ -229,7 +229,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
         ),
       ),
       routes: [
-        Command.make({
+        Command.slash({
           name: "stats",
           description: "Show plugin stats",
           handler: () =>
@@ -258,7 +258,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
       ),
     });
 
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping using both plugin services",
       handler: () =>
@@ -331,7 +331,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
   });
 
   it("preserves RouteCollisionError-only error channel when plugins is omitted and enforces type safety", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Simple ping",
       handler: () =>
@@ -441,7 +441,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
     }
 
     const makePingCommand = () =>
-      Command.make({
+      Command.slash({
         name: "ping",
         description: "Ping command",
         handler: () =>
@@ -535,7 +535,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
         }),
     });
 
-    const helloCmd = Command.make({
+    const helloCmd = Command.slash({
       name: "hello",
       description: "Hello command with local middleware",
       middleware: [localMw],
@@ -549,7 +549,7 @@ describe("Plugin.make and Conducord.make({ plugins })", () => {
         }),
     });
 
-    const blockedCmd = Command.make({
+    const blockedCmd = Command.slash({
       name: "blocked",
       description: "Blocked by global middleware",
       handler: () =>
@@ -711,7 +711,7 @@ describe("CommandSync --app <path>", () => {
             `import { Effect, Layer } from "effect";
 import { Command, Conducord, InitialResponder, Plugin } from ${JSON.stringify(conducordEntry)};
 
-const ping = Command.make({
+const ping = Command.slash({
   name: "ping",
   description: "App ping command",
   handler: () =>
@@ -724,7 +724,7 @@ const ping = Command.make({
 const statsPlugin = Plugin.make({
   name: "stats-plugin",
   routes: [
-    Command.make({
+    Command.slash({
       name: "stats",
       description: "Plugin stats command",
       handler: () =>
@@ -752,7 +752,7 @@ import { Command, Conducord, InitialResponder, Plugin } from ${JSON.stringify(co
 const healthPlugin = Plugin.make({
   name: "health-plugin",
   routes: [
-    Command.make({
+    Command.slash({
       name: "health",
       description: "Plugin health command",
       handler: () =>

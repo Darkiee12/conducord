@@ -1,6 +1,8 @@
 import {
   Cause,
   Context,
+  Data,
+  type DateTime,
   Effect,
   HashSet,
   Layer,
@@ -10,10 +12,13 @@ import {
   Option,
   Predicate,
   Record as EffectRecord,
+  Ref,
   References,
   Schema,
   Tracer,
 } from "effect";
+import type { GuildId } from "effecord/model/guild";
+import type { UserId } from "effecord/model/user";
 
 export const ObservabilityMode = Schema.Literals(["dev", "prod"]);
 
@@ -40,6 +45,206 @@ export interface ObservabilityOptions extends LoggerMakeOptions {
 export type CorrelationValue = string | number | boolean;
 
 export type CorrelationFields = EffectRecord.ReadonlyRecord<string, CorrelationValue>;
+
+export type TelemetryEventName<
+  PluginId extends string = string,
+  Suffix extends string = string,
+> = `${PluginId}:${Suffix}`;
+
+export const TelemetryInvocationKind = Schema.Literals([
+  "slash",
+  "autocomplete",
+  "user-menu",
+  "message-menu",
+  "component",
+  "modal",
+]);
+
+export type TelemetryInvocationKind = typeof TelemetryInvocationKind.Type;
+
+export const TelemetryOutcome = Schema.Literals(["succeeded", "rejected", "failed", "interrupted"]);
+
+export type TelemetryOutcome = typeof TelemetryOutcome.Type;
+
+export const CacheTelemetryOperation = Schema.Literals([
+  "get",
+  "invalidate",
+  "invalidate-tag",
+  "mutate",
+]);
+
+export type CacheTelemetryOperation = typeof CacheTelemetryOperation.Type;
+
+export const CacheTelemetryOutcome = Schema.Literals([
+  "hit",
+  "miss",
+  "store-error",
+  "decode-miss",
+  "encode-error",
+  "write-error",
+  "invalidated",
+  "invalidate-error",
+  "mutated",
+  "mutate-error",
+]);
+
+export type CacheTelemetryOutcome = typeof CacheTelemetryOutcome.Type;
+
+export const RateLimitTelemetrySurface = Schema.Literals(["discord", "http"]);
+
+export type RateLimitTelemetrySurface = typeof RateLimitTelemetrySurface.Type;
+
+export const RateLimitTelemetryOutcome = Schema.Literals([
+  "allowed",
+  "limited",
+  "fail-open",
+  "fail-closed",
+]);
+
+export type RateLimitTelemetryOutcome = typeof RateLimitTelemetryOutcome.Type;
+
+export const TaskTelemetryTrigger = Schema.Literals(["driver", "immediate", "cron"]);
+
+export type TaskTelemetryTrigger = typeof TaskTelemetryTrigger.Type;
+
+export const TaskTelemetryOutcome = Schema.Literals([
+  "succeeded",
+  "skipped",
+  "failed",
+  "not-found",
+]);
+
+export type TaskTelemetryOutcome = typeof TaskTelemetryOutcome.Type;
+
+export type TelemetryPrimitive = string | number | boolean | null;
+
+export type TelemetryPropertyValue = TelemetryPrimitive | ReadonlyArray<TelemetryPrimitive>;
+
+export type TelemetryMetadata = EffectRecord.ReadonlyRecord<string, TelemetryPropertyValue>;
+
+export type TelemetryEvent = Data.TaggedEnum<{
+  readonly InteractionCompleted: {
+    readonly kind: TelemetryInvocationKind;
+    readonly routeKey: Option.Option<string>;
+    readonly commandLabel: Option.Option<string>;
+    readonly outcome: TelemetryOutcome;
+    readonly durationMs: number;
+    readonly errorTag: Option.Option<string>;
+    readonly guardCode: Option.Option<string>;
+    readonly locale: Option.Option<string>;
+    readonly guildId: Option.Option<GuildId>;
+    readonly userId: Option.Option<UserId>;
+    readonly timestamp: DateTime.Utc;
+  };
+  readonly CacheOperation: {
+    readonly cacheName: string;
+    readonly operation: CacheTelemetryOperation;
+    readonly outcome: CacheTelemetryOutcome;
+    readonly durationMs: number;
+    readonly timestamp: DateTime.Utc;
+  };
+  readonly RateLimitChecked: {
+    readonly surface: RateLimitTelemetrySurface;
+    readonly bucket: string;
+    readonly outcome: RateLimitTelemetryOutcome;
+    readonly retryAfterMs: Option.Option<number>;
+    readonly guildId: Option.Option<GuildId>;
+    readonly userId: Option.Option<UserId>;
+    readonly timestamp: DateTime.Utc;
+  };
+  readonly TaskExecuted: {
+    readonly taskName: string;
+    readonly trigger: TaskTelemetryTrigger;
+    readonly outcome: TaskTelemetryOutcome;
+    readonly attempt: number;
+    readonly durationMs: number;
+    readonly errorTag: Option.Option<string>;
+    readonly timestamp: DateTime.Utc;
+  };
+  readonly Custom: {
+    readonly event: TelemetryEventName;
+    readonly pluginId: string;
+    readonly suffix: string;
+    readonly payload: Schema.JsonObject;
+    readonly guildId: Option.Option<GuildId>;
+    readonly userId: Option.Option<UserId>;
+    readonly timestamp: DateTime.Utc;
+  };
+}>;
+
+export const TelemetryEvent = Data.taggedEnum<TelemetryEvent>();
+
+export interface TelemetryRunSnapshot {
+  readonly metadata: TelemetryMetadata;
+  readonly rejectedReason: Option.Option<string>;
+  readonly failedTag: Option.Option<string>;
+}
+
+export interface TelemetryRunHandle {
+  readonly setMetadata: (key: string, value: TelemetryPropertyValue) => Effect.Effect<void>;
+  readonly reject: (reason: string) => Effect.Effect<void>;
+  readonly fail: (errorTag: string) => Effect.Effect<void>;
+  readonly snapshot: Effect.Effect<TelemetryRunSnapshot>;
+}
+
+export const CurrentTelemetryRun = Context.Reference<Option.Option<TelemetryRunHandle>>(
+  "conducord/CurrentTelemetryRun",
+  {
+    defaultValue: () => Option.none(),
+  },
+);
+
+export const makeTelemetryRunHandle: Effect.Effect<TelemetryRunHandle> = Effect.map(
+  Ref.make<TelemetryRunSnapshot>({
+    metadata: {},
+    rejectedReason: Option.none(),
+    failedTag: Option.none(),
+  }),
+  (stateRef) => ({
+    setMetadata: (key, value) =>
+      Ref.update(stateRef, (state) => ({
+        ...state,
+        metadata: { ...state.metadata, [key]: value },
+      })),
+    reject: (reason) =>
+      Ref.update(stateRef, (state) => ({
+        ...state,
+        rejectedReason: Option.some(reason),
+      })),
+    fail: (errorTag) =>
+      Ref.update(stateRef, (state) => ({
+        ...state,
+        failedTag: Option.some(errorTag),
+      })),
+    snapshot: Ref.get(stateRef),
+  }),
+);
+
+export interface TelemetryBufferSlot {
+  readonly flush: Effect.Effect<void>;
+  readonly hasPendingFlush: boolean;
+}
+
+export interface TelemetrySinkService {
+  readonly emit: (event: TelemetryEvent) => Effect.Effect<void>;
+  readonly withInvocationBuffer: <A, E, R>(
+    run: (slot: TelemetryBufferSlot) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+}
+
+export class TelemetrySink extends Context.Service<TelemetrySink, TelemetrySinkService>()(
+  "conducord/TelemetrySink",
+) {}
+
+export const emitTelemetry = (event: TelemetryEvent): Effect.Effect<void> =>
+  Effect.serviceOption(TelemetrySink).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (sink) => sink.emit(event),
+      }),
+    ),
+  );
 
 interface StructuredLogPayload {
   time: string;
@@ -76,7 +281,7 @@ const ANSI = {
   bgMagenta: "\u001b[45m",
 } as const;
 
-const DEFAULT_REDACT_KEYS: HashSet.HashSet<string> = HashSet.fromIterable([
+export const DEFAULT_REDACT_KEYS: HashSet.HashSet<string> = HashSet.fromIterable([
   "token",
   "authorization",
   "cookie",
@@ -191,7 +396,11 @@ const formatLogMessage = <A>(message: A): string => {
   return formatValue(message);
 };
 
-const redactValue = <A>(key: string, value: A, redactedKeys: HashSet.HashSet<string>): string =>
+export const redactValue = <A>(
+  key: string,
+  value: A,
+  redactedKeys: HashSet.HashSet<string>,
+): string =>
   HashSet.size(redactedKeys) > 0 && HashSet.has(redactedKeys, key.toLowerCase())
     ? REDACTED_VALUE
     : formatValue(value);
@@ -423,4 +632,5 @@ export const Observability = {
   },
   currentTraceId,
   withCorrelation,
+  emitTelemetry,
 } as const;

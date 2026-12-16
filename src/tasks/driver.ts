@@ -47,11 +47,16 @@ export type TaskExecutionHandler = (
   execution: TaskDriverExecution,
 ) => Effect.Effect<TaskExecutionOutcome, TaskExecutionError, never>;
 
+export interface TaskDriverStartOptions {
+  readonly concurrency: Option.Option<number>;
+}
+
 export interface TaskDriverService {
   readonly enqueue: (job: TaskDriverJob) => Effect.Effect<TaskJobId, TaskDriverError>;
   readonly cancel: (jobId: TaskJobId) => Effect.Effect<void, TaskDriverError>;
   readonly start: (
     handler: TaskExecutionHandler,
+    options?: TaskDriverStartOptions,
   ) => Effect.Effect<void, TaskDriverError, Scope.Scope>;
   readonly list?: Effect.Effect<ReadonlyArray<ScheduledTaskInfo>, TaskDriverError>;
 }
@@ -196,7 +201,14 @@ const buildMemoryDriver: Effect.Effect<TaskDriverService> = Effect.gen(function*
           const delayMs = Math.max(0, targetMs - now);
 
           if (delayMs > 0) {
-            yield* Effect.sleep(Duration.millis(delayMs));
+            yield* sleepBounded(delayMs);
+          }
+
+          const currentState = yield* Ref.get(stateRef);
+          const active = HashMap.get(currentState.entries, entry.job.jobId);
+
+          if (Option.isNone(active) || active.value.generation !== entry.generation) {
+            return;
           }
 
           yield* executeWithRetries(entry.job, handler, targetMs);
@@ -241,7 +253,7 @@ const buildMemoryDriver: Effect.Effect<TaskDriverService> = Effect.gen(function*
             );
 
             const waitMs = Math.max(1, nextMs - now);
-            yield* Effect.sleep(Duration.millis(waitMs));
+            yield* sleepBounded(waitMs);
 
             const afterSleepState = yield* Ref.get(stateRef);
             const stillActive = HashMap.get(afterSleepState.entries, entry.job.jobId);
@@ -256,6 +268,19 @@ const buildMemoryDriver: Effect.Effect<TaskDriverService> = Effect.gen(function*
         }).pipe(Effect.ensuring(removeIfSameGeneration(entry.job.jobId, entry.generation))),
     });
 
+  const MAX_TIMEOUT_MS = 2_147_483_647;
+
+  const sleepBounded = (totalMs: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      let remaining = totalMs;
+
+      while (remaining > 0) {
+        const chunk = Math.min(remaining, MAX_TIMEOUT_MS);
+        yield* Effect.sleep(Duration.millis(chunk));
+        remaining -= chunk;
+      }
+    });
+
   const spawnEntryFiber = (
     entry: MemoryJobEntry,
     handler: TaskExecutionHandler,
@@ -264,21 +289,28 @@ const buildMemoryDriver: Effect.Effect<TaskDriverService> = Effect.gen(function*
     Effect.gen(function* () {
       const fiber = yield* FiberSet.run(fiberSet)(runEntryLoop(entry, handler));
 
-      yield* Ref.update(stateRef, (state) => {
+      const stillActive = yield* Ref.modify(stateRef, (state) => {
         const current = HashMap.get(state.entries, entry.job.jobId);
 
         if (Option.isNone(current) || current.value.generation !== entry.generation) {
-          return state;
+          return [false, state] as const;
         }
 
-        return {
-          ...state,
-          entries: HashMap.set(state.entries, entry.job.jobId, {
-            ...current.value,
-            fiber: Option.some(fiber),
-          }),
-        };
+        return [
+          true,
+          {
+            ...state,
+            entries: HashMap.set(state.entries, entry.job.jobId, {
+              ...current.value,
+              fiber: Option.some(fiber),
+            }),
+          },
+        ] as const;
       });
+
+      if (!stillActive) {
+        yield* Fiber.interrupt(fiber);
+      }
     });
 
   const enqueue: TaskDriverService["enqueue"] = (job) =>

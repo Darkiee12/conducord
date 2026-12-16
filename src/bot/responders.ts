@@ -13,13 +13,14 @@ import type {
   FollowupEditOptions,
   FollowupSendInput,
   FollowupSendOptions,
+  FollowupThreadOptions,
   InteractionResponseInput,
   InteractionResponseMessageOptions,
   InteractionResponseUpdateInput,
   InteractionResponseUpdateOptions,
   ModalInput,
 } from "effecord/interactions";
-import type { AllowedMentions } from "effecord/model/message";
+import type { AllowedMentions, Message, MessageId } from "effecord/model/message";
 import type { InteractionModalCallbackData, UploadFile } from "effecord/rest";
 import { UiValidationError, type AckPolicyViolationError, type ResponderError } from "#errors";
 import {
@@ -151,36 +152,42 @@ const serializeUiMessageForResponder = (
   node: UiSerializable,
   operation: string,
 ): Effect.Effect<SerializedUiPayload, UiValidationError> => {
-  const serializer = node[UiSerializeSymbol];
-  let serializeEffect: Effect.Effect<SerializedUiPayload, UiValidationError>;
+  const serializerOption = Option.fromUndefinedOr(node[UiSerializeSymbol]);
 
-  if (serializer !== undefined) {
-    const toMessageWith = serializer.toMessageWith;
-    serializeEffect =
-      toMessageWith !== undefined
-        ? Effect.flatMap(ValidateUi, (validateUi) =>
+  const serializeEffect = Option.match(serializerOption, {
+    onSome: (serializer) =>
+      Option.match(Option.fromUndefinedOr(serializer.toMessageWith), {
+        onSome: (toMessageWith) =>
+          Effect.flatMap(ValidateUi, (validateUi) =>
             validateUi ? serializer.toMessage : toMessageWith(SKIP_VALIDATION_OPTIONS),
-          )
-        : serializer.toMessage;
-  } else {
-    const fallback = getDefaultUiSerializer();
-
-    if (fallback === undefined || !fallback.isSupported(node)) {
-      return Effect.fail(
-        new UiValidationError({
-          code: "BUILDER_VALIDATION",
-          path: "root",
-          limit: Option.none(),
-          actual: Option.none(),
-          message: "Expected a Conducord UI element created with conducord/ui.",
-        }),
-      );
-    }
-
-    serializeEffect = Effect.flatMap(ValidateUi, (validateUi) =>
-      validateUi ? fallback.toMessage(node) : fallback.toMessage(node, SKIP_VALIDATION_OPTIONS),
-    );
-  }
+          ),
+        onNone: () => serializer.toMessage,
+      }),
+    onNone: () =>
+      Option.match(
+        Option.fromUndefinedOr(getDefaultUiSerializer()).pipe(
+          Option.filter((fallback) => fallback.isSupported(node)),
+        ),
+        {
+          onSome: (fallback) =>
+            Effect.flatMap(ValidateUi, (validateUi) =>
+              validateUi
+                ? fallback.toMessage(node)
+                : fallback.toMessage(node, SKIP_VALIDATION_OPTIONS),
+            ),
+          onNone: () =>
+            Effect.fail(
+              new UiValidationError({
+                code: "BUILDER_VALIDATION",
+                path: "root",
+                limit: Option.none(),
+                actual: Option.none(),
+                message: "Expected a Conducord UI element created with conducord/ui.",
+              }),
+            ),
+        },
+      ),
+  });
 
   return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {
@@ -194,36 +201,40 @@ const serializeUiMessageForResponder = (
 const serializeUiModalForResponder = (
   node: UiSerializable,
 ): Effect.Effect<InteractionModalCallbackData, UiValidationError> => {
-  const serializer = node[UiSerializeSymbol];
-  let serializeEffect: Effect.Effect<InteractionModalCallbackData, UiValidationError>;
+  const serializerOption = Option.fromUndefinedOr(node[UiSerializeSymbol]);
 
-  if (serializer !== undefined) {
-    const toModalWith = serializer.toModalWith;
-    serializeEffect =
-      toModalWith !== undefined
-        ? Effect.flatMap(ValidateUi, (validateUi) =>
+  const serializeEffect = Option.match(serializerOption, {
+    onSome: (serializer) =>
+      Option.match(Option.fromUndefinedOr(serializer.toModalWith), {
+        onSome: (toModalWith) =>
+          Effect.flatMap(ValidateUi, (validateUi) =>
             validateUi ? serializer.toModal : toModalWith(SKIP_VALIDATION_OPTIONS),
-          )
-        : serializer.toModal;
-  } else {
-    const fallback = getDefaultUiSerializer();
-
-    if (fallback === undefined || !fallback.isSupported(node)) {
-      return Effect.fail(
-        new UiValidationError({
-          code: "BUILDER_VALIDATION",
-          path: "root",
-          limit: Option.none(),
-          actual: Option.none(),
-          message: "Expected a Conducord Modal element created with conducord/ui.",
-        }),
-      );
-    }
-
-    serializeEffect = Effect.flatMap(ValidateUi, (validateUi) =>
-      validateUi ? fallback.toModal(node) : fallback.toModal(node, SKIP_VALIDATION_OPTIONS),
-    );
-  }
+          ),
+        onNone: () => serializer.toModal,
+      }),
+    onNone: () =>
+      Option.match(
+        Option.fromUndefinedOr(getDefaultUiSerializer()).pipe(
+          Option.filter((fallback) => fallback.isSupported(node)),
+        ),
+        {
+          onSome: (fallback) =>
+            Effect.flatMap(ValidateUi, (validateUi) =>
+              validateUi ? fallback.toModal(node) : fallback.toModal(node, SKIP_VALIDATION_OPTIONS),
+            ),
+          onNone: () =>
+            Effect.fail(
+              new UiValidationError({
+                code: "BUILDER_VALIDATION",
+                path: "root",
+                limit: Option.none(),
+                actual: Option.none(),
+                message: "Expected a Conducord Modal element created with conducord/ui.",
+              }),
+            ),
+        },
+      ),
+  });
 
   return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {
@@ -237,7 +248,7 @@ const serializeUiModalForResponder = (
 const rejectPollOnEdit = (
   serialized: SerializedUiPayload,
 ): Effect.Effect<SerializedUiPayload, UiValidationError> =>
-  serialized.poll !== undefined
+  Predicate.isNotUndefined(serialized.poll)
     ? Effect.fail(
         new UiValidationError({
           code: "POLL_NOT_ALLOWED_ON_EDIT",
@@ -258,15 +269,34 @@ const mergeFollowupFiles = (
   autoFiles: ReadonlyArray<UploadFile> | undefined,
   callerFiles: ReadonlyArray<UploadFile> | undefined,
 ): ReadonlyArray<UploadFile> | undefined => {
-  if (autoFiles === undefined || autoFiles.length === 0) {
-    return callerFiles !== undefined && callerFiles.length > 0 ? callerFiles : undefined;
+  if (Predicate.isUndefined(autoFiles) || autoFiles.length === 0) {
+    return Predicate.isNotUndefined(callerFiles) && callerFiles.length > 0
+      ? callerFiles
+      : undefined;
   }
 
-  if (callerFiles === undefined || callerFiles.length === 0) {
+  if (Predicate.isUndefined(callerFiles) || callerFiles.length === 0) {
     return autoFiles;
   }
 
   return [...autoFiles, ...callerFiles];
+};
+
+const mergeFollowupEditOptions = (
+  autoFiles: ReadonlyArray<UploadFile> | undefined,
+  options: ReadonlyArray<UploadFile> | FollowupEditOptions | undefined,
+): ReadonlyArray<UploadFile> | FollowupEditOptions | undefined => {
+  if (Predicate.isUndefined(options)) {
+    return Predicate.isNotUndefined(autoFiles) && autoFiles.length > 0 ? autoFiles : undefined;
+  }
+
+  if (isUploadFileArray(options)) {
+    return mergeFollowupFiles(autoFiles, options);
+  }
+
+  const merged = mergeFollowupFiles(autoFiles, options.files);
+
+  return Predicate.isNotUndefined(merged) ? { ...options, files: merged } : options;
 };
 
 const toFollowupEditPayload = (serialized: SerializedUiPayload): FollowupEditInput => {
@@ -274,23 +304,23 @@ const toFollowupEditPayload = (serialized: SerializedUiPayload): FollowupEditInp
     components: serialized.components,
   };
 
-  if (serialized.content !== undefined) {
+  if (Predicate.isNotUndefined(serialized.content)) {
     body.content = serialized.content;
   }
 
-  if (serialized.embeds !== undefined) {
+  if (Predicate.isNotUndefined(serialized.embeds)) {
     body.embeds = serialized.embeds;
   }
 
-  if (serialized.allowedMentions !== undefined) {
+  if (Predicate.isNotUndefined(serialized.allowedMentions)) {
     body.allowedMentions = serialized.allowedMentions;
   }
 
-  if (serialized.flags !== undefined) {
+  if (Predicate.isNotUndefined(serialized.flags)) {
     body.flags = serialized.flags;
   }
 
-  if (serialized.attachments !== undefined) {
+  if (Predicate.isNotUndefined(serialized.attachments)) {
     body.attachments = serialized.attachments;
   }
 
@@ -302,27 +332,27 @@ const toFollowupSendPayload = (serialized: SerializedUiPayload): FollowupSendInp
     components: serialized.components,
   };
 
-  if (serialized.content !== undefined) {
+  if (Predicate.isNotUndefined(serialized.content)) {
     body.content = serialized.content;
   }
 
-  if (serialized.embeds !== undefined) {
+  if (Predicate.isNotUndefined(serialized.embeds)) {
     body.embeds = serialized.embeds;
   }
 
-  if (serialized.tts !== undefined) {
+  if (Predicate.isNotUndefined(serialized.tts)) {
     body.tts = serialized.tts;
   }
 
-  if (serialized.allowedMentions !== undefined) {
+  if (Predicate.isNotUndefined(serialized.allowedMentions)) {
     body.allowedMentions = serialized.allowedMentions;
   }
 
-  if (serialized.flags !== undefined) {
+  if (Predicate.isNotUndefined(serialized.flags)) {
     body.flags = serialized.flags;
   }
 
-  if (serialized.poll !== undefined) {
+  if (Predicate.isNotUndefined(serialized.poll)) {
     body.poll = serialized.poll;
   }
 
@@ -340,7 +370,9 @@ export interface DeferredResponderService {
   readonly editReply: (
     payload: FollowupEditInput,
     options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
-  ) => Effect.Effect<void, ResponderError>;
+  ) => Effect.Effect<Message, ResponderError>;
+  readonly deleteReply: Effect.Effect<void, ResponderError>;
+  readonly getOriginal: (options?: FollowupThreadOptions) => Effect.Effect<Message, ResponderError>;
 }
 
 export interface UpdateResponderService {
@@ -353,7 +385,20 @@ export interface FollowupResponderService {
   readonly followup: (
     payload: FollowupSendInput,
     options?: FollowupSendOptions,
+  ) => Effect.Effect<Message, ResponderError>;
+  readonly editFollowup: (
+    messageId: MessageId,
+    payload: FollowupEditInput,
+    options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
+  ) => Effect.Effect<Message, ResponderError>;
+  readonly deleteFollowup: (
+    messageId: MessageId,
+    options?: FollowupThreadOptions,
   ) => Effect.Effect<void, ResponderError>;
+  readonly getFollowup: (
+    messageId: MessageId,
+    options?: FollowupThreadOptions,
+  ) => Effect.Effect<Message, ResponderError>;
 }
 
 export class InitialResponder extends Context.Service<InitialResponder, InitialResponderService>()(
@@ -387,7 +432,7 @@ export class DeferredResponder extends Context.Service<
   static readonly editReplyUi = (
     node: UiSerializable,
     options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
-  ): Effect.Effect<void, ResponderError | UiValidationError, DeferredResponder> =>
+  ): Effect.Effect<Message, ResponderError | UiValidationError, DeferredResponder> =>
     Effect.gen(function* () {
       const responder = yield* DeferredResponder;
 
@@ -396,27 +441,11 @@ export class DeferredResponder extends Context.Service<
       );
 
       const body = toFollowupEditPayload(serialized);
+      const mergedOptions = mergeFollowupEditOptions(serialized.files, options);
 
-      if (options === undefined) {
-        return yield* serialized.files !== undefined
-          ? responder.editReply(body, serialized.files)
-          : responder.editReply(body);
-      }
-
-      if (isUploadFileArray(options)) {
-        const merged = mergeFollowupFiles(serialized.files, options);
-
-        return yield* merged !== undefined
-          ? responder.editReply(body, merged)
-          : responder.editReply(body);
-      }
-
-      const merged = mergeFollowupFiles(serialized.files, options.files);
-
-      return yield* responder.editReply(
-        body,
-        merged !== undefined ? { ...options, files: merged } : options,
-      );
+      return yield* Predicate.isNotUndefined(mergedOptions)
+        ? responder.editReply(body, mergedOptions)
+        : responder.editReply(body);
     });
 }
 
@@ -444,7 +473,7 @@ export class FollowupResponder extends Context.Service<
   static readonly followupUi = (
     node: UiSerializable,
     options?: FollowupSendOptions,
-  ): Effect.Effect<void, ResponderError | UiValidationError, FollowupResponder> =>
+  ): Effect.Effect<Message, ResponderError | UiValidationError, FollowupResponder> =>
     Effect.gen(function* () {
       const responder = yield* FollowupResponder;
       const serialized = yield* serializeUiMessageForResponder(node, "followup");
@@ -452,19 +481,40 @@ export class FollowupResponder extends Context.Service<
       const mergedFiles = mergeFollowupFiles(serialized.files, options?.files);
       const mergedEphemeral = options?.ephemeral ?? serialized.ephemeral;
 
-      const mergedOptions: Types.Mutable<FollowupSendOptions> =
-        options !== undefined ? { ...options } : {};
+      const mergedOptions: Types.Mutable<FollowupSendOptions> = Predicate.isNotUndefined(options)
+        ? { ...options }
+        : {};
 
-      if (mergedFiles !== undefined) {
+      if (Predicate.isNotUndefined(mergedFiles)) {
         mergedOptions.files = mergedFiles;
       }
 
-      if (mergedEphemeral !== undefined) {
+      if (Predicate.isNotUndefined(mergedEphemeral)) {
         mergedOptions.ephemeral = mergedEphemeral;
       }
 
-      const hasOptions = Object.keys(mergedOptions).length > 0;
+      const hasOptions = !EffectRecord.isEmptyRecord<string, unknown>(mergedOptions);
 
       return yield* hasOptions ? responder.followup(body, mergedOptions) : responder.followup(body);
+    });
+
+  static readonly editFollowupUi = (
+    messageId: MessageId,
+    node: UiSerializable,
+    options?: ReadonlyArray<UploadFile> | FollowupEditOptions,
+  ): Effect.Effect<Message, ResponderError | UiValidationError, FollowupResponder> =>
+    Effect.gen(function* () {
+      const responder = yield* FollowupResponder;
+
+      const serialized = yield* serializeUiMessageForResponder(node, "editFollowup").pipe(
+        Effect.flatMap(rejectPollOnEdit),
+      );
+
+      const body = toFollowupEditPayload(serialized);
+      const mergedOptions = mergeFollowupEditOptions(serialized.files, options);
+
+      return yield* Predicate.isNotUndefined(mergedOptions)
+        ? responder.editFollowup(messageId, body, mergedOptions)
+        : responder.editFollowup(messageId, body);
     });
 }

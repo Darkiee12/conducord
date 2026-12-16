@@ -1,9 +1,9 @@
 ---
 title: Runtimes (Workers vs VPS)
-description: Choose between Cloudflare Workers HTTP interactions and Bun/Node Gateway VPS deployments using the same ConducordApp.
+description: Choose between Cloudflare Workers HTTP interactions, Bun/Node Gateway VPS deployments, and decoupled HTTP/RPC topologies using the same ConducordApp.
 ---
 
-Conducord separates your application definition (`Conducord.make`) from the transport adapter that runs it. You can deploy the exact same commands, actions, middleware, and UI to either runtime.
+Conducord separates your application definition (`Conducord.make`) from the transport adapter that runs it. You can deploy the exact same commands, actions, middleware, and UI to Cloudflare Workers, a Gateway VPS, or a decoupled hybrid topology.
 
 ## Runtime Comparison
 
@@ -11,13 +11,14 @@ Conducord separates your application definition (`Conducord.make`) from the tran
 | --- | --- | --- |
 | Slash commands & context menus | Yes | Yes |
 | Buttons, selects, modals, autocomplete | Yes | Yes |
-| Gateway events (`Event.make`) | No (compile-time gated by `GatewayCapability`) | Yes |
+| Gateway events (`Event.make`) & `ReadinessGate` | No (compile-time gated by `GatewayCapability`) | Yes |
+| Plugin daemons (`Plugin.make({ daemons })`) | No | Yes (`"boot"` / `"ready"`) |
 | Prefix commands (`conducord/prefix`) | No (omitted from `workerd` export) | Yes |
 | Background tasks (`conducord/tasks`) | Cron triggers via `triggerCron` | In-memory or durable `BullMQTaskDriver` |
-| Colocated HTTP / RPC API (`HttpEdge`) | Yes (same Worker `fetch`) | Yes (shared `Layer.MemoMap`) |
+| Colocated HTTP / RPC API (`HttpEdge`) | Yes (`HttpEdge.fromApp`) | Yes (`HttpEdge.httpFromApp` + shared `memoMap`) |
 | Cold starts & scaling | Instant serverless edge | Persistent WebSocket shards |
 
-## Cloudflare Workers (`WorkerHandler`)
+## Cloudflare Workers (`WorkerHandler` & `HttpEdge.fromApp`)
 
 Use `WorkerHandler.make` for pure Discord HTTP interaction Workers. Bind Worker environment variables via `RuntimeBindings.tag`:
 
@@ -47,11 +48,11 @@ export default WorkerHandler.make(builtApp, {
 });
 ```
 
-To also serve plugin RPC groups and raw HTTP endpoints from the same Worker, use [`HttpEdge.fromApp`](../plugins/custom-plugins/).
+To also serve top-level (`Conducord.make({ rpcGroup, rawRoutes })`) or plugin RPC groups and raw HTTP routes from the same Worker — with global `middleware`, `requestLayer`, or `requestContext` — use [`HttpEdge.fromApp`](../plugins/custom-plugins/#unified-edge-server-httpedgefromapp).
 
 ## Bun / Node VPS (`BotRunner`)
 
-Use `BotRunner.make` with Effecord's `DiscordClient.run` for full Gateway support. `BotRunner` automatically computes `runner.requiredGatewayEvents` from your registered routes, tracks deferred Phase 2 followups in a scoped `FiberSet` for graceful shutdown, and provides `GatewayCapability`:
+Use `BotRunner.make` with Effecord's `DiscordClient.run` for full Gateway support. `BotRunner` computes `runner.requiredGatewayEvents` (always including `"Ready"` so `ReadinessGate` and `startAfter: "ready"` plugin daemons never deadlock), tracks deferred Phase 2 followups in a scoped `FiberSet` with graceful shutdown draining, and provides `GatewayCapability`:
 
 ```ts
 import { Effect } from "effect";
@@ -67,7 +68,11 @@ export const app = Conducord.make({
 
 const main = Effect.gen(function* () {
   const built = yield* app;
-  const runner = BotRunner.make(built);
+  const runner = BotRunner.make(built, {
+    interactionConcurrency: 32,
+    eventConcurrency: 32,
+    shutdownDrainTimeout: "10 seconds",
+  });
 
   yield* Effect.promise(() =>
     DiscordClient.run(runner.start, {
@@ -78,6 +83,26 @@ const main = Effect.gen(function* () {
 
 void Effect.runPromise(main);
 ```
+
+### `BotRunnerOptions` Reference
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `eventsOnly` | `false` | Skips Gateway `InteractionCreate` dispatch so interactions can be handled separately (e.g., on Cloudflare Workers) while Gateway events and daemons run on a VPS. |
+| `interactionConcurrency` | `"unbounded"` | Bounds concurrent Gateway interaction fibers (`Types.Concurrency`). |
+| `eventConcurrency` | `"unbounded"` | Bounds concurrent Gateway event fibers (`Types.Concurrency`). |
+| `shutdownDrainTimeout` | `"5 seconds"` | How long shutdown waits (`Duration.Input`) for in-flight deferred followups to finish before interrupting remaining fibers. |
+| `memoMap` | fresh `Layer.MemoMap` | Share a single `Layer.MemoMap` across `BotRunner.make` and `HttpEdge.httpFromApp` so Gateway handlers and HTTP/RPC routes share stateful services. |
+
+## Decoupled HTTP / RPC Topologies
+
+`Conducord.make` accepts top-level `rpcGroup`, `rpcGroups`, and `rawRoutes` alongside plugins. Depending on your deployment architecture:
+
+- **All-in-one Edge Worker**: Use `HttpEdge.fromApp(builtApp, { publicKey, middleware, requestLayer, requestContext })` to serve Discord interactions, RPC, and raw HTTP routes together.
+- **Gateway VPS + Colocated HTTP/RPC**: Pass a shared `memoMap` to `BotRunner.make(builtApp, { memoMap })` and `HttpEdge.httpFromApp(builtApp, { memoMap })` to serve RPC and raw HTTP routes without Discord interaction verification.
+- **Hybrid Edge + Gateway**: Serve Discord interactions at the edge with `WorkerHandler` or `HttpEdge.fromApp`, and run `BotRunner.make(builtApp, { eventsOnly: true })` on a VPS for Gateway events, prefix commands, and plugin daemons.
+
+For calling your RPC endpoints from browsers or SSR loaders, see [`conducord/client`](../plugins/custom-plugins/#zero-dependency-browser--ssr-client-conducordclient) (`Client.make`, `Client.fromRequest`, `Client.withOptions`, and `ClientCallOptions`).
 
 ## Compile-Time Runtime Safety
 

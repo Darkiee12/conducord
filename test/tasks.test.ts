@@ -539,7 +539,7 @@ describe("conducord/tasks", () => {
           }),
       });
 
-      const pingCommand = Command.make({
+      const pingCommand = Command.slash({
         name: "trigger-audit",
         description: "Trigger audit task",
         handler: () =>
@@ -664,10 +664,15 @@ describe("conducord/tasks", () => {
           }),
       });
 
+      const gatewayPlugin = TasksPlugin.gateway({ tasks: [restTask] });
+      expect(gatewayPlugin.routes.length).toBe(0);
+      expect(gatewayPlugin.daemons.length).toBe(1);
+      expect(gatewayPlugin.daemons[0]?.startAfter).toBe("ready");
+
       const app = await Effect.runPromise(
         Conducord.make({
           routes: [],
-          plugins: [TasksPlugin.gateway({ tasks: [restTask] })],
+          plugins: [gatewayPlugin],
           appLayer: Layer.empty,
         }),
       );

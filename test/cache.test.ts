@@ -35,13 +35,17 @@ interface FakeRedisRecord {
   readonly expiresAt: Option.Option<number>;
 }
 
-const makeFakeRedisClient = (options?: { readonly includeMget?: boolean }) => {
+const makeFakeRedisClient = (options?: {
+  readonly includeMget?: boolean;
+  readonly includeIncr?: boolean;
+}) => {
   const store = new Map<string, FakeRedisRecord>();
   let nowMs = 0;
   let getCalls = 0;
   let mgetCalls = 0;
   let setCalls = 0;
   let delCalls = 0;
+  let incrCalls = 0;
   const setTtls: Array<number | undefined> = [];
 
   const isExpired = (record: FakeRedisRecord): boolean =>
@@ -93,7 +97,7 @@ const makeFakeRedisClient = (options?: { readonly includeMget?: boolean }) => {
     },
   };
 
-  const client: RedisCacheClient =
+  const withMget: RedisCacheClient =
     options?.includeMget === false
       ? baseClient
       : {
@@ -105,13 +109,28 @@ const makeFakeRedisClient = (options?: { readonly includeMget?: boolean }) => {
           },
         };
 
+  const client: RedisCacheClient =
+    options?.includeIncr === true
+      ? {
+          ...withMget,
+          incr: async (key) => {
+            incrCalls += 1;
+            const current = getValue(key);
+            const next = (current === null ? 0 : Number.parseInt(current, 10)) + 1;
+            store.set(key, { value: String(next), expiresAt: Option.none() });
+
+            return next;
+          },
+        }
+      : withMget;
+
   return {
     client,
     store,
     advanceTime: (ms: number): void => {
       nowMs += ms;
     },
-    counts: () => ({ getCalls, mgetCalls, setCalls, delCalls }),
+    counts: () => ({ getCalls, mgetCalls, setCalls, delCalls, incrCalls }),
     setTtls,
   };
 };
@@ -321,6 +340,67 @@ describe("CacheDriver.redis", () => {
     });
 
     await Effect.runPromise(program.pipe(Effect.provide(CacheDriver.redis(failingClient))));
+  });
+
+  it("uses atomic client.incr for tag-epoch invalidation when available", async () => {
+    const fake = makeFakeRedisClient({ includeMget: true, includeIncr: true });
+
+    const program = Effect.gen(function* () {
+      const store = yield* CacheStore;
+
+      yield* store.set("guild:1", "v1", { ttlMs: Option.none(), tags: ["settings"] });
+      expect(yield* store.get("guild:1")).toEqual(Option.some("v1"));
+
+      yield* store.invalidateTag("settings");
+      expect(fake.counts().incrCalls).toBe(1);
+      expect(fake.store.get("conducord:cache:tag:settings")?.value).toBe("1");
+      expect(yield* store.get("guild:1")).toEqual(Option.none());
+
+      yield* store.set("guild:1", "v2", { ttlMs: Option.none(), tags: ["settings"] });
+      expect(yield* store.get("guild:1")).toEqual(Option.some("v2"));
+
+      yield* store.invalidateTag("settings");
+      expect(fake.counts().incrCalls).toBe(2);
+      expect(fake.store.get("conducord:cache:tag:settings")?.value).toBe("2");
+      expect(yield* store.get("guild:1")).toEqual(Option.none());
+    });
+
+    await Effect.runPromise(program.pipe(Effect.provide(CacheDriver.redis(fake.client))));
+  });
+
+  it("falls back to distinct UUID tag epochs when client.incr is omitted", async () => {
+    const fake = makeFakeRedisClient({ includeMget: true, includeIncr: false });
+
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    const firstEpoch = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* CacheStore;
+
+        yield* store.set("guild:1", "v1", { ttlMs: Option.none(), tags: ["settings"] });
+        yield* store.invalidateTag("settings");
+        expect(yield* store.get("guild:1")).toEqual(Option.none());
+
+        return fake.store.get("conducord:cache:tag:settings")?.value ?? "";
+      }).pipe(Effect.provide(CacheDriver.redis(fake.client))),
+    );
+
+    const secondEpoch = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* CacheStore;
+
+        yield* store.set("guild:1", "v2", { ttlMs: Option.none(), tags: ["settings"] });
+        yield* store.invalidateTag("settings");
+        expect(yield* store.get("guild:1")).toEqual(Option.none());
+
+        return fake.store.get("conducord:cache:tag:settings")?.value ?? "";
+      }).pipe(Effect.provide(CacheDriver.redis(fake.client))),
+    );
+
+    expect(fake.counts().incrCalls).toBe(0);
+    expect(uuidPattern.test(firstEpoch)).toBe(true);
+    expect(uuidPattern.test(secondEpoch)).toBe(true);
+    expect(secondEpoch).not.toBe(firstEpoch);
   });
 });
 
@@ -677,7 +757,7 @@ describe("CachePlugin.make & edge bundle isolation", () => {
         }),
     });
 
-    const configCommand = Command.make({
+    const configCommand = Command.slash({
       name: "config",
       description: "Read cached guild config",
       handler: () =>

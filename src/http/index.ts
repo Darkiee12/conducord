@@ -1,4 +1,4 @@
-import { Context, Layer, Predicate, type Effect, type Scope, type Struct } from "effect";
+import { Context, Effect, Layer, Predicate, type Scope, type Struct } from "effect";
 import {
   HttpRouter,
   type FindMyWay,
@@ -20,7 +20,13 @@ import {
 import { RouteCollisionError } from "#errors";
 import type { RpcEndpointSignature } from "#client";
 
-export { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+export {
+  HttpEffect,
+  HttpMiddleware,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 
 export { Rpc, RpcGroup, RpcMiddleware, RpcSchema, RpcSerialization, RpcServer } from "effect/rpc";
 
@@ -82,15 +88,40 @@ export interface HttpEdgeHandler {
   readonly dispose: () => Promise<void>;
 }
 
+export type HttpEdgeAppMiddleware<HE = never, HR = never> = <E, R>(
+  effect: Effect.Effect<
+    HttpServerResponse.HttpServerResponse,
+    E,
+    R | Scope.Scope | HttpServerRequest.HttpServerRequest
+  >,
+) => Effect.Effect<
+  HttpServerResponse.HttpServerResponse,
+  E | HE,
+  R | HR | HttpRouter.GlobalProvided
+>;
+
 export interface HttpEdgeFromAppBaseOptions<
   Env,
   AppR = never,
   SchedE = unknown,
+  HE = never,
+  HR = never,
 > extends WorkerHandlerBaseOptions<Env, AppR, SchedE> {
   readonly rpcPath?: HttpRouter.PathInput;
   readonly strict?: boolean;
   readonly disableLogger?: boolean;
+  readonly memoMap?: Layer.MemoMap;
   readonly routerConfig?: Partial<FindMyWay.RouterConfig>;
+  readonly middleware?: HttpEdgeAppMiddleware<HE, HR>;
+}
+
+export interface HttpEdgeHttpFromAppOptions<HE = never, HR = never> {
+  readonly rpcPath?: HttpRouter.PathInput;
+  readonly strict?: boolean;
+  readonly disableLogger?: boolean;
+  readonly memoMap?: Layer.MemoMap;
+  readonly routerConfig?: Partial<FindMyWay.RouterConfig>;
+  readonly middleware?: HttpEdgeAppMiddleware<HE, HR>;
 }
 
 export interface HttpEdgeAppHandler<Env = unknown> {
@@ -120,23 +151,46 @@ const buildRequestContext = <Env>(
     Context.add(CloudflareExecutionContext, executionCtx ?? noopExecutionContext),
   );
 
-function callWebHandler<Ctx>(
+function callWebHandler<Ctx, Provided = never>(
   handler:
     | ((request: Request, context?: Context.Context<never>) => Promise<Response>)
     | ((request: Request, context: Context.Context<Ctx>) => Promise<Response>),
   request: Request,
-  context: Context.Context<CloudflareEnv | CloudflareExecutionContext>,
+  context: Context.Context<Provided>,
 ): Promise<Response>;
-function callWebHandler(
-  handler: (
-    request: Request,
-    context: Context.Context<CloudflareEnv | CloudflareExecutionContext>,
-  ) => Promise<Response>,
+function callWebHandler<Provided = never>(
+  handler: (request: Request, context: Context.Context<Provided>) => Promise<Response>,
   request: Request,
-  context: Context.Context<CloudflareEnv | CloudflareExecutionContext>,
+  context: Context.Context<Provided>,
 ): Promise<Response> {
   return handler(request, context);
 }
+
+const buildAppHttpLayer = <E, RouteR, AppR, AppE, HttpR, HttpE>(
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  rpcPath: HttpRouter.PathInput,
+  strict: boolean | undefined,
+) => {
+  const rpcLayer =
+    app.rpcGroups.length > 0
+      ? RpcServer.layerHttp({
+          group: RpcGroup.make().merge(...app.rpcGroups),
+          path: rpcPath,
+          protocol: "http",
+          spanPrefix: "conducord.rpc",
+        }).pipe(
+          Layer.provide(
+            RpcSerialization.layerJsonRpc(
+              Predicate.isNotUndefined(strict) ? { strict } : undefined,
+            ),
+          ),
+        )
+      : Layer.empty;
+
+  const rawLayer = app.rawRoutes.length > 0 ? HttpRouter.addAll(app.rawRoutes) : Layer.empty;
+
+  return Layer.provideMerge(Layer.mergeAll(rpcLayer, rawLayer), app.appLayer);
+};
 
 function fromApp<
   Env = unknown,
@@ -144,29 +198,39 @@ function fromApp<
   RouteR = never,
   AppR = never,
   AppE = never,
-  HttpR extends AppR | CloudflareEnv | CloudflareExecutionContext = never,
+  HttpR = never,
   HttpE = never,
   ReqR = never,
   ReqE = never,
   SchedE = unknown,
+  HE = never,
+  HR = never,
 >(
   app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE> &
-    WorkerRequestProvisionOption<Env, AppR, RouteR, ReqR, ReqE>,
+  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE, HE, HR> &
+    WorkerRequestProvisionOption<
+      Env,
+      AppR,
+      RouteR | Exclude<HttpR, CloudflareEnv | CloudflareExecutionContext>,
+      ReqR,
+      ReqE
+    >,
 ): HttpEdgeAppHandler<Env>;
 function fromApp<
   Env = unknown,
   E = never,
   AppR = never,
   AppE = never,
-  HttpR extends AppR | CloudflareEnv | CloudflareExecutionContext = never,
+  HttpR = never,
   HttpE = never,
   ReqR = never,
   ReqE = never,
   SchedE = unknown,
+  HE = never,
+  HR = never,
 >(
   app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE> & {
+  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE, HE, HR> & {
     readonly requestLayer?:
       | ((
           request: Request,
@@ -207,7 +271,7 @@ function fromApp<
     }
   }
 
-  const memoMap = Layer.makeMemoMapUnsafe();
+  const memoMap = options.memoMap ?? Layer.makeMemoMapUnsafe();
 
   const baseWorkerOptions: Struct.Mutable<
     WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
@@ -270,32 +334,23 @@ function fromApp<
   }
 
   const disableLogger = options.disableLogger ?? false;
+  const httpAppLayer = buildAppHttpLayer(app, rpcPath, options.strict);
 
-  const rpcLayer =
-    app.rpcGroups.length > 0
-      ? RpcServer.layerHttp({
-          group: RpcGroup.make().merge(...app.rpcGroups),
-          path: rpcPath,
-          protocol: "http",
-          spanPrefix: "conducord.rpc",
-        }).pipe(
-          Layer.provide(
-            RpcSerialization.layerJsonRpc(
-              Predicate.isNotUndefined(options.strict) ? { strict: options.strict } : undefined,
-            ),
-          ),
-        )
-      : Layer.empty;
-
-  const rawLayer = app.rawRoutes.length > 0 ? HttpRouter.addAll(app.rawRoutes) : Layer.empty;
-
-  const httpAppLayer = Layer.provideMerge(Layer.mergeAll(rpcLayer, rawLayer), app.appLayer);
-
-  const httpWeb = HttpRouter.toWebHandler(httpAppLayer, {
+  const webOptions = {
     disableLogger,
     memoMap,
     routerConfig: options.routerConfig,
-  });
+  };
+
+  const httpWeb = HttpRouter.toWebHandler(
+    httpAppLayer,
+    Predicate.isNotUndefined(options.middleware)
+      ? { ...webOptions, middleware: options.middleware }
+      : webOptions,
+  );
+
+  const requestLayer = options.requestLayer;
+  const requestContext = options.requestContext;
 
   const fetch: HttpEdgeAppHandler<Env>["fetch"] = (request, env, executionCtx) => {
     const pathname = normalizeHttpPath(extractPathname(request.url));
@@ -304,7 +359,40 @@ function fromApp<
       return discordWorker.fetch(request, env, executionCtx);
     }
 
-    return callWebHandler(httpWeb.handler, request, buildRequestContext(env, executionCtx));
+    const baseContext = buildRequestContext(env, executionCtx);
+
+    if (Predicate.isNotUndefined(requestLayer)) {
+      return (async (): Promise<Response> => {
+        await httpWeb.ready();
+        const perRequestLayer = requestLayer(request, env, executionCtx);
+
+        return Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const scope = yield* Effect.scope;
+
+              const reqContext = yield* Layer.buildWithMemoMap(
+                Layer.provide(perRequestLayer, app.appLayer),
+                memoMap,
+                scope,
+              );
+
+              return yield* Effect.promise(() =>
+                callWebHandler(httpWeb.handler, request, Context.merge(baseContext, reqContext)),
+              );
+            }),
+          ),
+        );
+      })();
+    }
+
+    if (Predicate.isNotUndefined(requestContext)) {
+      const reqContext = requestContext(request, env, executionCtx);
+
+      return callWebHandler(httpWeb.handler, request, Context.merge(baseContext, reqContext));
+    }
+
+    return callWebHandler(httpWeb.handler, request, baseContext);
   };
 
   const ready = async (): Promise<void> => {
@@ -325,6 +413,42 @@ function fromApp<
   return Predicate.isNotUndefined(discordWorker.scheduled)
     ? { fetch, scheduled: discordWorker.scheduled, ready, dispose }
     : { fetch, ready, dispose };
+}
+
+function httpFromApp<
+  E = never,
+  RouteR = never,
+  AppR = never,
+  AppE = never,
+  HttpR extends AppR = never,
+  HttpE = never,
+  HE = never,
+  HR extends AppR = never,
+>(
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  options: HttpEdgeHttpFromAppOptions<HE, HR> = {},
+): HttpEdgeHandler {
+  const rpcPath: HttpRouter.PathInput = options.rpcPath ?? "/api/rpc";
+  const httpAppLayer = buildAppHttpLayer(app, rpcPath, options.strict);
+
+  const webOptions = {
+    disableLogger: options.disableLogger ?? false,
+    memoMap: options.memoMap,
+    routerConfig: options.routerConfig,
+  };
+
+  const web = HttpRouter.toWebHandler(
+    httpAppLayer,
+    Predicate.isNotUndefined(options.middleware)
+      ? { ...webOptions, middleware: options.middleware }
+      : webOptions,
+  );
+
+  return {
+    fetch: (request) => callWebHandler(web.handler, request, Context.empty()),
+    ready: () => web.ready(),
+    dispose: () => web.dispose(),
+  };
 }
 
 export const HttpEdge = {
@@ -388,4 +512,5 @@ export const HttpEdge = {
   },
 
   fromApp,
+  httpFromApp,
 } as const;

@@ -1,8 +1,19 @@
-import { Effect, Match, Option, Predicate, Record as EffectRecord, type Struct } from "effect";
+import {
+  DateTime,
+  Effect,
+  Match,
+  Option,
+  Predicate,
+  Record as EffectRecord,
+  type Struct,
+} from "effect";
+import { interactionGuildId, interactionUser } from "effecord/model/interaction";
+import { Observability, type RateLimitTelemetryOutcome, TelemetryEvent } from "#observability";
 import { Guards } from "#bot/guards";
 import type { Invocation } from "#bot/invocation";
 import type { MiddlewareDefinition } from "#bot/middleware";
 import type { GuardError } from "#errors";
+import { checkRateLimit, createHttpRateLimitMiddleware, formatRateLimitHeaders } from "./http.ts";
 import { RateLimitKey } from "./key.ts";
 import { RateLimitPolicyEvaluator } from "./policy.ts";
 import { RateLimitStore } from "./store.ts";
@@ -18,6 +29,28 @@ import {
 } from "./types.ts";
 
 const DEFAULT_DENIED_MESSAGE = "You are being rate limited.";
+
+const emitDiscordRateLimitTelemetry = (
+  invocation: Invocation,
+  bucket: string,
+  outcome: RateLimitTelemetryOutcome,
+  retryAfterMs: Option.Option<number>,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const timestamp = yield* DateTime.now;
+
+    yield* Observability.emitTelemetry(
+      TelemetryEvent.RateLimitChecked({
+        surface: "discord",
+        bucket,
+        outcome,
+        retryAfterMs,
+        guildId: interactionGuildId(invocation.interaction),
+        userId: Option.map(interactionUser(invocation.interaction), (user) => user.id),
+        timestamp,
+      }),
+    );
+  });
 
 const STORE_UNAVAILABLE_MESSAGE = "Rate limit service is temporarily unavailable.";
 
@@ -166,6 +199,7 @@ const buildRateLimitMiddleware = <
         }
 
         const key = keyOption.value;
+        const bucket = policy.bucket ?? invocation.routeKey;
         const store = yield* RateLimitStore;
 
         const consumeOutcome = yield* store.consume(key, budget.limit, budget.windowMs).pipe(
@@ -178,6 +212,9 @@ const buildRateLimitMiddleware = <
                     operation: storeError.operation,
                     rate_limit_key: storeError.key,
                   }),
+                  Effect.andThen(
+                    emitDiscordRateLimitTelemetry(invocation, bucket, "fail-open", Option.none()),
+                  ),
                   Effect.as(Option.none<RateLimitResult>()),
                 ),
               ),
@@ -187,6 +224,9 @@ const buildRateLimitMiddleware = <
                     operation: storeError.operation,
                     rate_limit_key: storeError.key,
                   }),
+                  Effect.andThen(
+                    emitDiscordRateLimitTelemetry(invocation, bucket, "fail-closed", Option.none()),
+                  ),
                   Effect.andThen(Guards.deny("RATE_LIMIT_UNAVAILABLE", STORE_UNAVAILABLE_MESSAGE)),
                 ),
               ),
@@ -202,7 +242,10 @@ const buildRateLimitMiddleware = <
         const result = consumeOutcome.value;
 
         return yield* RateLimitResult.$match(result, {
-          Allowed: () => next,
+          Allowed: () =>
+            emitDiscordRateLimitTelemetry(invocation, bucket, "allowed", Option.none()).pipe(
+              Effect.andThen(next),
+            ),
           Limited: (limited) => {
             const message = formatDeniedMessage(policy, {
               invocation,
@@ -213,9 +256,18 @@ const buildRateLimitMiddleware = <
               policy,
             });
 
-            return Guards.deny("RATE_LIMITED", message, {
-              retryAfterMs: limited.retryAfterMs,
-            });
+            return emitDiscordRateLimitTelemetry(
+              invocation,
+              bucket,
+              "limited",
+              Option.some(limited.retryAfterMs),
+            ).pipe(
+              Effect.andThen(
+                Guards.deny("RATE_LIMITED", message, {
+                  retryAfterMs: limited.retryAfterMs,
+                }),
+              ),
+            );
           },
         });
       }),
@@ -265,4 +317,7 @@ export const RateLimit = {
     "execute",
     "pre-ack"
   > => buildRateLimitMiddleware(options, "commands", RateLimitKey.DEFAULT_PREFIX),
+  check: checkRateLimit,
+  headers: formatRateLimitHeaders,
+  httpMiddleware: createHttpRateLimitMiddleware,
 } as const;

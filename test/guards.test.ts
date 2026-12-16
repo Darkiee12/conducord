@@ -77,7 +77,7 @@ const makeSlashInteraction = (options?: {
 
 describe("Stateless Guards & GuardError telemetry", () => {
   it("enforces guildOnly and dmOnly with default ephemeral replies", async () => {
-    const guildCmd = Command.make({
+    const guildCmd = Command.slash({
       name: "guarded",
       description: "Guild-only command",
       middleware: [Guards.guildOnly("Servers only!")],
@@ -116,7 +116,7 @@ describe("Stateless Guards & GuardError telemetry", () => {
       expect(guildRes.body.data.content).toBe("allowed");
     }
 
-    const dmCmd = Command.make({
+    const dmCmd = Command.slash({
       name: "guarded",
       description: "DM-only command",
       middleware: [Guards.dmOnly("DMs only!")],
@@ -154,7 +154,7 @@ describe("Stateless Guards & GuardError telemetry", () => {
   });
 
   it("enforces requirePermissions via effecord hasEffectivePermissions (including Administrator)", async () => {
-    const modCmd = Command.make({
+    const modCmd = Command.slash({
       name: "guarded",
       description: "Mod command",
       middleware: [Guards.requirePermissions(["ManageMessages"], "Need ManageMessages")],
@@ -206,7 +206,7 @@ describe("Stateless Guards & GuardError telemetry", () => {
   it("enforces ownersOnly with static array and Effect-backed owner lists", async () => {
     const ownerId = decodeUserId("999000000000000001");
 
-    const ownerCmd = Command.make({
+    const ownerCmd = Command.slash({
       name: "guarded",
       description: "Owner command",
       middleware: [Guards.ownersOnly(Effect.succeed([ownerId]), "Owners only")],
@@ -246,7 +246,7 @@ describe("Stateless Guards & GuardError telemetry", () => {
   });
 
   it("logs GuardError at Debug with rate_limited vs guard_denied outcomes and routes through onError", async () => {
-    const rateLimitedCmd = Command.make({
+    const rateLimitedCmd = Command.slash({
       name: "guarded",
       description: "Rate limited",
       handler: () => Guards.deny("RATE_LIMITED", "Slow down", { retryAfterMs: 2500 }),

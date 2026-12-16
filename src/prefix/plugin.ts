@@ -192,6 +192,9 @@ function makePrefixPlugin<
     readonly autoMwProvides: never;
     readonly httpE: never;
     readonly httpR: never;
+    readonly daemonE: never;
+    readonly daemonR: never;
+    readonly ingressR: never;
   }
 >;
 function makePrefixPlugin<CmdE, CmdR, ResolveE, ResolveR, MentionE, MentionR, MwE, MwR, ErrE, ErrR>(
@@ -224,6 +227,9 @@ function makePrefixPlugin<CmdE, CmdR, ResolveE, ResolveR, MentionE, MentionR, Mw
     readonly autoMwProvides: never;
     readonly httpE: never;
     readonly httpR: never;
+    readonly daemonE: never;
+    readonly daemonR: never;
+    readonly ingressR: never;
   }
 > {
   type AllPrefixErrors =

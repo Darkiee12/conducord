@@ -8,6 +8,7 @@ import {
   InitialResponder,
   WorkerHandler,
 } from "../dist/index.js";
+import { AnalyticsDrivers, AnalyticsPlugin } from "../dist/analytics/index.js";
 import { Cache, CacheDriver } from "../dist/cache/index.js";
 import { Client } from "../dist/client/index.js";
 import { HttpEdge } from "../dist/http/index.js";
@@ -25,7 +26,7 @@ const decoded = await Effect.runPromise(CustomId.decode(encoded));
 assert.equal(decoded.routeKey, hashed);
 assert.deepEqual(decoded.params, ["42", "ok"]);
 
-const pingCommand = Command.make({
+const pingCommand = Command.slash({
   name: "ping",
   description: "Smoke test command",
   ackPolicy: "Immediate",
@@ -107,3 +108,5 @@ assert.equal(typeof Client.make, "function");
 assert.equal(typeof HttpEdge.fromApp, "function");
 assert.equal(typeof Observability.layer, "function");
 assert.equal(typeof TasksPlugin.make, "function");
+const analyticsMem = AnalyticsDrivers.memory();
+assert.equal(typeof AnalyticsPlugin.make({ driver: analyticsMem.layer }).name, "string");

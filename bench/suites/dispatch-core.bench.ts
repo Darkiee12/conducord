@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, Logger, ManagedRuntime, Option, References, Schema } from "effect";
 import { Interaction } from "effecord/model/interaction";
+import { Message } from "effecord/model/message";
 import {
   Action,
   Command,
@@ -37,13 +38,13 @@ const postAckMw = Middleware.make<never>({
   run: (_inv, next) => next,
 });
 
-const pingCmd = Command.make({
+const pingCmd = Command.slash({
   name: "ping",
   description: "Simple ping",
   handler: () => Effect.flatMap(InitialResponder, (r) => r.reply("Pong!")),
 });
 
-const multiOptCmd = Command.make({
+const multiOptCmd = Command.slash({
   name: "search",
   description: "Search with 5 options",
   options: {
@@ -68,14 +69,14 @@ const multiOptCmd = Command.make({
   },
 });
 
-const guardedCmd = Command.make({
+const guardedCmd = Command.slash({
   name: "admin",
   description: "Guarded command",
   middleware: [preAckMw, Guards.guildOnly(), postAckMw],
   handler: () => Effect.flatMap(InitialResponder, (r) => r.reply("ok")),
 });
 
-const addRoleCmd = Command.make({
+const addRoleCmd = Command.subcommand({
   name: "add",
   description: "Add role",
   ackPolicy: "Defer",
@@ -240,14 +241,37 @@ const modalIx = decodeInteraction({
   },
 });
 
+const benchMockMessage = Schema.decodeSync(Message)({
+  id: "123456789012345678",
+  channel_id: "234567890123456789",
+  author: {
+    id: "345678901234567890",
+    username: "conducord",
+    discriminator: "0",
+    global_name: null,
+    avatar: null,
+  },
+  content: "",
+  timestamp: "2026-01-01T00:00:00.000Z",
+  edited_timestamp: null,
+  tts: false,
+  mention_everyone: false,
+  mentions: [],
+  mention_roles: [],
+  attachments: [],
+  embeds: [],
+  pinned: false,
+  type: 0,
+});
+
 const noopFollowupAdapter = () => ({
-  editReply: () => Effect.void,
-  followup: () => Effect.void,
+  editReply: () => Effect.succeed(benchMockMessage),
+  followup: () => Effect.succeed(benchMockMessage),
 });
 
 const largeRoutes = [
   ...Array.from({ length: 50 }, (_, i) =>
-    Command.make({
+    Command.slash({
       name: `cmd${String(i)}` as "cmd0",
       description: `Command ${String(i)}` as "Command 0",
       handler: () => Effect.flatMap(InitialResponder, (r) => r.reply("ok")),

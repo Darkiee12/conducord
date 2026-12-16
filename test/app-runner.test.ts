@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import {
   Context,
@@ -112,7 +113,7 @@ const makeMockGatewayLayer = (
 
 describe("WorkerHandler AppLayer / RequestLayer split", () => {
   it("typechecks Worker routes yielding RuntimeBindings with Conducord.make + WorkerHandler.make({ requestLayer })", async () => {
-    const greet = Command.make({
+    const greet = Command.slash({
       name: "greet",
       description: "Greet using per-request Worker env bindings",
       handler: () =>
@@ -147,7 +148,7 @@ describe("WorkerHandler AppLayer / RequestLayer split", () => {
   });
 
   it("typechecks Worker routes yielding RuntimeBindings alone with Layer.empty appLayer and rejects missing requestLayer", async () => {
-    const envOnly = Command.make({
+    const envOnly = Command.slash({
       name: "env",
       description: "Read Worker env bindings only",
       handler: () =>
@@ -190,7 +191,7 @@ describe("WorkerHandler AppLayer / RequestLayer split", () => {
   });
 
   it("preserves zero-breaking-change WorkerHandler.make calls without requestLayer when AppR satisfies RouteR", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping using AppConfig only",
       handler: () =>
@@ -223,7 +224,7 @@ describe("BotRunner.make", () => {
     const hold = await Effect.runPromise(Deferred.make<void>());
     const interrupted = await Effect.runPromise(Ref.make(false));
 
-    const slow = Command.make({
+    const slow = Command.slash({
       name: "slow",
       description: "Deferred command reading AppConfig",
       ackPolicy: "Defer",
@@ -247,7 +248,7 @@ describe("BotRunner.make", () => {
       }),
     );
 
-    const runner = BotRunner.make(app);
+    const runner = BotRunner.make(app, { shutdownDrainTimeout: "50 millis" });
 
     const typedStart: Effect.Effect<void, never, DiscordGateway | DiscordRest> = runner.start;
 
@@ -268,6 +269,120 @@ describe("BotRunner.make", () => {
 
         const wasInterrupted = yield* Ref.get(interrupted);
         expect(wasInterrupted).toBe(true);
+      }),
+    );
+  });
+
+  it("drains in-flight deferred followups cleanly within shutdownDrainTimeout", async () => {
+    const started = await Effect.runPromise(Deferred.make<void>());
+    const completed = await Effect.runPromise(Ref.make(false));
+    const interrupted = await Effect.runPromise(Ref.make(false));
+
+    const finishable = Command.slash({
+      name: "finishable",
+      description: "Deferred command that finishes during drain",
+      ackPolicy: "Defer",
+      handler: () =>
+        Effect.gen(function* () {
+          const deferred = yield* DeferredResponder;
+
+          yield* Deferred.succeed(started, undefined);
+
+          yield* Effect.sleep("40 millis").pipe(
+            Effect.onInterrupt(() => Ref.set(interrupted, true)),
+          );
+
+          yield* deferred.editReply("drained cleanly");
+          yield* Ref.set(completed, true);
+        }),
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [finishable],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    const runner = BotRunner.make(app, {
+      shutdownDrainTimeout: "500 millis",
+      followupAdapter: () => ({
+        editReply: () => Effect.succeed(MOCK_MESSAGE),
+        followup: () => Effect.succeed(MOCK_MESSAGE),
+      }),
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const eventsQueue = yield* Queue.unbounded<GatewayEvent>();
+        const runtimeLayer = Layer.merge(makeMockGatewayLayer(eventsQueue), makeMockRestLayer());
+
+        const runnerFiber = yield* Effect.forkChild(
+          runner.start.pipe(Effect.provide(runtimeLayer)),
+        );
+
+        const interactionEvent = yield* makeSlashInteractionEvent("finishable");
+        yield* Queue.offer(eventsQueue, interactionEvent);
+
+        yield* Deferred.await(started);
+        yield* Fiber.interrupt(runnerFiber);
+
+        expect(yield* Ref.get(completed)).toBe(true);
+        expect(yield* Ref.get(interrupted)).toBe(false);
+      }),
+    );
+  });
+
+  it("interrupts in-flight deferred followups that exceed shutdownDrainTimeout", async () => {
+    const started = await Effect.runPromise(Deferred.make<void>());
+    const completed = await Effect.runPromise(Ref.make(false));
+    const interrupted = await Effect.runPromise(Ref.make(false));
+
+    const stalled = Command.slash({
+      name: "stalled",
+      description: "Deferred command that exceeds drain timeout",
+      ackPolicy: "Defer",
+      handler: () =>
+        Effect.gen(function* () {
+          const deferred = yield* DeferredResponder;
+
+          yield* Deferred.succeed(started, undefined);
+
+          yield* Effect.sleep("5 seconds").pipe(
+            Effect.onInterrupt(() => Ref.set(interrupted, true)),
+          );
+
+          yield* deferred.editReply("unreachable");
+          yield* Ref.set(completed, true);
+        }),
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [stalled],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    const runner = BotRunner.make(app, { shutdownDrainTimeout: "40 millis" });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const eventsQueue = yield* Queue.unbounded<GatewayEvent>();
+        const runtimeLayer = Layer.merge(makeMockGatewayLayer(eventsQueue), makeMockRestLayer());
+
+        const runnerFiber = yield* Effect.forkChild(
+          runner.start.pipe(Effect.provide(runtimeLayer)),
+        );
+
+        const interactionEvent = yield* makeSlashInteractionEvent("stalled");
+        yield* Queue.offer(eventsQueue, interactionEvent);
+
+        yield* Deferred.await(started);
+        yield* Fiber.interrupt(runnerFiber);
+
+        expect(yield* Ref.get(completed)).toBe(false);
+        expect(yield* Ref.get(interrupted)).toBe(true);
       }),
     );
   });
@@ -302,6 +417,7 @@ describe("RouteRegistry.requiredGatewayEvents", () => {
   it("omits InteractionCreate for event-only and empty registries", async () => {
     const emptyRegistry = await Effect.runPromise(RouteRegistry.make([]));
     expect(emptyRegistry.requiredGatewayEvents().has("InteractionCreate")).toBe(false);
+    expect(emptyRegistry.requiredGatewayEvents().has("Ready")).toBe(false);
 
     const onMessage = Event.make({
       event: "MessageCreate",
@@ -313,10 +429,11 @@ describe("RouteRegistry.requiredGatewayEvents", () => {
 
     expect(bitSet.has("MessageCreate")).toBe(true);
     expect(bitSet.has("InteractionCreate")).toBe(false);
+    expect(bitSet.has("Ready")).toBe(false);
   });
 
   it("includes InteractionCreate when commands or actions are registered", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping",
       handler: () =>
@@ -367,7 +484,7 @@ describe("RouteRegistry.requiredGatewayEvents", () => {
 
     class BetaError extends Data.TaggedError("BetaError")<{ readonly code: number }> {}
 
-    const immediateCommand = Command.make({
+    const immediateCommand = Command.slash({
       name: "alpha",
       description: "Immediate command with AlphaService and AlphaError",
       ackPolicy: "Immediate",

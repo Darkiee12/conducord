@@ -9,7 +9,7 @@ export interface TemplateFile {
   readonly content: string;
 }
 
-export const CONDUCORD_VERSION = "^0.4.2";
+export const CONDUCORD_VERSION = "^0.5.0";
 export const EFFECT_VERSION = "^4.2.0";
 export const EFFECORD_VERSION = "^0.2.0";
 export const OXLINT_VERSION = "1.96.0";
@@ -69,8 +69,7 @@ export const renderPingCommand = (): string =>
     'import { ActionRow, Button, Message, TextDisplay } from "conducord/ui";',
     'import { ActionLinks } from "../../../conducord.actions.gen";',
     "",
-    "export default Command.make({",
-    '  name: "ping",',
+    "export default Command.slash({",
     '  description: "Check bot responsiveness",',
     "  handler: () =>",
     "    InitialResponder.replyUi(",

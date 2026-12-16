@@ -1,6 +1,6 @@
 # Conducord Plugins, Observability & Full-Stack Reference
 
-All edge-safe plugins (`cache`, `rate-limit`, `tasks`, `observability`, `http`) work on both Cloudflare Workers and Bun/Node VPS. `conducord/prefix` and `conducord/tasks/bullmq` are Node/Bun Gateway-only.
+All edge-safe plugins (`cache`, `rate-limit`, `tasks`, `analytics`, `observability`, `http`) work on both Cloudflare Workers and Bun/Node VPS. `conducord/prefix` and `conducord/tasks/bullmq` are Node/Bun Gateway-only.
 
 ## `conducord/cache` (Edge-Safe)
 
@@ -35,20 +35,36 @@ yield* Cache.invalidateTag(`guild:${guildId}`);
 ## `conducord/rate-limit` (Edge-Safe)
 
 ```ts
-import { RateLimit, RateLimitKey, RateLimitPlugin, RateLimitStore } from "conducord/rate-limit";
+import {
+  RateLimit,
+  RateLimitPlugin,
+  RateLimitStore,
+  extractHttpClientKey,
+} from "conducord/rate-limit";
 
 const rateLimitPlugin = RateLimitPlugin.make({
-  store: RateLimitStore.memory(),
+  // Memory store or Redis store (atomic Lua EVAL when client.eval is provided,
+  // with safe INCR/PEXPIRE/PTTL fallback otherwise):
+  store: RateLimitStore.memory(), // or RateLimitStore.redis(redisClient, { keyPrefix: "bot:rl" })
 });
 
-// Per-route middleware (pre-ack, fails with GuardError):
+// Per-route Discord middleware (pre-ack, fails with GuardError):
 const guard = RateLimit.guard({
   name: "expensive-op",
-  key: RateLimitKey.user, // .user | .guild | .channel | .custom((inv) => ...)
+  scope: "user", // "guild-user" | "user" | "channel" | "channel-user" | "guild" | "global"
   limit: 3,
   window: "30 seconds",
 });
+
+// HTTP edge middleware (secure-by-default trustProxy: "none"):
+const httpLimit = RateLimit.httpMiddleware({
+  limit: 60,
+  window: "1 minute",
+  trustProxy: "cloudflare", // "none" | "cloudflare" | "x-forwarded-for" | "x-real-ip"
+  // trustedProxyHops: 1, // used when trustProxy === "x-forwarded-for"
+});
 ```
+- Low-level helpers: `RateLimit.check(key, { window, limit?, keyPrefix? })` returns `RateLimitResult`, `RateLimit.headers(result)` formats `X-RateLimit-*` / `Retry-After` headers, and `extractHttpClientKey(request, { trustProxy?, trustedProxyHops? })` extracts client IPs using `HttpProxyTrust` (`"none"` default uses `request.remoteAddress` only).
 
 ## `conducord/tasks` (Edge-Safe) & `conducord/tasks/bullmq` (Node/Bun)
 
@@ -77,6 +93,7 @@ yield* scheduler.schedule(
   TaskSchedule.Once({ runAt: new Date(Date.now() + 60_000) }),
 );
 ```
+- Custom `TaskDriver` implementations receive `TaskDriverStartOptions.concurrency` as `Option.Option<number>`.
 
 ## `conducord/prefix` (Gateway / VPS Only)
 
@@ -140,9 +157,57 @@ const obsLayer = Observability.layer({
   minLevel: "Info",
 });
 ```
+- Also exports the decoupled telemetry port (`TelemetrySink`, `TelemetryEvent` [`InteractionCompleted`, `CacheOperation`, `RateLimitChecked`, `TaskExecuted`, `Custom`], `TelemetryRunHandle`, `CurrentTelemetryRun`, `Observability.emitTelemetry`) plus `DEFAULT_REDACT_KEYS` and `redactValue` for custom redaction.
 
 ## Custom Plugins, `conducord/http` & `conducord/client`
 
-- `Plugin.make({ name, routes?, layer?, middleware?, rpcGroup?, rawRoutes? })` — use `Layer.scoped` + `Effect.acquireRelease` for resource cleanup.
-- `HttpEdge.fromApp(builtApp, { publicKey, ... })` (from `conducord/http`) mounts Discord interactions (`/interactions`), plugin RPC groups (`/api/rpc`), and `rawRoutes` on one shared `Layer.MemoMap`.
-- `Client.make<RpcContract>({ url })` (from `conducord/client`) provides a zero-Effect browser JSON-RPC client.
+- `Plugin.make({ name, routes?, layer?, middleware?, rpcGroup?, rawRoutes?, daemons?, ingressInterceptors? })`:
+  - Use `Layer.scoped` + `Effect.acquireRelease` for resource cleanup.
+  - `daemons`: `ReadonlyArray<{ name, startAfter: "boot" | "ready", run }>` forked by `BotRunner` (`"ready"` waits on `ReadinessGate.await`).
+  - `Conducord.make({ plugins })` composes plugin layers sequentially left-to-right via `Layer.provideMerge` so later plugins can depend on services from `appLayer` or earlier plugins.
+- `Conducord.make` also accepts top-level `rpcGroup`, `rpcGroups`, `rawRoutes`, and `ingressInterceptors`.
+- `HttpEdge.fromApp(builtApp, { publicKey, interactionsPath?, rpcPath?, middleware?, requestLayer?, requestContext?, memoMap? })` (from `conducord/http`) mounts Discord interactions (`/interactions`), app/plugin RPC groups (`/api/rpc`), and `rawRoutes` on one shared `Layer.MemoMap`.
+- `HttpEdge.httpFromApp(builtApp, { rpcPath?, middleware?, memoMap? })` serves app/plugin RPC groups and `rawRoutes` standalone without Discord interaction verification.
+- `conducord/client` (zero Effect runtime):
+  - `Client.make<RpcContract>({ url, fetch?, headers?, getTraceparent?, credentials?, timeoutMs? })`
+  - `Client.fromRequest<RpcContract>(request, options)` forwards `cookie`, `authorization`, and `traceparent` headers for SSR.
+  - `Client.withOptions(client, { signal?, timeoutMs?, headers? })` derives a scoped proxy; individual RPC calls with payloads also accept `ClientCallOptions` (`{ signal?, timeoutMs?, headers? }`).
+
+## `conducord/analytics` (Edge-Safe)
+
+```ts
+import { Effect, Option, Redacted, Schema } from "effect";
+import {
+  Analytics,
+  AnalyticsDrivers,
+  AnalyticsEvent,
+  AnalyticsFlushStrategy,
+  AnalyticsPlugin,
+  AnalyticsPrivacyMode,
+} from "conducord/analytics";
+
+export const lfgPosted = AnalyticsEvent.define({
+  pluginId: "app",
+  suffix: "lfg.posted",
+  schema: Schema.Struct({ roomId: Schema.String, slots: Schema.Finite }),
+});
+
+const analyticsPlugin = AnalyticsPlugin.make({
+  driver: AnalyticsDrivers.console({ pretty: true }), // noop | console | memory | callback | fanOut
+  privacy: AnalyticsPrivacyMode.Anonymous(), // Anonymous (default) | Hashed({ hmacSecret: Redacted.make(...) }) | Identified
+  flush: AnalyticsFlushStrategy.Auto(), // Auto | Buffered({ maxBatchSize?, flushInterval?, maxQueueSize?, dropStrategy? }) | PerRequest({ timeoutMs? })
+  // capture: ["slash", "user-menu", "message-menu", "component", "modal"], // add "autocomplete" to opt in
+});
+
+// Inside a handler (requires Analytics from AnalyticsPlugin):
+const run = yield* Analytics.currentRun;
+if (Option.isSome(run)) {
+  yield* run.value.setMetadata("room_size", 4);
+}
+yield* Analytics.track(lfgPosted, { roomId: "r-1", slots: 4 });
+yield* Analytics.withNoAnalytics(Analytics.track(lfgPosted, { roomId: "r-2", slots: 1 }));
+```
+- Place `AnalyticsPlugin.make(...)` first in `Conducord.make({ plugins })` so later plugins see `TelemetrySink`.
+- `AnalyticsFlushStrategy.Auto()` activates `Buffered` mode via a `BotRunner` boot daemon (draining queued events on shutdown) and stays in `PerRequest` mode on `WorkerHandler` (flushing via `result.followup` / `waitUntil` and `scheduled()`).
+- For `Hashed` privacy on Cloudflare Workers, override the HMAC secret per request via `AnalyticsHmacSecret` in `requestLayer`.
+- In custom `AnalyticsDrivers.callback` handlers, decode custom events safely with `AnalyticsEvent.decodeOption(lfgPosted, envelope)`.

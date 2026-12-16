@@ -102,7 +102,7 @@ const makeFakeRest = () => {
 
 describe("Programmatic CommandSync", () => {
   it("syncGlobal syncs only global commands, syncGuild syncs only guild commands unless includeGlobal is true", async () => {
-    const globalCmd = Command.make({
+    const globalCmd = Command.slash({
       name: "ping",
       description: "Global ping",
       handler: () =>
@@ -113,7 +113,7 @@ describe("Programmatic CommandSync", () => {
         }),
     });
 
-    const guildCmd = Command.make({
+    const guildCmd = Command.slash({
       name: "admin",
       description: "Guild admin",
       registration: "guild",
@@ -168,7 +168,7 @@ describe("Programmatic CommandSync", () => {
   });
 
   it("fails with CommandSyncEmptyError when 0 commands match unless allowEmpty is true", async () => {
-    const guildOnlyCmd = Command.make({
+    const guildOnlyCmd = Command.slash({
       name: "guildonly",
       description: "Guild only",
       registration: "guild",
@@ -207,7 +207,7 @@ describe("Programmatic CommandSync", () => {
   });
 
   it("rejects UserInstall combined with registration: guild via CommandHierarchyError", async () => {
-    const invalidGuildCmd = Command.make({
+    const invalidGuildCmd = Command.slash({
       name: "badguild",
       description: "Invalid guild + user install",
       registration: "guild",

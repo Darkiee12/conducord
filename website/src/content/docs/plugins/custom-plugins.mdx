@@ -1,9 +1,9 @@
 ---
 title: Custom Plugins & HttpEdge
-description: Bundle Discord routes, Effect Layers, middleware, typed RPC groups, and raw HTTP routes with Plugin.make and HttpEdge.fromApp.
+description: Bundle Discord routes, sequential Effect Layers, daemons, ingress interceptors, typed RPC groups, and raw HTTP routes with Plugin.make and HttpEdge.
 ---
 
-`Plugin.make` lets you package reusable features — Discord commands/actions/events, `Layer.scoped` services, interaction middleware, typed `effect/rpc` groups, and raw `effect/http` routes — into a single composable unit.
+`Plugin.make` packages reusable features — Discord commands/actions/events, `Layer.scoped` services, interaction middleware, background daemons, ingress interceptors, typed `effect/rpc` groups, and raw `effect/http` routes — into a single composable unit.
 
 ## Authoring a Plugin (`Plugin.make`)
 
@@ -27,16 +27,13 @@ const HealthGroup = RpcGroup.make(HealthRpc);
 
 export const healthPlugin = Plugin.make({
   name: "health",
-  rpcGroup: {
-    group: HealthGroup,
-    handlers: HealthGroup.toLayer({
-      healthCheck: () => Effect.succeed({ ok: true }),
-    }),
-  },
+  rpcGroup: HealthGroup,
   rawRoutes: [
     HttpRouter.route("GET", "/healthz", HttpServerResponse.text("ok")),
   ],
-  layer: Layer.empty,
+  layer: HealthGroup.toLayer({
+    healthCheck: () => Effect.succeed({ ok: true }),
+  }),
 });
 
 export const app = Conducord.make({
@@ -50,14 +47,83 @@ export const app = Conducord.make({
 
 Use `Layer.scoped` with `Effect.acquireRelease` inside `layer` (or `appLayer`) whenever your plugin or application manages connections, pools, or background fibers.
 
-## Unified Edge Server (`HttpEdge.fromApp`)
+### Sequential Plugin Layer Composition
 
-`HttpEdge.fromApp` from `conducord/http` serves Discord HTTP interactions (`/interactions`), plugin RPC groups (`/api/rpc`), and plugin `rawRoutes` on one shared `Layer.MemoMap`. On Cloudflare Workers, it automatically provides `CloudflareEnv` and `CloudflareExecutionContext` per request.
+`Conducord.make({ plugins })` composes plugin layers **left-to-right** using `Layer.provideMerge` starting from `appLayer`. Later plugins can depend on services provided by `appLayer` or any earlier plugin in the `plugins` tuple, and missing or out-of-order dependencies are rejected at compile time.
+
+## Background Daemons & `ReadinessGate`
+
+Plugins can declare long-running Gateway background fibers via `Plugin.make({ daemons })`. Each `PluginDaemon` specifies `startAfter: "boot" | "ready"`:
+
+- `"boot"` — forked immediately when `BotRunner` starts.
+- `"ready"` — waits for `ReadinessGate.await` (completed on the first Gateway `"Ready"` event with `{ event, shardCount, readyAt }`) before running.
 
 ```ts
 import { Effect } from "effect";
+import { Plugin, ReadinessGate } from "conducord";
+
+export const presencePlugin = Plugin.make({
+  name: "presence",
+  daemons: [
+    {
+      name: "presence-sync",
+      startAfter: "ready",
+      run: Effect.gen(function* () {
+        const gate = yield* ReadinessGate;
+        const ready = yield* gate.await;
+        yield* Effect.logInfo(`Bot ready on ${String(ready.shardCount)} shard(s)`);
+      }),
+    },
+  ],
+});
+```
+
+Daemons are scoped to `BotRunner.start` and interrupted cleanly on shutdown. `BotRunner.requiredGatewayEvents` always includes `"Ready"` so `ReadinessGate` and `startAfter: "ready"` daemons never deadlock under Effecord's `eventTypes` filter.
+
+## Ingress Interceptors (`IngressInterceptor`)
+
+`IngressInterceptor` lets plugins or apps inspect raw Discord interactions (`onInteraction`) and Gateway events (`onGatewayEvent`) before routing, optionally attaching structured log annotations or denying the request early:
+
+```ts
+import { Effect } from "effect";
+import { IngressDecision, Plugin, type IngressInterceptor } from "conducord";
+
+const maintenanceGate: IngressInterceptor = {
+  name: "maintenance-gate",
+  onInteraction: (interaction) =>
+    Effect.succeed(
+      process.env.MAINTENANCE === "1"
+        ? IngressDecision.denyEphemeral("Bot is currently in maintenance mode.")
+        : IngressDecision.allow({ interaction_id: interaction.id }),
+    ),
+};
+
+export const maintenancePlugin = Plugin.make({
+  name: "maintenance",
+  ingressInterceptors: [maintenanceGate],
+});
+```
+
+Available `IngressDecision` helpers:
+- `IngressDecision.allow(annotations?)` — continue dispatch and merge optional log annotations.
+- `IngressDecision.deny(response?)` — deny using `IngressDenyResponse.Default()` (ephemeral default message), `IngressDenyResponse.Ephemeral({ input })`, or `IngressDenyResponse.Raw({ payload })`.
+- `IngressDecision.denyEphemeral(input)` / `IngressDecision.denyRaw(payload)` — shorthand constructors for `Deny`.
+
+Interceptors can be registered on `Plugin.make({ ingressInterceptors })`, `Conducord.make({ ingressInterceptors })`, `InteractionDispatcher.make`, or `BotRunner.make`.
+
+## Top-Level HTTP/RPC & `HttpEdge`
+
+In addition to plugin-contributed endpoints, `Conducord.make` accepts top-level `rpcGroup`, `rpcGroups`, and `rawRoutes` with eager collision checks against plugin and interaction paths.
+
+### Unified Edge Server (`HttpEdge.fromApp`)
+
+`HttpEdge.fromApp` from `conducord/http` serves Discord HTTP interactions (`/interactions`), app/plugin RPC groups (`/api/rpc`), and `rawRoutes` on one shared `Layer.MemoMap`. On Cloudflare Workers, it automatically provides `CloudflareEnv` and `CloudflareExecutionContext` per request, and supports global HTTP `middleware`, per-request `requestLayer`, or lightweight `requestContext`:
+
+```ts
+import { Effect, Layer } from "effect";
 import { HttpEdge } from "conducord/http";
-import { app } from "./app";
+import { RateLimit } from "conducord/rate-limit";
+import { app, EnvBindings } from "./app";
 
 const builtApp = Effect.runSync(app);
 
@@ -65,12 +131,35 @@ const edge = HttpEdge.fromApp(builtApp, {
   publicKey: (env: { DISCORD_PUBLIC_KEY: string }) => env.DISCORD_PUBLIC_KEY,
   interactionsPath: "/interactions",
   rpcPath: "/api/rpc",
+  requestLayer: (_request, env) => Layer.succeed(EnvBindings, env),
+  middleware: RateLimit.httpMiddleware({
+    window: "1 minute",
+    limit: 60,
+    trustProxy: "cloudflare",
+  }),
 });
 
 export default { fetch: edge.fetch };
 ```
 
-## Zero-Dependency Browser Client (`conducord/client`)
+### Standalone HTTP/RPC Server (`HttpEdge.httpFromApp`)
+
+When your Discord bot runs over the Gateway via `BotRunner` (or interactions are handled elsewhere), use `HttpEdge.httpFromApp(builtApp, options?)` to serve only the app's RPC groups and `rawRoutes` without Discord interaction verification. Pass the same `memoMap` to both `BotRunner.make` and `HttpEdge.httpFromApp` to share stateful services in-process:
+
+```ts
+import { Effect, Layer } from "effect";
+import { BotRunner } from "conducord";
+import { HttpEdge } from "conducord/http";
+import { app } from "./app";
+
+const builtApp = Effect.runSync(app);
+const memoMap = Layer.makeMemoMapUnsafe();
+
+const runner = BotRunner.make(builtApp, { memoMap });
+const http = HttpEdge.httpFromApp(builtApp, { memoMap, rpcPath: "/api/rpc" });
+```
+
+## Zero-Dependency Browser & SSR Client (`conducord/client`)
 
 For non-Effect web dashboards (React, Svelte, Solid, TanStack), `conducord/client` provides a lightweight (`< 12 KB`), zero-Effect JSON-RPC 2.0 `fetch` proxy typed against your generated `RpcContract`:
 
@@ -80,9 +169,37 @@ import type { RpcContract } from "./conducord.api.gen";
 
 const api = Client.make<RpcContract>({
   url: "https://api.example.com/api/rpc",
+  credentials: "include",
+  timeoutMs: 10_000,
 });
 
 const result = await api.healthCheck();
+```
+
+### SSR Forwarding & Per-Call Options
+
+- **`Client.fromRequest(request, options)`** — creates an SSR client that automatically forwards `cookie`, `authorization`, and `traceparent` headers from an incoming Web `Request` (with any explicit `options.headers` merged on top).
+- **`Client.withOptions(client, callOptions)`** — derives a scoped client with merged `ClientCallOptions` (`signal`, `timeoutMs`, `headers`).
+- **Per-call `ClientCallOptions`** — pass `{ signal, timeoutMs, headers }` as the second argument to any payload-taking RPC method:
+
+```ts
+import { Client } from "conducord/client";
+import type { RpcContract } from "./conducord.api.gen";
+
+// Inside an SSR loader / server action:
+const ssrApi = Client.fromRequest<RpcContract>(request, {
+  url: "https://api.example.com/api/rpc",
+  timeoutMs: 5_000,
+});
+
+const scopedApi = Client.withOptions(ssrApi, {
+  headers: { "x-request-source": "dashboard-ssr" },
+});
+
+const guild = await scopedApi.getGuild(
+  { guildId: "123456789012345678" },
+  { timeoutMs: 2_000, signal: request.signal },
+);
 ```
 
 If your frontend already uses Effect, call `effect/rpc`'s `RpcClient.make(group)` directly.

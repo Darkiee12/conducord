@@ -7,26 +7,36 @@ import {
   type WorkerFetchExport,
 } from "effecord/interactions";
 import type { CommandDefaults } from "#bot/command";
+import { TelemetrySink } from "#observability";
 import type { ConducordTypeError } from "#bot/metadata";
 import type { Invocation } from "#bot/invocation";
-import { InteractionDispatcher, type DispatcherOptions, type ErrorFormatter } from "#bot/lifecycle";
-import type {
-  AnyMiddleware,
-  AutocompleteMiddlewareProvides,
-  MiddlewareError,
-  MiddlewareProvides,
-  MiddlewareRequirements,
-  MiddlewareTuple,
-  PreAckMiddlewareProvides,
+import {
+  InteractionDispatcher,
+  type DispatcherOptions,
+  type ErrorFormatter,
+  type IngressInterceptor,
+} from "#bot/lifecycle";
+import {
+  resolveMiddlewareList,
+  type AnyMiddleware,
+  type MiddlewareInputAutoProvides,
+  type MiddlewareInputError,
+  type MiddlewareInputPreAckProvides,
+  type MiddlewareInputProvides,
+  type MiddlewareInputRequirements,
+  type MiddlewareTuple,
 } from "#bot/middleware";
 import type {
   AnyPlugin,
   AnyPluginSpec,
   DisallowRespondersInMiddleware,
   PluginAutoMwProvides,
+  PluginDaemon,
+  PluginDaemonR,
   PluginDefinition,
   PluginHttpE,
   PluginHttpR,
+  PluginIngressR,
   PluginLayerE,
   PluginLayerR,
   PluginMiddlewareTuple,
@@ -50,68 +60,8 @@ import type {
   BotRouteR,
 } from "#bot/primitives";
 import { AllowedMentionsPolicy } from "#bot/responders";
-import {
-  PluginCollisionError,
-  type CommandHierarchyError,
-  type RouteCollisionError,
-} from "#errors";
-import { RouteRegistry } from "#registry";
-
-export interface ConducordMakeOptions<
-  E,
-  RouteR,
-  AppR,
-  AppE,
-  MwE = never,
-  MwR = never,
-  Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
-  RouteAckR = never,
-  RouteAutoR = never,
-  ErrR = never,
-> {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
-  readonly appLayer: Layer.Layer<AppR, AppE, never>;
-  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
-  readonly commandDefaults?: CommandDefaults;
-  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
-  readonly validateUi?: boolean;
-  readonly onError?: ErrorFormatter<E | MiddlewareError<NoInfer<Mws>[number]>, ErrR>;
-}
-
-export interface ConducordMakeWithPluginsOptions<
-  Plugins extends ReadonlyArray<AnyPlugin>,
-  E,
-  RouteR,
-  AppR,
-  AppE,
-  MwE = never,
-  MwR = never,
-  Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
-  RouteAckR = never,
-  RouteAutoR = never,
-  ErrR = never,
-> {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
-  readonly plugins: Plugins &
-    ReadonlyArray<
-      PluginDefinition<
-        string,
-        AnyPluginSpec & { readonly layerR: AppR | PluginProvides<NoInfer<Plugins>[number]> }
-      >
-    >;
-  readonly appLayer: Layer.Layer<AppR, AppE, never>;
-  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
-  readonly commandDefaults?: CommandDefaults;
-  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
-  readonly validateUi?: boolean;
-  readonly onError?: ErrorFormatter<
-    | E
-    | PluginRouteE<NoInfer<Plugins>[number]>
-    | PluginMwE<NoInfer<Plugins>[number]>
-    | MiddlewareError<NoInfer<Mws>[number]>,
-    ErrR
-  >;
-}
+import { PluginCollisionError, RouteCollisionError, type CommandHierarchyError } from "#errors";
+import { buildRouteRegistry, type RouteRegistry } from "#registry";
 
 export interface ConducordApp<
   E = never,
@@ -129,21 +79,32 @@ export interface ConducordApp<
   readonly validateUi: boolean;
   readonly rpcGroups: ReadonlyArray<PluginRpcGroup>;
   readonly rawRoutes: ReadonlyArray<HttpRouter.Route<HttpE, HttpR>>;
+  readonly daemons: ReadonlyArray<PluginDaemon<never, RouteR>>;
+  readonly ingressInterceptors: ReadonlyArray<IngressInterceptor<RouteR>>;
 }
 
 export const normalizeHttpPath = (path: string): string =>
   path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
+const URL_SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+
 export const extractPathname = (url: string): string => {
-  const schemeEnd = url.indexOf("://");
+  const schemeEnd = URL_SCHEME_PREFIX.test(url) ? url.indexOf("://") : -1;
 
   if (schemeEnd === -1) {
-    return new URL(url).pathname;
+    return new URL(url, "http://localhost").pathname;
   }
 
-  const pathStart = url.indexOf("/", schemeEnd + 3);
+  const authorityStart = schemeEnd + 3;
+  const queryBound = url.indexOf("?", authorityStart);
+  const hashBound = url.indexOf("#", authorityStart);
 
-  if (pathStart === -1) {
+  const authorityEnd =
+    queryBound === -1 ? hashBound : hashBound === -1 ? queryBound : Math.min(queryBound, hashBound);
+
+  const pathStart = url.indexOf("/", authorityStart);
+
+  if (pathStart === -1 || (authorityEnd !== -1 && pathStart > authorityEnd)) {
     return "/";
   }
 
@@ -224,6 +185,37 @@ function pluginRawRoutesOf<HttpE, HttpR>(
   return plugins.flatMap((plugin) => plugin.rawRoutes);
 }
 
+function pluginDaemonsOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
+  plugins: Plugins,
+): ReadonlyArray<PluginDaemon<never, PluginDaemonR<Plugins[number]>>>;
+function pluginDaemonsOf<DaemonE, DaemonR>(
+  plugins: ReadonlyArray<
+    PluginDefinition<
+      string,
+      AnyPluginSpec & { readonly daemonE: DaemonE; readonly daemonR: DaemonR }
+    >
+  >,
+): ReadonlyArray<PluginDaemon<never, DaemonR>> {
+  return plugins.flatMap((plugin) =>
+    plugin.daemons.map((daemon): PluginDaemon<never, DaemonR> => ({
+      name: daemon.name,
+      startAfter: daemon.startAfter,
+      run: daemon.run.pipe(
+        Effect.catch((error) => Effect.logError(`Plugin daemon failed (${daemon.name})`, error)),
+      ),
+    })),
+  );
+}
+
+function pluginIngressInterceptorsOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
+  plugins: Plugins,
+): ReadonlyArray<IngressInterceptor<PluginIngressR<Plugins[number]>>>;
+function pluginIngressInterceptorsOf<IngressR>(
+  plugins: ReadonlyArray<PluginDefinition<string, AnyPluginSpec & { readonly ingressR: IngressR }>>,
+): ReadonlyArray<IngressInterceptor<IngressR>> {
+  return plugins.flatMap((plugin) => plugin.ingressInterceptors);
+}
+
 function composePluginLayers<const Plugins extends ReadonlyArray<AnyPlugin>, AppR, AppE>(
   appLayer: Layer.Layer<AppR, AppE, never>,
   plugins: Plugins,
@@ -269,21 +261,21 @@ function buildRegistryWithPluginMiddleware<
   commandDefaults: CommandDefaults | undefined,
 ): Effect.Effect<
   RouteRegistry<
-    E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareError<Mws[number]>,
+    E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
     | Exclude<
         RouteR | PluginRouteR<Plugins[number]>,
-        PluginMwProvides<Plugins[number]> | MiddlewareProvides<Mws[number]>
+        PluginMwProvides<Plugins[number]> | MiddlewareInputProvides<Mws>
       >
     | Exclude<
         RouteAckR | PluginRouteAckR<Plugins[number]>,
-        PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
+        PluginPreMwProvides<Plugins[number]> | MiddlewareInputPreAckProvides<Mws>
       >
     | Exclude<
         RouteAutoR | PluginRouteAutoR<Plugins[number]>,
-        PluginAutoMwProvides<Plugins[number]> | AutocompleteMiddlewareProvides<Mws[number]>
+        PluginAutoMwProvides<Plugins[number]> | MiddlewareInputAutoProvides<Mws>
       >
     | PluginMwR<Plugins[number]>
-    | MiddlewareRequirements<Mws[number]>
+    | MiddlewareInputRequirements<Mws>
   >,
   RouteCollisionError | CommandHierarchyError
 >;
@@ -327,13 +319,13 @@ function buildRegistryWithPluginMiddleware<
   type MergedMwR = PluginMwR<Plugins[number]> | MwR;
 
   return Predicate.isNotUndefined(commandDefaults)
-    ? RouteRegistry.make<
+    ? buildRouteRegistry<
         typeof routes,
         MergedMwE,
         MergedMwR,
         MiddlewareTuple<MergedMwE, MergedMwR>
       >(routes, { middleware, commandDefaults })
-    : RouteRegistry.make<
+    : buildRouteRegistry<
         typeof routes,
         MergedMwE,
         MergedMwR,
@@ -346,17 +338,23 @@ type ValidPluginElements<Plugins extends ReadonlyArray<unknown>> = Extract<
   AnyPlugin
 >;
 
+type ValidatePluginLayerOrder<
+  Plugins extends ReadonlyArray<unknown>,
+  Available,
+> = Plugins extends readonly [infer Head, ...infer Tail]
+  ? [Exclude<PluginLayerR<Extract<Head, AnyPlugin>>, Available>] extends [never]
+    ? ValidatePluginLayerOrder<Tail, Available | PluginProvides<Extract<Head, AnyPlugin>>>
+    : ConducordTypeError<"Plugin layer requires a service not provided by appLayer or an earlier plugin">
+  : Plugins extends readonly []
+    ? unknown
+    : [Exclude<PluginLayerR<ValidPluginElements<Plugins>>, Available>] extends [never]
+      ? unknown
+      : ConducordTypeError<"Plugin layer requires a service not provided by appLayer or an earlier plugin">;
+
 type ValidatePlugins<Plugins extends ReadonlyArray<unknown>, AppR> = [
   Exclude<Plugins[number], AnyPlugin>,
 ] extends [never]
-  ? [
-      Exclude<
-        PluginLayerR<ValidPluginElements<Plugins>>,
-        AppR | PluginProvides<ValidPluginElements<Plugins>>
-      >,
-    ] extends [never]
-    ? unknown
-    : ConducordTypeError<"Plugin layer requires a service not provided by appLayer or another plugin">
+  ? ValidatePluginLayerOrder<Plugins, AppR>
   : ConducordTypeError<"All entries in plugins must be PluginDefinition values created with Plugin.make">;
 
 function makeConducord<
@@ -364,15 +362,22 @@ function makeConducord<
   AppE,
   const Routes extends ReadonlyArray<AnyBotRouteElement>,
   const Plugins extends ReadonlyArray<unknown> = readonly [],
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   ErrR = never,
+  IngressR = never,
+  RawE = never,
+  RawR = never,
 >(options: {
   readonly routes: Routes;
   readonly plugins?: Plugins & ValidatePlugins<NoInfer<Plugins>, NoInfer<AppR>>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
+  readonly ingressInterceptors?: ReadonlyArray<IngressInterceptor<IngressR>>;
+  readonly rpcGroup?: PluginRpcGroup;
+  readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
+  readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
@@ -380,7 +385,7 @@ function makeConducord<
     | BotRouteE<NoInfer<Routes>[number]>
     | PluginRouteE<ValidPluginElements<NoInfer<Plugins>>>
     | PluginMwE<ValidPluginElements<NoInfer<Plugins>>>
-    | MiddlewareError<NoInfer<Mws>[number]>,
+    | MiddlewareInputError<NoInfer<Mws>>,
     ErrR
   >;
 }): Effect.Effect<
@@ -388,27 +393,29 @@ function makeConducord<
     | BotRouteE<Routes[number]>
     | PluginRouteE<ValidPluginElements<Plugins>>
     | PluginMwE<ValidPluginElements<Plugins>>
-    | MiddlewareError<Mws[number]>,
+    | MiddlewareInputError<Mws>,
     | Exclude<
         BotRouteR<Routes[number]> | PluginRouteR<ValidPluginElements<Plugins>>,
-        PluginMwProvides<ValidPluginElements<Plugins>> | MiddlewareProvides<Mws[number]>
+        PluginMwProvides<ValidPluginElements<Plugins>> | MiddlewareInputProvides<Mws>
       >
     | Exclude<
         BotRouteAckR<Routes[number]> | PluginRouteAckR<ValidPluginElements<Plugins>>,
-        PluginPreMwProvides<ValidPluginElements<Plugins>> | PreAckMiddlewareProvides<Mws[number]>
+        PluginPreMwProvides<ValidPluginElements<Plugins>> | MiddlewareInputPreAckProvides<Mws>
       >
     | Exclude<
         BotRouteAutoR<Routes[number]> | PluginRouteAutoR<ValidPluginElements<Plugins>>,
-        | PluginAutoMwProvides<ValidPluginElements<Plugins>>
-        | AutocompleteMiddlewareProvides<Mws[number]>
+        PluginAutoMwProvides<ValidPluginElements<Plugins>> | MiddlewareInputAutoProvides<Mws>
       >
     | PluginMwR<ValidPluginElements<Plugins>>
-    | MiddlewareRequirements<Mws[number]>
-    | ErrR,
+    | PluginDaemonR<ValidPluginElements<Plugins>>
+    | PluginIngressR<ValidPluginElements<Plugins>>
+    | MiddlewareInputRequirements<Mws>
+    | ErrR
+    | IngressR,
     AppR | PluginProvides<ValidPluginElements<Plugins>>,
     AppE | PluginLayerE<ValidPluginElements<Plugins>>,
-    PluginHttpR<ValidPluginElements<Plugins>>,
-    PluginHttpE<ValidPluginElements<Plugins>>
+    PluginHttpR<ValidPluginElements<Plugins>> | RawR,
+    PluginHttpE<ValidPluginElements<Plugins>> | RawE
   >,
   [Plugins] extends [readonly []]
     ? RouteCollisionError | CommandHierarchyError
@@ -420,97 +427,158 @@ function makeConducord<
   RouteR = never,
   AppR = never,
   AppE = never,
-  MwE = never,
-  MwR = never,
+  MwE = unknown,
+  MwR = unknown,
   const Mws extends PluginMiddlewareTuple<MwE, MwR> = readonly [],
   RouteAckR = never,
   RouteAutoR = never,
   ErrR = never,
+  IngressR = never,
+  RawE = never,
+  RawR = never,
 >(options: {
   readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
   readonly plugins?: Plugins;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
   readonly middleware?: Mws;
+  readonly ingressInterceptors?: ReadonlyArray<IngressInterceptor<IngressR>>;
+  readonly rpcGroup?: PluginRpcGroup;
+  readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
+  readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
   readonly onError?: ErrorFormatter<
-    E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareError<Mws[number]>,
+    E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
     ErrR
   >;
 }): Effect.Effect<
   | ConducordApp<
-      E | MiddlewareError<Mws[number]>,
-      | Exclude<RouteR, MiddlewareProvides<Mws[number]>>
-      | Exclude<RouteAckR, PreAckMiddlewareProvides<Mws[number]>>
-      | Exclude<RouteAutoR, AutocompleteMiddlewareProvides<Mws[number]>>
-      | MiddlewareRequirements<Mws[number]>
-      | ErrR,
+      E | MiddlewareInputError<Mws>,
+      | Exclude<RouteR, MiddlewareInputProvides<Mws>>
+      | Exclude<RouteAckR, MiddlewareInputPreAckProvides<Mws>>
+      | Exclude<RouteAutoR, MiddlewareInputAutoProvides<Mws>>
+      | MiddlewareInputRequirements<Mws>
+      | ErrR
+      | IngressR,
       AppR,
-      AppE
+      AppE,
+      RawR,
+      RawE
     >
   | ConducordApp<
-      E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareError<Mws[number]>,
+      E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
       | Exclude<
           RouteR | PluginRouteR<Plugins[number]>,
-          PluginMwProvides<Plugins[number]> | MiddlewareProvides<Mws[number]>
+          PluginMwProvides<Plugins[number]> | MiddlewareInputProvides<Mws>
         >
       | Exclude<
           RouteAckR | PluginRouteAckR<Plugins[number]>,
-          PluginPreMwProvides<Plugins[number]> | PreAckMiddlewareProvides<Mws[number]>
+          PluginPreMwProvides<Plugins[number]> | MiddlewareInputPreAckProvides<Mws>
         >
       | Exclude<
           RouteAutoR | PluginRouteAutoR<Plugins[number]>,
-          PluginAutoMwProvides<Plugins[number]> | AutocompleteMiddlewareProvides<Mws[number]>
+          PluginAutoMwProvides<Plugins[number]> | MiddlewareInputAutoProvides<Mws>
         >
       | PluginMwR<Plugins[number]>
-      | MiddlewareRequirements<Mws[number]>
-      | ErrR,
+      | PluginDaemonR<Plugins[number]>
+      | PluginIngressR<Plugins[number]>
+      | MiddlewareInputRequirements<Mws>
+      | ErrR
+      | IngressR,
       AppR | PluginProvides<Plugins[number]>,
       AppE | PluginLayerE<Plugins[number]>,
-      PluginHttpR<Plugins[number]>,
-      PluginHttpE<Plugins[number]>
+      PluginHttpR<Plugins[number]> | RawR,
+      PluginHttpE<Plugins[number]> | RawE
     >,
   RouteCollisionError | CommandHierarchyError | PluginCollisionError
 > {
   const defaultAllowedMentions = options.defaultAllowedMentions ?? AllowedMentionsPolicy.None();
   const validateUi = options.validateUi ?? true;
 
-  if (Predicate.isUndefined(options.plugins)) {
-    const emptyRpcGroups: ReadonlyArray<PluginRpcGroup> = [];
-    const emptyRawRoutes: ReadonlyArray<HttpRouter.Route<never, never>> = [];
+  const appIngressInterceptors: ReadonlyArray<IngressInterceptor<IngressR>> =
+    options.ingressInterceptors ?? [];
 
+  const topLevelRpcGroups: Array<PluginRpcGroup> = [];
+
+  if (Predicate.isNotUndefined(options.rpcGroup)) {
+    topLevelRpcGroups.push(options.rpcGroup);
+  }
+
+  if (Predicate.isNotUndefined(options.rpcGroups)) {
+    topLevelRpcGroups.push(...options.rpcGroups);
+  }
+
+  const topLevelRawRoutes: ReadonlyArray<HttpRouter.Route<RawE, RawR>> = options.rawRoutes ?? [];
+
+  const registerTopLevelHttp = (
+    seenRpcTags: Set<string>,
+    seenRawRoutes: Set<string>,
+  ): Effect.Effect<void, RouteCollisionError> =>
+    Effect.gen(function* () {
+      for (const group of topLevelRpcGroups) {
+        for (const tag of group.requests.keys()) {
+          if (seenRpcTags.has(tag)) {
+            return yield* new RouteCollisionError({
+              routeKey: `rpc:${tag}`,
+              paths: [tag],
+            });
+          }
+
+          seenRpcTags.add(tag);
+        }
+      }
+
+      for (const route of topLevelRawRoutes) {
+        const routeKey = `${route.method.toUpperCase()} ${normalizeHttpPath(route.path)}`;
+
+        if (seenRawRoutes.has(routeKey)) {
+          return yield* new RouteCollisionError({
+            routeKey,
+            paths: [route.path],
+          });
+        }
+
+        seenRawRoutes.add(routeKey);
+      }
+    });
+
+  if (Predicate.isUndefined(options.plugins)) {
     const registryEffect = Predicate.isNotUndefined(options.middleware)
       ? Predicate.isNotUndefined(options.commandDefaults)
-        ? RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes, {
+        ? buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes, {
             middleware: options.middleware,
             commandDefaults: options.commandDefaults,
           })
-        : RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes, {
+        : buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes, {
             middleware: options.middleware,
           })
       : Predicate.isNotUndefined(options.commandDefaults)
-        ? RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes, {
+        ? buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes, {
             commandDefaults: options.commandDefaults,
           })
-        : RouteRegistry.make<typeof options.routes, MwE, MwR, Mws>(options.routes);
+        : buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes);
 
-    return registryEffect.pipe(
-      Effect.map((registry) => ({
+    return Effect.gen(function* () {
+      yield* registerTopLevelHttp(new Set<string>(), new Set<string>());
+      const registry = yield* registryEffect;
+
+      return {
         kind: "ConducordApp" as const,
         registry,
         appLayer: options.appLayer,
         onError: Option.fromUndefinedOr(options.onError),
         defaultAllowedMentions,
         validateUi,
-        rpcGroups: emptyRpcGroups,
-        rawRoutes: emptyRawRoutes,
-      })),
-    );
+        rpcGroups: topLevelRpcGroups,
+        rawRoutes: topLevelRawRoutes,
+        daemons: [],
+        ingressInterceptors: appIngressInterceptors,
+      };
+    });
   }
 
-  const appMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> =
-    options.middleware ?? [];
+  const appMiddleware = resolveMiddlewareList(options.middleware);
 
   const plugins = options.plugins;
 
@@ -518,7 +586,9 @@ function makeConducord<
     const seenNames = new Set<string>();
     const seenRpcTags = new Set<string>();
     const seenRawRoutes = new Set<string>();
-    const rpcGroups: Array<PluginRpcGroup> = [];
+    const rpcGroups: Array<PluginRpcGroup> = [...topLevelRpcGroups];
+
+    yield* registerTopLevelHttp(seenRpcTags, seenRawRoutes);
 
     for (const plugin of plugins) {
       if (seenNames.has(plugin.name)) {
@@ -561,7 +631,9 @@ function makeConducord<
       }
     }
 
-    const rawRoutes = pluginRawRoutesOf(plugins);
+    const rawRoutes: ReadonlyArray<
+      HttpRouter.Route<RawE | PluginHttpE<Plugins[number]>, RawR | PluginHttpR<Plugins[number]>>
+    > = [...topLevelRawRoutes, ...pluginRawRoutesOf(plugins)];
 
     const mergedRoutes: ReadonlyArray<
       AnyBotRoute<
@@ -588,6 +660,11 @@ function makeConducord<
     >(mergedRoutes, mergedMiddleware, options.commandDefaults);
 
     const appLayer = composePluginLayers(options.appLayer, plugins);
+    const daemons = pluginDaemonsOf(plugins);
+
+    const ingressInterceptors: ReadonlyArray<
+      IngressInterceptor<IngressR | PluginIngressR<Plugins[number]>>
+    > = [...appIngressInterceptors, ...pluginIngressInterceptorsOf(plugins)];
 
     return {
       kind: "ConducordApp" as const,
@@ -598,6 +675,8 @@ function makeConducord<
       validateUi,
       rpcGroups,
       rawRoutes,
+      daemons,
+      ingressInterceptors,
     };
   });
 }
@@ -675,12 +754,13 @@ const buildWorkerDispatcherOptions = <E, R>(
   autocompleteTimeoutMs: number | undefined,
   defaultAllowedMentions: AllowedMentionsPolicy,
   validateUi: boolean,
-): DispatcherOptions<E, R> => {
-  const withTimeout: DispatcherOptions<E, R> = Predicate.isNotUndefined(autocompleteTimeoutMs)
-    ? { defaultAllowedMentions, autocompleteTimeoutMs, validateUi }
-    : { defaultAllowedMentions, validateUi };
+  ingressInterceptors: ReadonlyArray<IngressInterceptor<R>>,
+): DispatcherOptions<E, R, R> => {
+  const base: DispatcherOptions<E, R, R> = Predicate.isNotUndefined(autocompleteTimeoutMs)
+    ? { defaultAllowedMentions, autocompleteTimeoutMs, validateUi, ingressInterceptors }
+    : { defaultAllowedMentions, validateUi, ingressInterceptors };
 
-  return Option.isSome(onError) ? { ...withTimeout, onError: onError.value } : withTimeout;
+  return Option.isSome(onError) ? { ...base, onError: onError.value } : base;
 };
 
 export interface DiscordWorkerFetchHandle<Env> extends WorkerHandlerExport<Env> {
@@ -742,6 +822,7 @@ export function makeDiscordWorkerFetch<
       options.autocompleteTimeoutMs,
       app.defaultAllowedMentions,
       app.validateUi,
+      app.ingressInterceptors,
     ),
   );
 
@@ -776,7 +857,19 @@ export function makeDiscordWorkerFetch<
     return {
       fetch: workerExport.fetch,
       scheduled: (controller, env, executionCtx) =>
-        runtime.runPromise(onScheduled(controller, env, executionCtx)),
+        runtime.runPromise(
+          Effect.serviceOption(TelemetrySink).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => onScheduled(controller, env, executionCtx),
+                onSome: (sink) =>
+                  sink.withInvocationBuffer((slot) =>
+                    onScheduled(controller, env, executionCtx).pipe(Effect.ensuring(slot.flush)),
+                  ),
+              }),
+            ),
+          ),
+        ),
       ready: () => runtime.runPromise(Effect.void),
       dispose: () => runtime.dispose(),
     };
@@ -800,7 +893,7 @@ const applyInteractionsPath = <Env>(
   }
 
   const fetch: WorkerFetchExport<Env>["fetch"] = (request, env, executionCtx) => {
-    if (extractPathname(request.url) !== interactionsPath) {
+    if (normalizeHttpPath(extractPathname(request.url)) !== normalizeHttpPath(interactionsPath)) {
       return Promise.resolve(new Response("Not Found", { status: 404 }));
     }
 

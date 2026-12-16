@@ -24,6 +24,9 @@ export type CachePluginDefinition<E = never, R = never> = PluginDefinition<
     readonly autoMwProvides: never;
     readonly httpE: never;
     readonly httpR: never;
+    readonly daemonE: never;
+    readonly daemonR: never;
+    readonly ingressR: never;
   }
 >;
 

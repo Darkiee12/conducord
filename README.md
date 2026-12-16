@@ -11,21 +11,22 @@ Effect v4-native, full-stack Discord framework built on [`effecord`](https://git
 
 `conducord` ships as a single package (`"sideEffects": false`) with tree-shakeable subpath exports:
 
-| Subpath                           | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Runtime Notes                                                           |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `conducord`                       | `Conducord`, `Plugin`, `WorkerHandler`, `BotRunner`, `Command`, `CommandGroup`, `SubcommandGroup`, `CommandSync`, `Action` (`button`/`select`/`modal`), `Guards`, `Page`, `Event`, `Middleware`, `CommandOption`, `Invocation`, `CustomId`, `SnowflakeBase62`, `RuntimeBindings`, `GatewayCapability`, responders, typed errors (`GuardError`, `StaleInteractionError`, `CommandSyncEmptyError`, `RouteCollisionError`, `PluginCollisionError`, `CommandHierarchyError`, ...)                                                                                              | Edge Workers, Bun, Node (`BotRunner` tree-shakes out of Worker bundles) |
-| `conducord/ui`                    | `jsxImportSource` TSX runtime, `<Message>` root, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>` Discord Markdown, `<Embed>` & `<Poll>` trees, discriminated `<Button>`, entity selects & JSX child options (`<SelectOption>`, `<MediaGalleryItem>`, `<DefaultValue>`), Components v2 (`Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File` uploads), Modal V2 (`<Modal>`, `<Label>`, 11 typed modal controls), `Ui.make` / `Ui.makeModal` / `Ui.makeComponent` / `Ui.makeEmbed` / `Ui.makePoll` (`Ui.serialize` aliases), `UiValidationError` | Edge Workers, Bun, Node                                                 |
-| `conducord/lint`                  | Effect-native `oxlint` JS plugin via `effect-oxlint` (`conducordLintPlugin`, `conducordLintPlugin.configs.recommended`, `recommendedRules`) with 11 import-aware Discord UI rules (10 error rules incl. `component-bounds` & `text-limits` across JSX and `effecord/builders` + `dynamic-component-bounds` warn)                                                                                                                                                                                                                                                                                                              | Dev / CI (`oxlint`)                                                     |
-| `conducord/lint/recommended.json` | Static `oxlint` preset for `.oxlintrc.json` `"extends"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Dev / CI (`oxlint`)                                                     |
-| `conducord/http`                  | `HttpEdge.fromApp`, `HttpEdge.layer`, `HttpEdge.toWebHandler`, `CloudflareEnv`, `CloudflareExecutionContext`, `RpcContractEntry`, re-exports of `effect/http` & `effect/rpc`                                                                                                                                                                                                                                                                                                                                                                                               | Edge Workers, Bun, Node                                                 |
-| `conducord/client`                | `Client.make<RpcContract>` typed JSON-RPC 2.0 `fetch` proxy                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | **Zero runtime dependencies** (browser, SSR, Bun, Node)                 |
-| `conducord/cache`                 | `Cache.read`, `Cache.readWrite`, `CacheDriver.memory`, `CacheDriver.redis`, `CachePlugin`, `CacheStore`                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Edge Workers, Bun, Node                                                 |
-| `conducord/rate-limit`            | `RateLimitPlugin`, `RateLimit.guard`, `RateLimitStore.memory`, dynamic/user/role policies & bypasses                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Edge Workers, Bun, Node                                                 |
-| `conducord/tasks`                 | `Task.make`, `TaskSchedule` (`Once` / `Cron`), `TaskScheduler`, `MemoryTaskDriver`, `TasksPlugin.make`, `TasksPlugin.gateway`                                                                                                                                                                                                                                                                                                                                                                                                                                              | Edge Workers (`triggerCron`), Bun, Node                                 |
-| `conducord/tasks/bullmq`          | `BullMQTaskDriver.layer` (BullMQ v6 `upsertJobScheduler`, optional `bullmq` peer dep)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Bun, Node (Gateway/VPS)                                                 |
-| `conducord/prefix`                | `PrefixPlugin.make`, `PrefixCommand.make`, `PrefixOption`, `PrefixMiddleware`, `PrefixGuards`, `PrefixResponder`, `PrefixInvocation` (`@bot` default + per-server `resolvePrefix`)                                                                                                                                                                                                                                                                                                                                                                                         | Bun, Node (Gateway/VPS)                                                 |
-| `conducord/observability`         | `Observability.layer` (`environment`, `version`, `minLevel` incl. `"Trace"`), `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`                                                                                                                                                                                                                                                                                                                                                                                                                 | Edge Workers, Bun, Node                                                 |
-| `conducord` (CLI bin)             | `conducord init`, `conducord dev` (`--hmr`, `--sync-guild`), `conducord generate`, `conducord sync`                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Dev / CI (`bun` / Node)                                                 |
+| Subpath                           | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Runtime Notes                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `conducord`                       | `Conducord`, `Plugin`, `WorkerHandler`, `BotRunner`, `ReadinessGate`, `IngressDecision`, `IngressDenyResponse`, `IngressInterceptor`, `Command` (`slash`/`subcommand`/`userMenu`/`messageMenu`), `CommandGroup`, `SubcommandGroup`, `CommandSync`, `Action` (`button`/`select`/`modal`), `Guards`, `Page`, `Event`, `Middleware` (`make`/`empty`/`from`/`andThen`/`concat`), `CommandOption`, `Invocation`, `CustomId`, `SnowflakeBase62`, `RuntimeBindings`, `GatewayCapability`, responders, typed errors (`GuardError`, `StaleInteractionError`, `CommandSyncEmptyError`, `RouteCollisionError`, `PluginCollisionError`, `CommandHierarchyError`, ...) | Edge Workers, Bun, Node (`BotRunner` tree-shakes out of Worker bundles) |
+| `conducord/ui`                    | `jsxImportSource` TSX runtime, `<Message>` root, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>` Discord Markdown, `<Embed>` & `<Poll>` trees, discriminated `<Button>`, entity selects & JSX child options (`<SelectOption>`, `<MediaGalleryItem>`, `<DefaultValue>`), Components v2 (`Container`, `Section`, `TextDisplay`, `Separator`, `MediaGallery`, `File` uploads), Modal V2 (`<Modal>`, `<Label>`, 11 typed modal controls), `Ui.make` / `Ui.makeModal` / `Ui.makeComponent` / `Ui.makeEmbed` / `Ui.makePoll` (`Ui.serialize` aliases), `UiValidationError`                                                                                               | Edge Workers, Bun, Node                                                 |
+| `conducord/lint`                  | Effect-native `oxlint` JS plugin via `effect-oxlint` (`conducordLintPlugin`, `conducordLintPlugin.configs.recommended`, `recommendedRules`) with 11 import-aware Discord UI rules (10 error rules incl. `component-bounds` & `text-limits` across JSX and `effecord/builders` + `dynamic-component-bounds` warn)                                                                                                                                                                                                                                                                                                                                                                              | Dev / CI (`oxlint`)                                                     |
+| `conducord/lint/recommended.json` | Static `oxlint` preset for `.oxlintrc.json` `"extends"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Dev / CI (`oxlint`)                                                     |
+| `conducord/http`                  | `HttpEdge.fromApp` (with global `middleware`, `requestLayer`, `requestContext`), `HttpEdge.httpFromApp`, `HttpEdge.layer`, `HttpEdge.toWebHandler`, `CloudflareEnv`, `CloudflareExecutionContext`, `RpcContractEntry`, re-exports of `effect/http` & `effect/rpc`                                                                                                                                                                                                                                                                                                                                                                                                        | Edge Workers, Bun, Node                                                 |
+| `conducord/client`                | `Client.make<RpcContract>`, `Client.fromRequest` (SSR header forwarding), `Client.withOptions`, `ClientCallOptions` (`signal`/`timeoutMs`/`headers`), `credentials` typed JSON-RPC 2.0 `fetch` proxy                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | **Zero runtime dependencies** (browser, SSR, Bun, Node)                 |
+| `conducord/cache`                 | `Cache.read`, `Cache.readWrite`, `CacheDriver.memory`, `CacheDriver.redis`, `CachePlugin`, `CacheStore`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Edge Workers, Bun, Node                                                 |
+| `conducord/rate-limit`            | `RateLimitPlugin`, `RateLimit.guard`, `RateLimit.check`, `RateLimit.headers`, `RateLimit.httpMiddleware`, `extractHttpClientKey`, `HttpProxyTrust`, `RateLimitStore.memory`, `RateLimitStore.redis` (atomic Lua `EVAL` + `INCR`/`PEXPIRE`/`PTTL` fallback), dynamic/user/role policies & bypasses                                                                                                                                                                                                                                                                                                                                                                      | Edge Workers, Bun, Node                                                 |
+| `conducord/tasks`                 | `Task.make`, `TaskSchedule` (`Once` / `Cron`), `TaskScheduler`, `MemoryTaskDriver`, `TasksPlugin.make`, `TasksPlugin.gateway`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Edge Workers (`triggerCron`), Bun, Node                                 |
+| `conducord/tasks/bullmq`          | `BullMQTaskDriver.layer` (BullMQ v6 `upsertJobScheduler`, optional `bullmq` peer dep)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Bun, Node (Gateway/VPS)                                                 |
+| `conducord/prefix`                | `PrefixPlugin.make`, `PrefixCommand.make`, `PrefixOption`, `PrefixMiddleware`, `PrefixGuards`, `PrefixResponder`, `PrefixInvocation` (`@bot` default + per-server `resolvePrefix`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Bun, Node (Gateway/VPS)                                                 |
+| `conducord/analytics`             | `AnalyticsPlugin.make`, `Analytics` (`track`, `flush`, `currentRun`, `withNoAnalytics`), `AnalyticsEvent` (`define`, `decodeOption`), `AnalyticsDrivers` (`noop`, `console`, `memory`, `callback`, `fanOut`), `AnalyticsPrivacyMode` (`Anonymous`, `Hashed` via Web Crypto HMAC-SHA256, `Identified`), `AnalyticsFlushStrategy` (`Auto`, `PerRequest`, `Buffered`), `AnalyticsHmacSecret`                                                                                                                                                                                                                                                                        | Edge Workers, Bun, Node                                                 |
+| `conducord/observability`         | `Observability.layer` (`environment`, `version`, `minLevel` incl. `"Trace"`), `Observability.emitTelemetry`, `TelemetrySink`, `TelemetryEvent`, `CurrentTelemetryRun`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`, `DEFAULT_REDACT_KEYS`, `redactValue`                                                                                                                                                                                                                                                                                                                                                                    | Edge Workers, Bun, Node                                                 |
+| `conducord` (CLI bin)             | `conducord init`, `conducord dev` (`--hmr`, `--sync-guild`), `conducord generate`, `conducord sync`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Dev / CI (`bun` / Node)                                                 |
 
 ## Quick Start
 
@@ -42,7 +43,7 @@ bunx conducord init my-worker-bot --template worker --yes
 
 `conducord init` scaffolds `package.json`, `tsconfig.json`, `.oxlintrc.json` (with `conducord/lint`), `.vscode/settings.json`, starter `ping` command + `hello` action, template-specific `AGENTS.md`, `.agents/skills/conducord/SKILL.md`, `.env.example`, and runs initial route codegen immediately.
 
-### 1. Define Commands, Guards, Autocomplete, and Typed Actions
+### 1. Define Commands, Ordered Middleware, Co-Located Context Menus, and Typed Actions
 
 Configure `tsconfig.json` for `conducord/ui`:
 
@@ -55,46 +56,67 @@ Configure `tsconfig.json` for `conducord/ui`:
 }
 ```
 
-File-routed modules under `src/routes/bot/commands/` support tree-walking up to 3 levels deep via `_group.ts` metadata files and `Command.bindName` for filename-derived slash commands:
+File-routed modules under `src/routes/bot/commands/` support role-segmented command constructors (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`), tree-walking up to 3 levels deep via `_group.ts` metadata files, and co-located context menus (`export const userMenu` / `export const messageMenu`) lifted to top-level routes by `conducord generate`:
 
-- `src/routes/bot/commands/ping.tsx` -> `/ping`
-- `src/routes/bot/commands/mod/_group.ts` (`CommandGroup.meta(...)`) + `src/routes/bot/commands/mod/wordcount.ts` -> `/mod wordcount`
-- `src/routes/bot/commands/mod/role/_group.ts` (`SubcommandGroup.meta(...)`) + `src/routes/bot/commands/mod/role/add.ts` -> `/mod role add`
+- `src/routes/bot/commands/ping.tsx` (`Command.slash(...)`) -> `/ping`
+- `src/routes/bot/commands/mod/_group.ts` (`CommandGroup.meta(...)`) + `src/routes/bot/commands/mod/wordcount.ts` (`Command.subcommand(...)` + optional `export const messageMenu = Command.messageMenu(...)`) -> `/mod wordcount` + top-level `"Count Words"` message context menu
+- `src/routes/bot/commands/mod/role/_group.ts` (`SubcommandGroup.meta(...)`) + `src/routes/bot/commands/mod/role/add.ts` (`Command.subcommand(...)`) -> `/mod role add`
 
 `src/routes/bot/commands/mod/_group.ts`:
 
 ```ts
-import { CommandGroup, Guards } from "conducord";
+import { Permission } from "effecord/model/permission";
+import { CommandGroup, Guards, Middleware } from "conducord";
 
 export default CommandGroup.meta({
   description: "Moderation commands",
-  defaultMemberPermissions: "ManageRoles",
-  middleware: [Guards.guildOnly(), Guards.requirePermissions(["ManageRoles"])],
+  defaultMemberPermissions: Permission.of("ManageRoles"),
+  registration: "guild",
+  middleware: Middleware.from(Guards.guildOnly()).pipe(
+    Middleware.andThen(Guards.requirePermissions(["ManageRoles"])),
+  ),
 });
 ```
 
 `src/routes/bot/commands/mod/wordcount.ts`:
 
 ```ts
-import { Effect } from "effect";
-import { Command, CommandOption, DeferredResponder } from "conducord";
+import { Effect, Option } from "effect";
+import { interactionGuildId } from "effecord/model/interaction";
+import { Command, CommandOption, DeferredResponder, InitialResponder } from "conducord";
 
-export default Command.make({
+const countWords = (text: string): number => text.trim().split(/\s+/).filter(Boolean).length;
+
+export default Command.subcommand({
   description: "Count words in a message",
   options: {
-    topic: CommandOption.string({ description: "Topic filter", autocomplete: true }),
+    topic: CommandOption.string({ description: "Topic filter", required: true, autocomplete: true }),
   },
   autocomplete: {
     topic: ({ focused }) =>
       Effect.succeed([{ name: `Match: ${focused}`, value: focused || "general" }]),
   },
   ackPolicy: (invocation) =>
-    Effect.succeed(invocation.guildId._tag === "Some" ? "DeferEphemeral" : "Defer"),
+    Effect.succeed(
+      Option.isSome(interactionGuildId(invocation.interaction)) ? "DeferEphemeral" : "Defer",
+    ),
   handler: ({ options }) =>
     Effect.gen(function* () {
       const deferred = yield* DeferredResponder;
-      const words = options.topic.trim().split(/\s+/).filter(Boolean).length;
-      yield* deferred.editReply(`Word count: ${String(words)}`);
+      yield* deferred.editReply(`Word count: ${String(countWords(options.topic))}`);
+    }),
+});
+
+export const messageMenu = Command.messageMenu({
+  name: "Count Words",
+  registration: "guild",
+  handler: ({ invocation }) =>
+    Effect.gen(function* () {
+      const responder = yield* InitialResponder;
+      yield* responder.reply({
+        content: `Word count: ${String(countWords(invocation.targetMessage.content))}`,
+        ephemeral: true,
+      });
     }),
 });
 ```
@@ -120,12 +142,12 @@ export default Action.button({
 `src/routes/bot/commands/ping.tsx`:
 
 ```tsx
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { Command, CommandOption, InitialResponder } from "conducord";
 import { ActionRow, Button, Message, Ui } from "conducord/ui";
 import confirmAction from "../actions/confirm";
 
-export default Command.make({
+export default Command.slash({
   name: "ping",
   description: "Replies with a button",
   options: {
@@ -136,7 +158,7 @@ export default Command.make({
       const responder = yield* InitialResponder;
       const customId = yield* confirmAction.customId(["123456789012345678", 1]);
       const payload = yield* Ui.serialize(
-        <Message content={options.note ?? "Pong!"} ephemeral>
+        <Message content={Option.getOrElse(options.note, () => "Pong!")} ephemeral>
           <ActionRow>
             <Button label="Confirm" customId={customId} />
           </ActionRow>
@@ -150,10 +172,10 @@ export default Command.make({
 
 ### 2. Compose Full-Stack Plugins, App Middleware, and `commandDefaults`
 
-Bundle Discord routes, `Layer.scoped` services, phased middleware, typed RPC groups, and raw HTTP routes in one plugin:
+Bundle Discord routes, `Layer.scoped` services, phased middleware stacks, background `daemons` (`startAfter: "boot" | "ready"`), `ingressInterceptors`, typed RPC groups, and raw HTTP routes in plugins—or attach `rpcGroup`/`rpcGroups`, `rawRoutes`, and `ingressInterceptors` directly on `Conducord.make`. Plugin layers compose left-to-right via `Layer.provideMerge`, allowing later plugins to depend on services from `appLayer` or earlier plugins:
 
 ```ts
-import { Layer, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { Conducord, Middleware, Plugin } from "conducord";
@@ -163,32 +185,35 @@ const HealthRpc = Rpc.make("healthCheck", {
   success: Schema.Struct({ ok: Schema.Boolean }),
 });
 
+const HealthGroup = RpcGroup.make(HealthRpc);
+
 const healthPlugin = Plugin.make({
   name: "health",
-  rpcGroup: {
-    group: RpcGroup.make(HealthRpc),
-    handlers: RpcGroup.make(HealthRpc).toLayer({
-      healthCheck: () => Effect.succeed({ ok: true }),
-    }),
-  },
+  rpcGroup: HealthGroup,
   rawRoutes: [HttpRouter.route("GET", "/healthz", HttpServerResponse.text("ok"))],
-  layer: Layer.empty,
+  layer: HealthGroup.toLayer({
+    healthCheck: () => Effect.succeed({ ok: true }),
+  }),
 });
 
-const app = Conducord.make({
-  routes: botRoutes,
-  plugins: [healthPlugin],
-  middleware: [
+const appMiddleware = Middleware.empty.pipe(
+  Middleware.andThen(
     Middleware.make({
       name: "request-timer",
       phase: "pre-ack",
       scope: "all",
       run: (_invocation, next) => next,
     }),
-  ],
+  ),
+);
+
+const app = Conducord.make({
+  routes: botRoutes,
+  plugins: [healthPlugin],
+  middleware: appMiddleware,
   commandDefaults: {
-    contexts: ["Guild", "BotDM", "PrivateChannel"],
-    integrationTypes: ["GuildInstall", "UserInstall"],
+    contexts: ["guild", "bot-dm", "private-channel"],
+    integrationTypes: ["guild", "user"],
   },
   appLayer: Layer.empty,
 });
@@ -207,7 +232,7 @@ Enable the Effect-native `oxlint` plugin in `.oxlintrc.json`:
 
 ### 4. Run on Cloudflare Workers (HTTP-Only Edge or Unified `HttpEdge.fromApp`)
 
-Use `WorkerHandler.make` for pure Discord interaction Workers, or `HttpEdge.fromApp` to serve Discord interactions, plugin RPC groups, and raw HTTP routes on one shared `Layer.MemoMap`:
+Use `WorkerHandler.make` for pure Discord interaction Workers, or `HttpEdge.fromApp` to serve Discord interactions, plugin/app RPC groups, and raw HTTP routes on one shared `Layer.MemoMap`:
 
 ```ts
 import { Effect, Layer } from "effect";
@@ -254,11 +279,11 @@ const program = Effect.gen(function* () {
 });
 ```
 
-`BotRunner.make` consumes `app.appLayer`, tracks deferred Phase 2 followups inside a scoped `FiberSet` for clean shutdown, computes `runner.requiredGatewayEvents` from registered routes, and emits a structured startup log with registered `commands`, `actions`, `events`, and `shards`.
+`BotRunner.make` consumes `app.appLayer`, provides `ReadinessGate` (completed on the first Gateway `"Ready"` event), runs plugin `daemons` (`startAfter: "boot" | "ready"`), enforces `IngressInterceptor` hooks, drains in-flight deferred Phase 2 followups on shutdown (`shutdownDrainTimeout`), supports decoupled topologies and bounded concurrency (`eventsOnly`, `interactionConcurrency`, `eventConcurrency`, `memoMap`), computes `runner.requiredGatewayEvents` (always including `"Ready"`), and emits a structured startup log with registered `commands`, `actions`, `events`, and `shards`.
 
-### 6. Colocated RPC Edge & Zero-Dep Browser Client
+### 6. Colocated RPC Edge & Zero-Dep Browser / SSR Client
 
-Server (`conducord/http`):
+Server (`conducord/http`) — use `HttpEdge.fromApp` (with optional global `middleware`, `requestLayer`, or `requestContext`) for unified interactions + HTTP/RPC, or `HttpEdge.httpFromApp` to serve app RPC and raw HTTP routes standalone without Discord interaction verification:
 
 ```ts
 import { HttpEdge } from "conducord/http";
@@ -272,7 +297,7 @@ const edge = HttpEdge.fromApp(app, {
 export default { fetch: edge.fetch };
 ```
 
-Non-Effect browser dashboards (`conducord/client`, zero Effect runtime; Effect clients can use `effect/rpc`'s `RpcClient.make` directly):
+Non-Effect browser and SSR dashboards (`conducord/client`, zero Effect runtime; Effect clients can use `effect/rpc`'s `RpcClient.make` directly):
 
 ```ts
 import { Client } from "conducord/client";
@@ -280,9 +305,15 @@ import type { RpcContract } from "./conducord.api.gen";
 
 const api = Client.make<RpcContract>({
   url: "https://api.example.com/api/rpc",
+  credentials: "include",
+  timeoutMs: 5_000,
 });
 
 const result = await api.healthCheck();
+
+// SSR request header forwarding (cookie, authorization, traceparent) & per-call options:
+const ssrApi = Client.fromRequest<RpcContract>(request, { url: "https://api.example.com/api/rpc" });
+const scopedApi = Client.withOptions(ssrApi, { timeoutMs: 2_000, headers: { "x-source": "ssr" } });
 ```
 
 ## CLI
@@ -315,7 +346,7 @@ conducord sync --app ./src/app.ts --global
 
 ## Architecture & Development
 
-See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md), [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md), [`docs/designs/v0.3.0-architecture.md`](./docs/designs/v0.3.0-architecture.md), and [`docs/designs/v0.4.0-architecture.md`](./docs/designs/v0.4.0-architecture.md) for the full design specifications.
+See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md), [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md), [`docs/designs/v0.3.0-architecture.md`](./docs/designs/v0.3.0-architecture.md), [`docs/designs/v0.4.0-architecture.md`](./docs/designs/v0.4.0-architecture.md), [`docs/designs/v0.5.0-architecture.md`](./docs/designs/v0.5.0-architecture.md), and [`docs/designs/analytics-plugin.md`](./docs/designs/analytics-plugin.md) for the full design specifications.
 
 ```bash
 bun run validate

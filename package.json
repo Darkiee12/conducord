@@ -1,6 +1,6 @@
 {
   "name": "conducord",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Effect v4-native, full-stack Discord framework for edge Workers and Bun/Node VPS deployments.",
   "keywords": [
     "bun",
@@ -58,6 +58,10 @@
     "#client": {
       "types": "./dist/client/index.d.ts",
       "default": "./dist/client/index.js"
+    },
+    "#analytics/*": {
+      "types": "./dist/analytics/*.d.ts",
+      "default": "./dist/analytics/*.js"
     },
     "#bot/*": {
       "types": "./dist/bot/*.d.ts",
@@ -142,6 +146,12 @@
       "node": "./dist/observability/index.js",
       "default": "./dist/observability/index.js"
     },
+    "./analytics": {
+      "types": "./dist/analytics/index.d.ts",
+      "workerd": "./dist/analytics/index.js",
+      "node": "./dist/analytics/index.js",
+      "default": "./dist/analytics/index.js"
+    },
     "./cache": {
       "types": "./dist/cache/index.d.ts",
       "workerd": "./dist/cache/index.js",
@@ -188,8 +198,7 @@
     "prepublishOnly": "bun run validate"
   },
   "dependencies": {
-    "effecord": "^0.2.0",
-    "effect-oxlint": "^0.5.1"
+    "effecord": "^0.2.2"
   },
   "devDependencies": {
     "@effect/tsgo": "^0.76.0",
@@ -197,6 +206,7 @@
     "@types/bun": "latest",
     "bullmq": "^6.7.13",
     "effect": "^4.2.0",
+    "effect-oxlint": "^0.5.1",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
@@ -207,6 +217,7 @@
   "peerDependencies": {
     "bullmq": "^5.0.0 || ^6.0.0",
     "effect": "^4.2.0",
+    "effect-oxlint": "^0.5.1",
     "vite": "^7.0.0 || ^8.0.0"
   },
   "peerDependenciesMeta": {
@@ -214,6 +225,9 @@
       "optional": true
     },
     "bullmq": {
+      "optional": true
+    },
+    "effect-oxlint": {
       "optional": true
     }
   },

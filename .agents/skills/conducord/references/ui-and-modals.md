@@ -8,8 +8,9 @@ Prefer static responder helpers inside handlers:
 - `InitialResponder.replyUi(<Message>...</Message>)`
 - `InitialResponder.modalUi(<Modal customId={...} title="...">...</Modal>)`
 - `UpdateResponder.updateUi(<Message>...</Message>)`
-- `DeferredResponder.editReplyUi(<Message>...</Message>)`
-- `FollowupResponder.followupUi(<Message>...</Message>)`
+- `DeferredResponder.editReplyUi(<Message>...</Message>)` (returns `Message`)
+- `FollowupResponder.followupUi(<Message>...</Message>)` (returns `Message`)
+- `FollowupResponder.editFollowupUi(messageId, <Message>...</Message>)` (returns `Message`)
 
 Manual serialization: `Ui.make(<Message>...</Message>)`, `Ui.makeModal(<Modal>...</Modal>)`, `Ui.makeComponent(...)`, `Ui.makeEmbed(...)`, `Ui.makePoll(...)`, `Ui.toEditMessageBody(...)`, `Ui.toEditWebhookMessageBody(...)`.
 

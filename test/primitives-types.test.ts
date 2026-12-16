@@ -1,3 +1,4 @@
+import { MOCK_MESSAGE } from "./helpers/mock-message";
 import { describe, expect, it } from "bun:test";
 import { Context, Data, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -100,8 +101,8 @@ describe("primitives type safety", () => {
     const captured: Array<{ readonly snowflake: string; readonly count: number }> = [];
 
     const adapter: FollowupAdapter = {
-      editReply: () => Effect.void,
-      followup: () => Effect.void,
+      editReply: () => Effect.succeed(MOCK_MESSAGE),
+      followup: () => Effect.succeed(MOCK_MESSAGE),
     };
 
     const action = Action.button({
@@ -160,7 +161,7 @@ describe("primitives type safety", () => {
       run: (_ctx, next) => next.pipe(Effect.provideService(GuildSettings, { locale: "en-US" })),
     });
 
-    const command = Command.make({
+    const command = Command.slash({
       name: "profile",
       description: "Read auth session and guild settings",
       ackPolicy: "Immediate",
@@ -215,10 +216,8 @@ describe("primitives type safety", () => {
       // @ts-expect-error ButtonCustomId cannot be passed to StringSelect
       StringSelect({ customId: buttonId, options: [{ label: "A", value: "a" }] });
 
-      Command.make({
+      Command.userMenu({
         name: "Inspect User",
-        description: "User context menu",
-        triggers: ["user-menu"],
         handler: ({ invocation }) => {
           const username: string = invocation.targetUser.username;
 

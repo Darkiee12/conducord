@@ -287,7 +287,7 @@ describe("conducord dev target detection & spawn spec", () => {
 
 describe("BotRunner.start startup telemetry", () => {
   it("logs structured Conducord bot started telemetry with commands, actions, events, and shards", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Ping",
       handler: () =>
@@ -297,7 +297,7 @@ describe("BotRunner.start startup telemetry", () => {
         }),
     });
 
-    const stats = Command.make({
+    const stats = Command.slash({
       name: "stats",
       description: "Stats",
       handler: () =>

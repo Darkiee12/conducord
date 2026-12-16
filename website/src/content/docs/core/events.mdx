@@ -20,7 +20,7 @@ export default Event.make({
 });
 ```
 
-`BotRunner.make(app)` inspects every registered `Event.make` route (including those contributed by plugins like `conducord/prefix` and `conducord/tasks`) and populates `runner.requiredGatewayEvents` so Effecord only subscribes to the Gateway events your bot actually uses.
+`BotRunner.make(app)` inspects every registered `Event.make` route (including those contributed by plugins like `conducord/prefix` and `conducord/tasks`) and populates `runner.requiredGatewayEvents` (always including `"Ready"` for `ReadinessGate` and `startAfter: "ready"` plugin daemons) so Effecord only subscribes to the Gateway events your bot actually uses.
 
 ## Centralized Error Handling (`onError`)
 

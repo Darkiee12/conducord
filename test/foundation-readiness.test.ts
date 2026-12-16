@@ -35,7 +35,7 @@ describe("foundation readiness: locale, effectful onError, and Worker scheduled(
       readonly guildLocale: Option.Option<string>;
     }> = [];
 
-    const cmd = Command.make({
+    const cmd = Command.slash({
       name: "hello",
       description: "Greet user",
       handler: ({ invocation }) =>
@@ -86,7 +86,7 @@ describe("foundation readiness: locale, effectful onError, and Worker scheduled(
   });
 
   it("supports Effect-returning ErrorFormatter with services and locale context", async () => {
-    const cmd = Command.make({
+    const cmd = Command.slash({
       name: "limited",
       description: "Rate-limited command",
       handler: () => Guards.deny("RATE_LIMITED", "Slow down", { retryAfterMs: 3000 }),
@@ -148,7 +148,7 @@ describe("foundation readiness: locale, effectful onError, and Worker scheduled(
   it("exposes Worker scheduled() hook on WorkerHandler.make and HttpEdge.fromApp when configured", async () => {
     const runs: Array<string> = [];
 
-    const cmd = Command.make({
+    const cmd = Command.slash({
       name: "ping",
       description: "Ping",
       handler: () =>

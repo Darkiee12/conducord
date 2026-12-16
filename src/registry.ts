@@ -7,14 +7,16 @@ import { SlashCommandName } from "#bot/metadata";
 import {
   filterAutocompleteMiddleware,
   partitionMiddlewareByPhase,
+  resolveMiddlewareList,
   runMiddlewareChain,
   type AnyMiddleware,
-  type AutocompleteMiddlewareProvides,
-  type MiddlewareError,
-  type MiddlewareProvides,
-  type MiddlewareRequirements,
-  type MiddlewareTuple,
-  type PreAckMiddlewareProvides,
+  type DisallowRespondersInMiddleware,
+  type MiddlewareInput,
+  type MiddlewareInputAutoProvides,
+  type MiddlewareInputError,
+  type MiddlewareInputPreAckProvides,
+  type MiddlewareInputProvides,
+  type MiddlewareInputRequirements,
 } from "#bot/middleware";
 import type { SlashOptionError } from "#bot/options";
 import type { ActionRouteDefinition } from "#bot/action";
@@ -25,7 +27,7 @@ import type {
   CommandRouteDefinition,
   CommandRouteScope,
   CommandTrigger,
-  LeafCommandRouteDefinition,
+  SubcommandLeafDescriptor,
 } from "#bot/command";
 import type { EventRouteDefinition } from "#bot/event";
 import type {
@@ -76,11 +78,11 @@ export interface RouteRegistry<E = never, R = never> {
 }
 
 export interface RouteRegistryMakeOptions<
-  MwE = never,
-  MwR = never,
-  Mws extends MiddlewareTuple<MwE, MwR> = MiddlewareTuple<MwE, MwR>,
+  MwE = unknown,
+  MwR = unknown,
+  Mws extends MiddlewareInput<MwE, MwR> = MiddlewareInput<MwE, MwR>,
 > {
-  readonly middleware?: Mws & MiddlewareTuple<MwE, MwR>;
+  readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly commandDefaults?: CommandDefaults;
 }
 
@@ -169,9 +171,9 @@ const wrapActionRoute = <E, R, AckR, MwE, MwR>(
   };
 };
 
-const validateLeafInGroup = <E, R, AckR, AutoR>(
+const validateLeafInGroup = (
   path: string,
-  leaf: LeafCommandRouteDefinition<E, R, AckR, AutoR>,
+  leaf: SubcommandLeafDescriptor,
 ): CommandHierarchyError | undefined => {
   if (!isValidSlashCommandName(leaf.name)) {
     return new CommandHierarchyError({
@@ -304,25 +306,34 @@ const validateGuildCommandIntegrations = <E, CombinedR>(
   return undefined;
 };
 
-function makeRouteRegistry<
+export interface InternalRouteRegistryOptions<
+  MwE = unknown,
+  MwR = unknown,
+  Mws extends MiddlewareInput<MwE, MwR> = MiddlewareInput<MwE, MwR>,
+> {
+  readonly middleware?: Mws;
+  readonly commandDefaults?: CommandDefaults;
+}
+
+export function buildRouteRegistry<
   const Routes extends ReadonlyArray<AnyBotRouteElement>,
-  MwE = never,
-  MwR = never,
-  const Mws extends MiddlewareTuple<MwE, MwR> = readonly [],
+  MwE = unknown,
+  MwR = unknown,
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
 >(
   routes: Routes,
-  options?: RouteRegistryMakeOptions<MwE, MwR, Mws>,
+  options?: InternalRouteRegistryOptions<MwE, MwR, Mws>,
 ): Effect.Effect<
   RouteRegistry<
-    BotRouteE<Routes[number]> | MiddlewareError<Mws[number]>,
-    | Exclude<BotRouteR<Routes[number]>, MiddlewareProvides<Mws[number]>>
-    | Exclude<BotRouteAckR<Routes[number]>, PreAckMiddlewareProvides<Mws[number]>>
-    | Exclude<BotRouteAutoR<Routes[number]>, AutocompleteMiddlewareProvides<Mws[number]>>
-    | MiddlewareRequirements<Mws[number]>
+    BotRouteE<Routes[number]> | MiddlewareInputError<Mws>,
+    | Exclude<BotRouteR<Routes[number]>, MiddlewareInputProvides<Mws>>
+    | Exclude<BotRouteAckR<Routes[number]>, MiddlewareInputPreAckProvides<Mws>>
+    | Exclude<BotRouteAutoR<Routes[number]>, MiddlewareInputAutoProvides<Mws>>
+    | MiddlewareInputRequirements<Mws>
   >,
   RouteCollisionError | CommandHierarchyError
 >;
-function makeRouteRegistry<
+export function buildRouteRegistry<
   E = never,
   R = never,
   AckR = never,
@@ -331,14 +342,13 @@ function makeRouteRegistry<
   MwR = never,
 >(
   routes: ReadonlyArray<AnyBotRoute<E, R, AckR, AutoR>>,
-  options?: RouteRegistryMakeOptions<MwE, MwR>,
+  options?: InternalRouteRegistryOptions<MwE, MwR>,
 ): Effect.Effect<
   RouteRegistry<E | MwE, R | AckR | AutoR | MwR>,
   RouteCollisionError | CommandHierarchyError
 > {
   return Effect.gen(function* () {
-    const globalMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> =
-      options?.middleware ?? [];
+    const globalMiddleware = resolveMiddlewareList(options?.middleware);
 
     const partitionedGlobal = partitionMiddlewareByPhase(globalMiddleware);
     const globalAuto = filterAutocompleteMiddleware(globalMiddleware);
@@ -534,6 +544,27 @@ function makeRouteRegistry<
       requiredGatewayEvents,
     };
   });
+}
+
+function makeRouteRegistry<
+  const Routes extends ReadonlyArray<AnyBotRouteElement>,
+  MwE = unknown,
+  MwR = unknown,
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+>(
+  routes: Routes,
+  options?: RouteRegistryMakeOptions<MwE, MwR, Mws>,
+): Effect.Effect<
+  RouteRegistry<
+    BotRouteE<Routes[number]> | MiddlewareInputError<Mws>,
+    | Exclude<BotRouteR<Routes[number]>, MiddlewareInputProvides<Mws>>
+    | Exclude<BotRouteAckR<Routes[number]>, MiddlewareInputPreAckProvides<Mws>>
+    | Exclude<BotRouteAutoR<Routes[number]>, MiddlewareInputAutoProvides<Mws>>
+    | MiddlewareInputRequirements<Mws>
+  >,
+  RouteCollisionError | CommandHierarchyError
+> {
+  return buildRouteRegistry<Routes, MwE, MwR, Mws>(routes, options);
 }
 
 export const RouteRegistry = {

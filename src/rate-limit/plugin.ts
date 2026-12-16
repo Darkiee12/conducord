@@ -52,6 +52,9 @@ export const RateLimitPlugin = {
       readonly autoMwProvides: never;
       readonly httpE: never;
       readonly httpR: never;
+      readonly daemonE: never;
+      readonly daemonR: never;
+      readonly ingressR: never;
     }
   > => {
     const name = options?.name ?? DEFAULT_RATE_LIMIT_PLUGIN_NAME;
@@ -91,6 +94,9 @@ export const RateLimitPlugin = {
       readonly autoMwProvides: never;
       readonly httpE: never;
       readonly httpR: never;
+      readonly daemonE: never;
+      readonly daemonR: never;
+      readonly ingressR: never;
     }
   > => {
     const name = options.name ?? DEFAULT_RATE_LIMIT_PLUGIN_NAME;
@@ -130,6 +136,9 @@ export const RateLimitPlugin = {
       readonly autoMwProvides: never;
       readonly httpE: never;
       readonly httpR: never;
+      readonly daemonE: never;
+      readonly daemonR: never;
+      readonly ingressR: never;
     }
   > => {
     const name = options.name ?? DEFAULT_RATE_LIMIT_PLUGIN_NAME;

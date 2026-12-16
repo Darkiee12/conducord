@@ -19,12 +19,16 @@ Notes:
 - Always invoke oxlint through `bun run --bun effect-tsgo oxlint --type-aware -c .oxlintrc.json src test`. Raw `npx oxlint` will fail on the `effecttsgo` plugin.
 - Format with `npx oxfmt --write src test`.
 
-## Coding Standards
+## Coding Standards (Conducord TypeScript & Effect v4 Style)
 
 - **Zero comments in `src/`**: no `//`, `/* */`, or JSDoc comments in production source files.
+- **Closed literal enums via `Schema.Literals`**: always define closed string/literal enums with `export const Foo = Schema.Literals(["a", "b"]); export type Foo = typeof Foo.Type;` (matching `MiddlewarePhase`, `MiddlewareScope`, `CommandRegistration`, `PluginDaemonStartPhase`) instead of raw string unions.
+- **No `undefined` for domain semantics; zero runtime duck-typing**: never include `undefined` in value unions (such as log annotation values) or use `undefined` to encode a hidden default behavior. Model optional domain state with `Option.Option<T>`, empty maps with `{}` (checked via `EffectRecord.isEmptyRecord`), and multi-variant payloads with `Data.TaggedEnum` so callers never trigger `"key" in obj` or ad-hoc runtime type guards.
+- **Namespace-first APIs & converters**: prefer namespace-scoped constructors and converters (`IngressDecision.allow`, `IngressDenyResponse.toInitialPayload`, `DispatchResult.immediate`, `BotRunner.make`, `WorkerHandler.make`) over free `to*` helper functions.
+- **Flat `Effect.gen` over nested `flatMap` chains**: use `Effect.gen(function* () { ... })` with early returns instead of nested `.pipe(Effect.flatMap(...))` + ternary pyramids. For exhaustive tagged-union branching, use `Enum.$match` or `Match.value(...).pipe(Match.tagsExhaustive(...))`.
 - **Effect v4 idioms**: prefer `Data.TaggedEnum`, `Match.valueTags` / `Match.discriminatorsExhaustive`, `Record as EffectRecord`, `Struct.Mutable<T>`, `Option.*`, `Predicate.*`, and `Schema.*`.
-- **No unsafe escape hatches**: no `any`, `as` casts, non-null assertions (`!`), or `Object.fromEntries`.
-- **Minimal types**: avoid classic TypeScript function overloads unless genuinely needed for conditional return types, and avoid unnecessary wrapper types.
+- **No unsafe escape hatches**: no `any`, `as` casts (except `as const`), non-null assertions (`!`), `console.*`, or `Object.fromEntries`.
+- **Minimal types**: avoid classic TypeScript function overloads unless genuinely needed for conditional return types, and avoid unnecessary wrapper types or type gymnastics that obscure domain logic.
 - **Bundle isolation**: keep `src/client/` zero-Effect and within the browser bundle budget enforced by `test/bundle-isolation.test.ts`. Any browser-shared subpath (such as a pure UI renderer) must also avoid Node and Effect runtime imports.
 
 ## Parallel Feature Branch Guidelines

@@ -1,6 +1,6 @@
 ---
 title: Responders & AckPolicy
-description: Understand compile-time AckPolicy responder enforcement, replyUi/updateUi helpers, and AllowedMentionsPolicy.
+description: Understand compile-time AckPolicy responder enforcement, followup methods, replyUi/updateUi helpers, and AllowedMentionsPolicy.
 ---
 
 Discord requires every interaction to be acknowledged within 3 seconds. Conducord models this with `ackPolicy` and statically enforces which responder services your handler may yield.
@@ -9,42 +9,91 @@ Discord requires every interaction to be acknowledged within 3 seconds. Conducor
 
 | `ackPolicy` | When to Use | Available Responders |
 | --- | --- | --- |
-| `"Immediate"` | Fast replies (< 3s) or opening a `<Modal>` | `InitialResponder` (`reply`, `modal`), `UpdateResponder` (`update`, on component or component-triggered modals), `FollowupResponder` (`followup`) |
-| `"Defer"` | Slow work (> 3s) with a public reply | `DeferredResponder` (`editReply`), `FollowupResponder` (`followup`) |
-| `"DeferEphemeral"` | Slow work (> 3s) with an ephemeral reply | `DeferredResponder` (`editReply`), `FollowupResponder` (`followup`) |
-| `"DeferUpdate"` | Slow component updates (default for `Action.button` / `Action.select`) | `DeferredResponder` (`editReply`), `FollowupResponder` (`followup`) |
+| `"Immediate"` | Fast replies (< 3s) or opening a `<Modal>` | `InitialResponder` (`reply`, `modal`), `UpdateResponder` (`update`, on component or component-triggered modals), `FollowupResponder` (`followup`, `getFollowup`, `editFollowup`, `deleteFollowup`) |
+| `"Defer"` | Slow work (> 3s) with a public reply | `DeferredResponder` (`editReply`, `deleteReply`, `getOriginal`), `FollowupResponder` (`followup`, `getFollowup`, `editFollowup`, `deleteFollowup`) |
+| `"DeferEphemeral"` | Slow work (> 3s) with an ephemeral reply | `DeferredResponder` (`editReply`, `deleteReply`, `getOriginal`), `FollowupResponder` (`followup`, `getFollowup`, `editFollowup`, `deleteFollowup`) |
+| `"DeferUpdate"` | Slow component updates (default for `Action.button` / `Action.select`) | `DeferredResponder` (`editReply`, `deleteReply`, `getOriginal`), `FollowupResponder` (`followup`, `getFollowup`, `editFollowup`, `deleteFollowup`) |
 
 ### Default `ackPolicy` Values
 
-- `Command.make`: `"Immediate"`
+- `Command.slash` / `Command.subcommand` / `Command.userMenu` / `Command.messageMenu`: `"Immediate"`
 - `Action.button` / `Action.select`: `"DeferUpdate"`
 - `Action.modal`: `"DeferEphemeral"`
 
 ### Dynamic `ackPolicy`
 
-`Command.make` accepts a function `(invocation) => Effect.Effect<AckPolicy, E, AckR>` evaluated after `"pre-ack"` middleware completes:
+All `Command.*` and `Action.*` constructors accept a function `(invocation) => Effect.Effect<AckPolicy, E, AckR>` evaluated after `"pre-ack"` middleware completes:
 
 ```ts
+import { Effect, Option } from "effect";
+import { interactionGuildId } from "effecord/model/interaction";
+
+// Inside Command.* / Action.*:
 ackPolicy: (invocation) =>
-  Effect.succeed(invocation.guildId._tag === "Some" ? "DeferEphemeral" : "Defer"),
+  Effect.succeed(
+    Option.isSome(interactionGuildId(invocation.interaction)) ? "DeferEphemeral" : "Defer",
+  ),
+```
+
+## Deferred & Followup Methods
+
+`DeferredResponder` and `FollowupResponder` expose the full Discord interaction webhook lifecycle and return typed `Message` values (matching `effecord/interactions`) wherever Discord returns a message object:
+
+| Service | Member | Return Type |
+| --- | --- | --- |
+| `DeferredResponder` | `editReply(payload, options?)` | `Effect<Message, ResponderError>` |
+| `DeferredResponder` | `deleteReply` *(lazy `Effect` property)* | `Effect<void, ResponderError>` |
+| `DeferredResponder` | `getOriginal(options?)` | `Effect<Message, ResponderError>` |
+| `FollowupResponder` | `followup(payload, options?)` | `Effect<Message, ResponderError>` |
+| `FollowupResponder` | `getFollowup(messageId, options?)` | `Effect<Message, ResponderError>` |
+| `FollowupResponder` | `editFollowup(messageId, payload, options?)` | `Effect<Message, ResponderError>` |
+| `FollowupResponder` | `deleteFollowup(messageId, options?)` | `Effect<void, ResponderError>` |
+
+Note that `deferred.deleteReply` is a lazy `Effect` property rather than a zero-arg function — yield it directly (`yield* deferred.deleteReply`).
+
+```tsx
+import { Effect } from "effect";
+import { Command, DeferredResponder, FollowupResponder } from "conducord";
+import { Message } from "conducord/ui";
+
+export default Command.slash({
+  description: "Post and update a followup message",
+  ackPolicy: "DeferEphemeral",
+  handler: () =>
+    Effect.gen(function* () {
+      const deferred = yield* DeferredResponder;
+      const followup = yield* FollowupResponder;
+
+      const sent = yield* followup.followup("Working on it...");
+      const fetched = yield* followup.getFollowup(sent.id);
+
+      yield* FollowupResponder.editFollowupUi(
+        fetched.id,
+        <Message content="Done!" />,
+      );
+
+      // Clean up the original deferred placeholder
+      yield* deferred.deleteReply;
+    }),
+});
 ```
 
 ## JSX UI Responder Helpers
 
 Every responder exposes static `*Ui` methods that serialize a `conducord/ui` JSX tree and send it in one step (and are checked statically by the `conducord/valid-responder-root` lint rule):
 
-- `InitialResponder.replyUi(<Message>...</Message>)`
-- `InitialResponder.modalUi(<Modal>...</Modal>)`
-- `DeferredResponder.editReplyUi(<Message>...</Message>)`
-- `UpdateResponder.updateUi(<Message>...</Message>)`
-- `FollowupResponder.followupUi(<Message>...</Message>)`
+- `InitialResponder.replyUi(<Message>...</Message>)` (`Effect<void, ...>`)
+- `InitialResponder.modalUi(<Modal>...</Modal>)` (`Effect<void, ...>`)
+- `DeferredResponder.editReplyUi(<Message>...</Message>, options?)` (`Effect<Message, ...>`)
+- `UpdateResponder.updateUi(<Message>...</Message>)` (`Effect<void, ...>`)
+- `FollowupResponder.followupUi(<Message>...</Message>, options?)` (`Effect<Message, ...>`)
+- `FollowupResponder.editFollowupUi(messageId, <Message>...</Message>, options?)` (`Effect<Message, ...>`)
 
 ```tsx
-import { Effect } from "effect";
 import { Command, InitialResponder } from "conducord";
 import { Message } from "conducord/ui";
 
-export default Command.make({
+export default Command.slash({
   description: "Greet the user",
   handler: () =>
     InitialResponder.replyUi(<Message content="Hello from Conducord!" ephemeral />),

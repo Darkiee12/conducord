@@ -9,33 +9,15 @@ import {
 } from "effecord/model/interaction";
 import type { PermissionFlags } from "effecord/model/permission";
 import type { CreateApplicationCommandBody } from "effecord/rest";
-import {
-  encodeIntegrationTypes,
-  encodeInteractionContexts,
-  type ConducordTypeError,
-  type IntegrationTypeInput,
-} from "#bot/metadata";
+import { encodeIntegrationTypes, encodeInteractionContexts } from "#bot/metadata";
 import type { CompiledCommandOptions } from "#bot/options";
 import type { CommandTrigger, TriggerTuple } from "./triggers.ts";
 import {
   DefaultMemberPermissionsPolicy,
   type CommandDefaults,
   type CommandMetadataInput,
-  type CommandRegistration,
-  type CommandRouteScope,
   type NormalizedCommandMetadata,
 } from "./types.ts";
-
-export type ValidRegistrationForIntegrationTypes<
-  IntegrationTypes extends ReadonlyArray<IntegrationTypeInput> | undefined,
-  Registration extends CommandRegistration | undefined,
-> = [Registration] extends ["guild"]
-  ? [IntegrationTypes] extends [ReadonlyArray<infer Item>]
-    ? Extract<Item, typeof ApplicationIntegrationType.enums.UserInstall | "user"> extends never
-      ? Registration
-      : ConducordTypeError<"Guild registration ('guild') cannot be combined with UserInstall ('user') integrationTypes">
-    : Registration
-  : Registration;
 
 const toDefaultMemberPermissionsPolicy = (
   value: PermissionFlags | null | undefined,
@@ -72,15 +54,6 @@ export const hasTopLevelOnlyMetadata = (metadata: NormalizedCommandMetadata): bo
   !Predicate.isTagged(metadata.defaultMemberPermissions, "Inherit") ||
   Option.isSome(metadata.nsfw) ||
   Option.isSome(metadata.registration);
-
-export const deriveCommandRouteScope = (
-  triggers: TriggerTuple,
-  metadata: NormalizedCommandMetadata,
-): CommandRouteScope => {
-  const isSlashOnly = triggers.length === 1 && triggers[0] === "slash";
-
-  return isSlashOnly && !hasTopLevelOnlyMetadata(metadata) ? "leaf" : "top-level";
-};
 
 export interface MutableCommandBodyCommon {
   integrationTypes?: ReadonlyArray<ApplicationIntegrationType>;

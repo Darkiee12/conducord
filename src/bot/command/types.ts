@@ -26,6 +26,10 @@ import type { InvocationForTriggers, TriggerTuple } from "./triggers.ts";
 export const CommandGroupMetaTypeId: unique symbol = Symbol.for("conducord/CommandGroupMeta");
 export const SubcommandGroupMetaTypeId: unique symbol = Symbol.for("conducord/SubcommandGroupMeta");
 
+export const SubcommandGroupLeavesSymbol: unique symbol = Symbol.for(
+  "conducord/SubcommandGroupLeaves",
+);
+
 export const CommandRegistration = Schema.Literals(["global", "guild"]);
 
 export type CommandRegistration = typeof CommandRegistration.Type;
@@ -33,6 +37,44 @@ export type CommandRegistration = typeof CommandRegistration.Type;
 export const CommandRouteScope = Schema.Literals(["leaf", "top-level"]);
 
 export type CommandRouteScope = typeof CommandRouteScope.Type;
+
+export type GuildOnlyIntegrationTypeInput =
+  | typeof ApplicationIntegrationType.enums.GuildInstall
+  | "guild";
+
+export type RegistrationConfig =
+  | {
+      readonly registration?: "global" | undefined;
+      readonly integrationTypes?: ReadonlyArray<IntegrationTypeInput> | undefined;
+    }
+  | {
+      readonly registration: "guild";
+      readonly integrationTypes?: ReadonlyArray<GuildOnlyIntegrationTypeInput> | undefined;
+    };
+
+export type SlashInvocationValue = Extract<Invocation, { readonly _tag: "SlashInvocation" }>;
+
+export type UserMenuInvocationValue = Extract<Invocation, { readonly _tag: "UserMenuInvocation" }>;
+
+export type MessageMenuInvocationValue = Extract<
+  Invocation,
+  { readonly _tag: "MessageMenuInvocation" }
+>;
+
+export interface SlashCommandHandlerContext<
+  Opts extends CommandOptionsSchema = CommandOptionsSchema,
+> {
+  readonly invocation: SlashInvocationValue;
+  readonly options: InferCommandOptions<Opts>;
+}
+
+export interface UserMenuHandlerContext {
+  readonly invocation: UserMenuInvocationValue;
+}
+
+export interface MessageMenuHandlerContext {
+  readonly invocation: MessageMenuInvocationValue;
+}
 
 export interface CommandHandlerContext<
   Opts extends CommandOptionsSchema = CommandOptionsSchema,
@@ -86,9 +128,13 @@ export interface CommandLocalizationMetadata {
   readonly descriptionLocalizations?: LocalizationMap;
 }
 
-export interface CommandTopLevelMetadata extends CommandDefaults, CommandLocalizationMetadata {
-  readonly registration?: CommandRegistration;
-}
+export type CommandTopLevelMetadata = Omit<CommandDefaults, "integrationTypes"> &
+  CommandLocalizationMetadata &
+  RegistrationConfig;
+
+export type ContextMenuTopLevelMetadata = Omit<CommandDefaults, "integrationTypes"> & {
+  readonly nameLocalizations?: LocalizationMap;
+} & RegistrationConfig;
 
 export interface NormalizedCommandMetadata {
   readonly integrationTypes: Option.Option<ReadonlyArray<ApplicationIntegrationType>>;
@@ -100,9 +146,15 @@ export interface NormalizedCommandMetadata {
   readonly descriptionLocalizations: Option.Option<LocalizationMap>;
 }
 
-export type CommandMetadataInput = {
-  readonly [K in keyof CommandTopLevelMetadata]?: CommandTopLevelMetadata[K] | undefined;
-};
+export interface CommandMetadataInput {
+  readonly integrationTypes?: ReadonlyArray<IntegrationTypeInput> | undefined;
+  readonly contexts?: ReadonlyArray<InteractionContextInput> | undefined;
+  readonly defaultMemberPermissions?: PermissionFlags | null | undefined;
+  readonly nsfw?: boolean | undefined;
+  readonly registration?: CommandRegistration | undefined;
+  readonly nameLocalizations?: LocalizationMap | undefined;
+  readonly descriptionLocalizations?: LocalizationMap | undefined;
+}
 
 export interface CommandRouteDefinition<
   out E = never,
@@ -110,12 +162,13 @@ export interface CommandRouteDefinition<
   out AckR = never,
   out Scope extends CommandRouteScope = CommandRouteScope,
   out AutoR = never,
+  out Triggers extends TriggerTuple = TriggerTuple,
 > {
   readonly kind: "CommandRoute";
   readonly scope: Scope;
   readonly name: string;
   readonly description: string;
-  readonly triggers: TriggerTuple;
+  readonly triggers: Triggers;
   readonly hasTopLevelMetadata: boolean;
   readonly registration: CommandRegistration;
   readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
@@ -149,7 +202,22 @@ export type TopLevelCommandRouteDefinition<
   R = never,
   AckR = never,
   AutoR = never,
-> = CommandRouteDefinition<E, R, AckR, "top-level", AutoR>;
+  Triggers extends TriggerTuple = TriggerTuple,
+> = CommandRouteDefinition<E, R, AckR, "top-level", AutoR, Triggers>;
+
+export type UserMenuCommandRouteDefinition<
+  E = never,
+  R = never,
+  AckR = never,
+  AutoR = never,
+> = TopLevelCommandRouteDefinition<E, R, AckR, AutoR, readonly ["user-menu"]>;
+
+export type MessageMenuCommandRouteDefinition<
+  E = never,
+  R = never,
+  AckR = never,
+  AutoR = never,
+> = TopLevelCommandRouteDefinition<E, R, AckR, AutoR, readonly ["message-menu"]>;
 
 export interface UnboundCommandRouteDefinition<
   out E = never,
@@ -164,6 +232,23 @@ export interface UnboundCommandRouteDefinition<
   readonly bind: (name: string) => CommandRouteDefinition<E, R, AckR, Scope, AutoR>;
 }
 
+export interface SubcommandLeafDescriptor {
+  readonly kind: "Subcommand";
+  readonly name: string;
+  readonly description: string;
+  readonly triggers: TriggerTuple;
+  readonly hasTopLevelMetadata: boolean;
+}
+
+export interface SubcommandGroupDescriptor {
+  readonly kind: "SubcommandGroup";
+  readonly name: string;
+  readonly description: string;
+  readonly subcommands: ReadonlyArray<SubcommandLeafDescriptor>;
+}
+
+export type CommandGroupChildDescriptor = SubcommandLeafDescriptor | SubcommandGroupDescriptor;
+
 interface GroupMetaBase<out MwE = never, out MwR = never> {
   readonly description: string;
   readonly metadata: NormalizedCommandMetadata;
@@ -172,10 +257,18 @@ interface GroupMetaBase<out MwE = never, out MwR = never> {
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
 }
 
-interface GroupMetaProvidesWitness<PreMwProvides, PostMwProvides, AutoMwProvides> {
+interface GroupMetaProvidesWitness<
+  PreMwProvides,
+  PostMwProvides,
+  AutoMwProvides,
+  PreMwR = never,
+  AutoMwR = never,
+> {
   readonly preMwProvides?: (value: PreMwProvides) => PreMwProvides;
   readonly postMwProvides?: (value: PostMwProvides) => PostMwProvides;
   readonly autoMwProvides?: (value: AutoMwProvides) => AutoMwProvides;
+  readonly preMwR?: () => PreMwR;
+  readonly autoMwR?: () => AutoMwR;
 }
 
 export interface CommandGroupMeta<
@@ -184,11 +277,15 @@ export interface CommandGroupMeta<
   PreMwProvides = never,
   PostMwProvides = never,
   AutoMwProvides = never,
+  out PreMwR = MwR,
+  out AutoMwR = MwR,
 > extends GroupMetaBase<MwE, MwR> {
   readonly [CommandGroupMetaTypeId]: GroupMetaProvidesWitness<
     PreMwProvides,
     PostMwProvides,
-    AutoMwProvides
+    AutoMwProvides,
+    PreMwR,
+    AutoMwR
   >;
   readonly kind: "CommandGroupMeta";
 }
@@ -199,11 +296,15 @@ export interface SubcommandGroupMeta<
   PreMwProvides = never,
   PostMwProvides = never,
   AutoMwProvides = never,
+  out PreMwR = MwR,
+  out AutoMwR = MwR,
 > extends GroupMetaBase<MwE, MwR> {
   readonly [SubcommandGroupMetaTypeId]: GroupMetaProvidesWitness<
     PreMwProvides,
     PostMwProvides,
-    AutoMwProvides
+    AutoMwProvides,
+    PreMwR,
+    AutoMwR
   >;
   readonly kind: "SubcommandGroupMeta";
 }
@@ -221,7 +322,10 @@ export interface SubcommandGroupDefinition<
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;
-  readonly subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR, AutoR>>;
+  readonly subcommands: ReadonlyArray<SubcommandLeafDescriptor>;
+  readonly [SubcommandGroupLeavesSymbol]: ReadonlyArray<
+    LeafCommandRouteDefinition<E, R, AckR, AutoR>
+  >;
   readonly toSubcommandGroupOption: () => ApplicationCommandOption;
 }
 
@@ -232,7 +336,8 @@ export interface ResolvedSubcommandLeaf<
   out AutoR = never,
 > {
   readonly routeKey: string;
-  readonly leaf: LeafCommandRouteDefinition<E, R, AckR, AutoR>;
+  readonly name: string;
+  readonly description: string;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;
@@ -262,9 +367,7 @@ export interface CommandGroupRouteDefinition<
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;
-  readonly children: ReadonlyArray<
-    LeafCommandRouteDefinition<E, R, AckR, AutoR> | SubcommandGroupDefinition<E, R, AckR, AutoR>
-  >;
+  readonly children: ReadonlyArray<CommandGroupChildDescriptor>;
   readonly toCreateApplicationCommandBodies: (
     defaults?: Option.Option<CommandDefaults>,
   ) => ReadonlyArray<CreateApplicationCommandBody>;

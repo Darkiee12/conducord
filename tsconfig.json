@@ -31,6 +31,9 @@
       "#client": [
         "./src/client/index.ts"
       ],
+      "#analytics/*": [
+        "./src/analytics/*.ts"
+      ],
       "#bot/*": [
         "./src/bot/*.ts"
       ],

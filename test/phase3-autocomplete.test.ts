@@ -117,7 +117,7 @@ class AutocompleteBoomError extends Data.TaggedError("AutocompleteBoomError")<{
 
 describe("Phase 3: Typed Autocomplete Interactions", () => {
   it("compiles autocomplete: true into application command options and dispatches top-level autocomplete", async () => {
-    const search = Command.make({
+    const search = Command.slash({
       name: "search",
       description: "Search docs",
       options: {
@@ -170,7 +170,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
   });
 
   it("dispatches depth-2 and depth-3 subcommand autocomplete with route keys and subcommand metadata", async () => {
-    const depth2Leaf = Command.make({
+    const depth2Leaf = Command.subcommand({
       name: "find",
       description: "Find an item",
       options: {
@@ -193,7 +193,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
         }),
     });
 
-    const depth3Leaf = Command.make({
+    const depth3Leaf = Command.subcommand({
       name: "add",
       description: "Add a role",
       options: {
@@ -280,7 +280,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
       readonly countPresent: boolean;
     }> = [];
 
-    const calc = Command.make({
+    const calc = Command.slash({
       name: "calc",
       description: "Numeric autocomplete",
       options: {
@@ -385,7 +385,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
         }).pipe(Effect.andThen(next)),
     });
 
-    const lookup = Command.make({
+    const lookup = Command.slash({
       name: "lookup",
       description: "Lookup tenant item",
       options: {
@@ -449,7 +449,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
         next.pipe(Effect.provideService(TenantConfig, { prefix: "plugin" })),
     });
 
-    const pluginCmd = Command.make({
+    const pluginCmd = Command.slash({
       name: "pfind",
       description: "Plugin autocomplete",
       options: {
@@ -510,7 +510,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
     const longName = "N".repeat(140);
     const longValue = "V".repeat(130);
 
-    const noisyString = Command.make({
+    const noisyString = Command.slash({
       name: "noisy",
       description: "Noisy string autocomplete",
       options: {
@@ -535,7 +535,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
         }),
     });
 
-    const noisyNumber = Command.make({
+    const noisyNumber = Command.slash({
       name: "noisynum",
       description: "Noisy numeric autocomplete",
       options: {
@@ -596,7 +596,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
   });
 
   it("gracefully returns empty choices on typed error, defect, timeout, or unknown route", async () => {
-    const failing = Command.make({
+    const failing = Command.slash({
       name: "failauto",
       description: "Failing autocomplete",
       options: {
@@ -613,7 +613,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
         }),
     });
 
-    const defecting = Command.make({
+    const defecting = Command.slash({
       name: "defectauto",
       description: "Defecting autocomplete",
       options: {
@@ -630,7 +630,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
         }),
     });
 
-    const slow = Command.make({
+    const slow = Command.slash({
       name: "slowauto",
       description: "Slow autocomplete",
       options: {
@@ -708,7 +708,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
     });
 
     // @ts-expect-error autocomplete handlers are required when an option sets autocomplete: true
-    Command.make({
+    Command.slash({
       name: "missingauto",
       description: "Missing autocomplete map",
       options: {
@@ -717,7 +717,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
       handler: () => Effect.void,
     });
 
-    Command.make({
+    Command.slash({
       name: "partialauto",
       description: "Missing one autocomplete key",
       options: {
@@ -731,7 +731,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
       handler: () => Effect.void,
     });
 
-    Command.make({
+    Command.slash({
       name: "extraauto",
       description: "Unexpected autocomplete map",
       options: {
@@ -750,7 +750,7 @@ describe("Phase 3: Typed Autocomplete Interactions", () => {
         next.pipe(Effect.provideService(TenantConfig, { prefix: "exec" })),
     });
 
-    const needsTenantInAutocomplete = Command.make({
+    const needsTenantInAutocomplete = Command.slash({
       name: "scopedcheck",
       description: "Autocomplete needs TenantConfig",
       options: {

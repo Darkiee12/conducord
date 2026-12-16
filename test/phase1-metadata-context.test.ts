@@ -49,7 +49,7 @@ class RequestTag extends Context.Service<RequestTag, { readonly label: string }>
 
 describe("Phase 1 command metadata, commandDefaults, app middleware, and Invocation context", () => {
   it("merges commandDefaults, honors explicit null override on defaultMemberPermissions, and emits localizations", async () => {
-    const inheritedCommand = Command.make({
+    const inheritedCommand = Command.slash({
       name: "convert",
       description: "Convert units",
       nameLocalizations: { vi: "chuyen-doi" },
@@ -65,7 +65,7 @@ describe("Phase 1 command metadata, commandDefaults, app middleware, and Invocat
       handler: () => Effect.void,
     });
 
-    const overriddenCommand = Command.make({
+    const overriddenCommand = Command.slash({
       name: "mod",
       description: "Guild-only moderation command",
       integrationTypes: [ApplicationIntegrationType.enums.GuildInstall],
@@ -132,7 +132,7 @@ describe("Phase 1 command metadata, commandDefaults, app middleware, and Invocat
     let observedContext: Option.Option<InteractionContextType> = Option.none();
     let hasGuildOwner = false;
 
-    const inspectCommand = Command.make({
+    const inspectCommand = Command.slash({
       name: "inspect",
       description: "Inspect invocation install context",
       ackPolicy: "Immediate",
@@ -188,7 +188,7 @@ describe("Phase 1 command metadata, commandDefaults, app middleware, and Invocat
         }),
     });
 
-    const guardedCommand = Command.make({
+    const guardedCommand = Command.slash({
       name: "guarded",
       description: "Command requiring app middleware service and failing precondition",
       ackPolicy: "Immediate",
@@ -250,7 +250,7 @@ describe("Phase 1 command metadata, commandDefaults, app middleware, and Invocat
   });
 
   it("encodes string-literal integrationTypes and contexts in Command.make and commandDefaults", async () => {
-    const cmd = Command.make({
+    const cmd = Command.slash({
       name: "hybrid",
       description: "Hybrid string metadata",
       integrationTypes: ["guild", "user"],

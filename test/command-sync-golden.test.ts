@@ -16,7 +16,7 @@ import {
 
 describe("CommandSync golden payload snapshot", () => {
   it("produces deterministic Discord application command payloads across slash, groups, context menus, and registrations", async () => {
-    const ping = Command.make({
+    const ping = Command.slash({
       name: "ping",
       description: "Check bot latency",
       nsfw: false,
@@ -31,24 +31,20 @@ describe("CommandSync golden payload snapshot", () => {
       handler: () => Effect.void,
     });
 
-    const inspectUser = Command.make({
+    const inspectUser = Command.userMenu({
       name: "Inspect User",
-      description: "Ignored on user context menus",
-      triggers: ["user-menu"],
       contexts: ["guild"],
       integrationTypes: ["guild"],
       registration: "guild",
       handler: () => Effect.void,
     });
 
-    const quoteMessage = Command.make({
+    const quoteMessage = Command.messageMenu({
       name: "Quote Message",
-      description: "Ignored on message context menus",
-      triggers: ["message-menu"],
       handler: () => Effect.void,
     });
 
-    const ban = Command.make({
+    const ban = Command.subcommand({
       name: "ban",
       description: "Ban a guild member",
       options: {
@@ -64,7 +60,7 @@ describe("CommandSync golden payload snapshot", () => {
       handler: () => Effect.void,
     });
 
-    const addRole = Command.make({
+    const addRole = Command.subcommand({
       name: "add",
       description: "Add a role",
       handler: () => Effect.void,
@@ -160,5 +156,11 @@ describe("CommandSync golden payload snapshot", () => {
         integrationTypes: [ApplicationIntegrationType.enums.GuildInstall],
       },
     ]);
+
+    const guildBodies = registry.toApplicationCommands((entry) => entry.registration === "guild");
+    const globalBodies = registry.toApplicationCommands((entry) => entry.registration === "global");
+
+    expect(guildBodies.map((body) => body.name)).toEqual(["Inspect User", "mod"]);
+    expect(globalBodies.map((body) => body.name)).toEqual(["ping", "Quote Message"]);
   });
 });

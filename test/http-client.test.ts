@@ -303,4 +303,139 @@ describe("Phase 4 conducord/http + conducord/client", () => {
       await edge.dispose();
     }
   });
+
+  it("enforces JSON-RPC 2.0 Section 5 response validation and strict error handling", async () => {
+    const makeMockClient = (responseJson: string) =>
+      Client.make<TestRpcContract>({
+        url: "https://dashboard.local/api/rpc",
+        fetch: () => Promise.resolve(new Response(responseJson, { status: 200 })),
+      });
+
+    const voidNullResult = await makeMockClient(
+      JSON.stringify({ jsonrpc: "2.0", id: "1", result: null }),
+    ).health.crash();
+
+    expect(voidNullResult.ok).toBe(true);
+
+    if (voidNullResult.ok) {
+      expect(voidNullResult.value).toBeNull();
+    }
+
+    const strictErrorResult = await makeMockClient(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "1",
+        error: { code: -32601, message: "Method not found" },
+      }),
+    ).health.ping();
+
+    expect(strictErrorResult).toEqual({
+      ok: false,
+      error: { kind: "RpcProtocolError", code: -32601, message: "Method not found" },
+    });
+
+    const nullIdErrorResult = await makeMockClient(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "Invalid Request" },
+      }),
+    ).health.ping();
+
+    expect(nullIdErrorResult).toEqual({
+      ok: false,
+      error: { kind: "RpcProtocolError", code: -32600, message: "Invalid Request" },
+    });
+
+    const invalidCases: ReadonlyArray<string> = [
+      "null",
+      "[]",
+      JSON.stringify({ jsonrpc: "1.0", id: "1", result: { status: "ok" } }),
+      JSON.stringify({ jsonrpc: "2.0", id: "1" }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "1",
+        result: { status: "ok" },
+        error: { code: -32603, message: "Both" },
+      }),
+      JSON.stringify({ jsonrpc: "2.0", id: "999", result: { status: "ok" } }),
+      JSON.stringify({ jsonrpc: "2.0", id: "999", error: { code: -32600, message: "Wrong ID" } }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "1",
+        error: { code: 1.5, message: "Non-integer code" },
+      }),
+      JSON.stringify({ jsonrpc: "2.0", id: "1", error: { code: -32600 } }),
+    ];
+
+    const invalidResults = await Promise.all(
+      invalidCases.map((body) => makeMockClient(body).health.ping()),
+    );
+
+    for (const result of invalidResults) {
+      expect(result.ok).toBe(false);
+
+      if (!result.ok) {
+        expect(result.error.kind).toBe("RpcProtocolError");
+
+        if (result.error.kind === "RpcProtocolError") {
+          expect(result.error.code).toBe(-32603);
+        }
+      }
+    }
+  });
+
+  it("sends payloads without duck-typing and supports Client.withOptions composition", async () => {
+    interface SignalPayloadContract {
+      readonly config: {
+        readonly set: {
+          readonly payload: {
+            readonly timeoutMs: number;
+            readonly headers: Record<string, string>;
+          };
+          readonly success: { readonly saved: boolean };
+          readonly error: never;
+        };
+      };
+    }
+
+    const capturedBodies: Array<string> = [];
+    const capturedHeaders: Array<Record<string, string>> = [];
+
+    const client = Client.make<SignalPayloadContract>({
+      url: "https://dashboard.local/api/rpc",
+      headers: { "x-base": "1" },
+      fetch: async (_input, init) => {
+        capturedBodies.push(await new Response(init?.body).text());
+        const h = new Headers(init?.headers);
+        capturedHeaders.push({
+          base: h.get("x-base") ?? "",
+          scoped: h.get("x-scoped") ?? "",
+          call: h.get("x-call") ?? "",
+        });
+
+        return Promise.resolve(
+          new Response(JSON.stringify({ jsonrpc: "2.0", id: "1", result: { saved: true } }), {
+            status: 200,
+          }),
+        );
+      },
+    });
+
+    const scoped = Client.withOptions(client, { headers: { "x-scoped": "2" } });
+
+    const res = await scoped.config.set(
+      { timeoutMs: 5000, headers: { custom: "payload-value" } },
+      { headers: { "x-call": "3" } },
+    );
+
+    expect(res).toEqual({ ok: true, value: { saved: true } });
+    expect(JSON.parse(capturedBodies[0] ?? "{}")).toEqual({
+      jsonrpc: "2.0",
+      id: "1",
+      method: "config.set",
+      params: { timeoutMs: 5000, headers: { custom: "payload-value" } },
+    });
+    expect(capturedHeaders).toEqual([{ base: "1", scoped: "2", call: "3" }]);
+  });
 });
