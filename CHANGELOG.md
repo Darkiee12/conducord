@@ -4,7 +4,7 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.0-rc.1] - 2026-12-15
+## [0.5.0] - 2026-12-16
 
 ### Breaking Changes
 
@@ -66,8 +66,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Gateway `"Ready"` Subscription in `BotRunner.requiredGatewayEvents`**: `BotRunner.requiredGatewayEvents` now always includes `"Ready"` so `ReadinessGate` and `startAfter: "ready"` plugin daemons never deadlock under Effecord's `eventTypes` filter.
 - **Redis Cache Tag-Epoch Atomicity (`conducord/cache`)**: Updated `CacheDriver.redis` to use atomic `INCR` tag-epoch invalidation when `RedisCacheClient.incr` is provided and standardized Effect v4 `Option` boundaries.
+- **RC Security & Runtime Hardening**: Hardened `conducord/analytics` (PII/credential scrubbing, `WeakMap` HMAC `CryptoKey` caching, `Semaphore`-serialized batch flushing, bounded `step` drain), `Client.fromRequest` (origin/proxy validation and `void` call signature), `BotRunner` (`ReadinessGate` & `followupSemaphore` safety), `extractPathname` authority boundary, and `InteractionDispatcher` autocomplete defect fallback.
 
-### Migration Guide (v0.4.2 -> v0.5.0-rc.1)
+### Migration Guide (v0.4.2 -> v0.5.0)
 
 1. **Top-level slash commands** (`src/routes/bot/commands/<name>.ts`): replace `Command.make({ ... })` with `Command.slash({ ... })`.
 2. **Nested subcommands** (`src/routes/bot/commands/<group>/<sub>.ts` or `<group>/<subgroup>/<sub>.ts`): replace `Command.make({ ... })` with `Command.subcommand({ ... })` and remove any top-level-only fields (`registration`, `integrationTypes`, `contexts`, `defaultMemberPermissions`, `nsfw`).

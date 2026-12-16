@@ -9,7 +9,7 @@ export interface TemplateFile {
   readonly content: string;
 }
 
-export const CONDUCORD_VERSION = "^0.5.0-rc.1";
+export const CONDUCORD_VERSION = "^0.5.0";
 export const EFFECT_VERSION = "^4.2.0";
 export const EFFECORD_VERSION = "^0.2.0";
 export const OXLINT_VERSION = "1.96.0";

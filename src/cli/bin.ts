@@ -309,7 +309,7 @@ const cliEnvironmentLayer = Layer.mergeAll(
 );
 
 export const runConducordCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(conducordCli, { version: "0.5.0-rc.1", renderErrors: false })(args).pipe(
+  Command.runWith(conducordCli, { version: "0.5.0", renderErrors: false })(args).pipe(
     Effect.provide(cliEnvironmentLayer),
   );
 
