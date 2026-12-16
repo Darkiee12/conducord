@@ -194,27 +194,34 @@ const emitTaskExitTelemetry = (
   attempt: number,
   startedAtNanos: bigint,
   exit: Exit.Exit<TaskExecutionOutcome, TaskExecutionError>,
-): Effect.Effect<void> =>
-  Exit.isSuccess(exit)
-    ? emitTaskTelemetry(
-        taskName,
-        trigger,
-        Match.valueTags(exit.value, {
-          Skipped: () => "skipped" as const,
-          Executed: () => "succeeded" as const,
-        }),
-        attempt,
-        startedAtNanos,
-        Option.none(),
-      )
-    : emitTaskTelemetry(
-        taskName,
-        trigger,
-        "failed",
-        attempt,
-        startedAtNanos,
-        Option.some(extractTaskErrorTag(exit.cause)),
-      );
+): Effect.Effect<void> => {
+  if (Exit.isSuccess(exit)) {
+    return emitTaskTelemetry(
+      taskName,
+      trigger,
+      Match.valueTags(exit.value, {
+        Skipped: () => "skipped" as const,
+        Executed: () => "succeeded" as const,
+      }),
+      attempt,
+      startedAtNanos,
+      Option.none(),
+    );
+  }
+
+  if (Cause.hasInterruptsOnly(exit.cause)) {
+    return Effect.void;
+  }
+
+  return emitTaskTelemetry(
+    taskName,
+    trigger,
+    "failed",
+    attempt,
+    startedAtNanos,
+    Option.some(extractTaskErrorTag(exit.cause)),
+  );
+};
 
 const generateAttemptId = (): string => crypto.randomUUID();
 

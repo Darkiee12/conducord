@@ -90,7 +90,7 @@ export const extractPathname = (url: string): string => {
   const schemeEnd = url.indexOf("://");
 
   if (schemeEnd === -1) {
-    return new URL(url).pathname;
+    return new URL(url, "http://localhost").pathname;
   }
 
   const pathStart = url.indexOf("/", schemeEnd + 3);
@@ -884,7 +884,7 @@ const applyInteractionsPath = <Env>(
   }
 
   const fetch: WorkerFetchExport<Env>["fetch"] = (request, env, executionCtx) => {
-    if (extractPathname(request.url) !== interactionsPath) {
+    if (normalizeHttpPath(extractPathname(request.url)) !== normalizeHttpPath(interactionsPath)) {
       return Promise.resolve(new Response("Not Found", { status: 404 }));
     }
 

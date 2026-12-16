@@ -161,10 +161,21 @@ const toRelativeImport = (outDir: string, targetAbsolutePath: string): string =>
   return rel.startsWith(".") ? rel : `./${rel}`;
 };
 
+const ErrnoCodeSchema = Schema.Struct({ code: Schema.String });
+const decodeErrnoCode = Schema.decodeUnknownOption(ErrnoCodeSchema);
+
 const readDirEntries = (dir: string): Effect.Effect<ReadonlyArray<RawDirEntry>, CodegenIoError> =>
   Effect.tryPromise({
     try: async () => {
-      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      const entries = await readdir(dir, { withFileTypes: true }).catch((err) => {
+        const parsed = decodeErrnoCode(err);
+
+        if (Option.isSome(parsed) && parsed.value.code === "ENOENT") {
+          return [];
+        }
+
+        throw err;
+      });
 
       return entries
         .map((entry) => ({
@@ -183,7 +194,16 @@ const readDirEntries = (dir: string): Effect.Effect<ReadonlyArray<RawDirEntry>, 
   });
 
 const walkDirAsync = async (dir: string): Promise<Array<string>> => {
-  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const entries = await readdir(dir, { withFileTypes: true }).catch((err) => {
+    const parsed = decodeErrnoCode(err);
+
+    if (Option.isSome(parsed) && parsed.value.code === "ENOENT") {
+      return [];
+    }
+
+    throw err;
+  });
+
   const files: Array<string> = [];
   const subDirPromises: Array<Promise<Array<string>>> = [];
 

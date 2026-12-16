@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { Data, Duration, Effect, Layer, Match, Option, Redacted, Schema } from "effect";
+import { Data, Duration, Effect, Layer, Match, Option, Predicate, Redacted, Schema } from "effect";
+import { HttpRouter, HttpServerResponse } from "effect/http";
+import { HttpEdge } from "../src/http/index";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
@@ -486,6 +488,11 @@ describe("conducord/analytics", () => {
 
       expect(identity).toBeDefined();
 
+      if (Predicate.isTagged(envelope.event, "Custom")) {
+        expect(Option.isNone(envelope.event.userId)).toBe(true);
+        expect(Option.isNone(envelope.event.guildId)).toBe(true);
+      }
+
       if (identity !== undefined) {
         expect(Option.getOrUndefined(identity.distinctHash)?.length).toBe(64);
         expect(Option.getOrUndefined(identity.guildHash)?.length).toBe(64);
@@ -594,6 +601,7 @@ describe("conducord/analytics", () => {
         yield* Analytics.track(pingEvent, { ok: true });
         yield* Analytics.track(pingEvent, { ok: false });
         yield* Analytics.flush;
+        yield* Effect.sleep(Duration.millis(15));
       }).pipe(Effect.provide(app.appLayer)),
     );
 
@@ -832,5 +840,138 @@ describe("conducord/analytics", () => {
     expect(Option.getOrUndefined(taskEvents[2]?.errorTag ?? Option.none())).toBe(
       "TaskExecutionFailedError",
     );
+  });
+
+  it("handles empty HMAC secret gracefully in Hashed privacy mode without crashing", async () => {
+    const { layer: memoryLayer, store } = AnalyticsDrivers.memory();
+
+    const pingEvent = AnalyticsEvent.define({
+      pluginId: "test",
+      suffix: "empty_hmac",
+      schema: Schema.Struct({ ok: Schema.Boolean }),
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [],
+        appLayer: Layer.empty,
+        plugins: [
+          AnalyticsPlugin.make({
+            driver: memoryLayer,
+            privacy: AnalyticsPrivacyMode.Hashed({
+              hmacSecret: Redacted.make(""),
+              includeDistinctId: true,
+              includeGuildId: true,
+            }),
+            flush: AnalyticsFlushStrategy.Buffered({
+              maxBatchSize: 20,
+              flushInterval: Duration.seconds(60),
+            }),
+          }),
+        ],
+      }),
+    );
+
+    const guildId = Schema.decodeSync(GuildId)("123456789012345678");
+    const userId = Schema.decodeSync(UserId)("987654321098765432");
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Analytics.track(
+          pingEvent,
+          { ok: true },
+          {
+            guildId: Option.some(guildId),
+            userId: Option.some(userId),
+          },
+        );
+        yield* Analytics.flush;
+      }).pipe(Effect.provide(app.appLayer)),
+    );
+
+    expect(store.events.length).toBe(1);
+
+    const envelope = store.events[0];
+
+    expect(envelope?.identity._tag).toBe("Hashed");
+
+    if (envelope?.identity._tag === "Hashed") {
+      expect(Option.isNone(envelope.identity.distinctHash)).toBe(true);
+      expect(Option.isNone(envelope.identity.guildHash)).toBe(true);
+    }
+
+    if (envelope !== undefined && Predicate.isTagged(envelope.event, "Custom")) {
+      expect(Option.isNone(envelope.event.userId)).toBe(true);
+      expect(Option.isNone(envelope.event.guildId)).toBe(true);
+    }
+  });
+
+  it("captures sibling RateLimitChecked telemetry on HTTP surface", async () => {
+    const { layer: memoryLayer, store } = AnalyticsDrivers.memory();
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [],
+        appLayer: Layer.empty,
+        plugins: [
+          AnalyticsPlugin.make({
+            driver: memoryLayer,
+            flush: AnalyticsFlushStrategy.PerRequest({}),
+          }),
+          RateLimitPlugin.make({
+            store: RateLimitStore.memory(),
+          }),
+        ],
+      }),
+    );
+
+    const limitRoute = RateLimit.httpMiddleware({
+      limit: 1,
+      window: Duration.seconds(60),
+      trustProxy: "cloudflare",
+    });
+
+    const httpLayer = HttpRouter.add(
+      "GET",
+      "/limited",
+      limitRoute(Effect.succeed(HttpServerResponse.text("ok"))),
+    ).pipe(Layer.provideMerge(app.appLayer));
+
+    const web = HttpEdge.toWebHandler(httpLayer);
+
+    try {
+      const res1 = await web.fetch(
+        new Request("https://bot.example.com/limited", {
+          headers: { "cf-connecting-ip": "203.0.113.10" },
+        }),
+      );
+
+      const res2 = await web.fetch(
+        new Request("https://bot.example.com/limited", {
+          headers: { "cf-connecting-ip": "203.0.113.10" },
+        }),
+      );
+
+      expect(res1.status).toBe(200);
+      expect(res2.status).toBe(429);
+
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } finally {
+      await web.dispose();
+    }
+
+    const rlEvents = store.events.flatMap((ev) =>
+      Match.value(ev.event).pipe(
+        Match.tag("RateLimitChecked", (matched) => [matched]),
+        Match.orElse(() => []),
+      ),
+    );
+
+    expect(rlEvents.length).toBe(2);
+    expect(rlEvents[0]?.surface).toBe("http");
+    expect(rlEvents[0]?.outcome).toBe("allowed");
+    expect(rlEvents[1]?.surface).toBe("http");
+    expect(rlEvents[1]?.outcome).toBe("limited");
+    expect(Option.isSome(rlEvents[1]?.retryAfterMs ?? Option.none())).toBe(true);
   });
 });

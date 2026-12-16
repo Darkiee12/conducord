@@ -60,7 +60,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - **Sequential Plugin Layer Composition**: `Conducord.make({ plugins })` now composes plugin layers left-to-right via `Layer.provideMerge` with compile-time `ValidatePluginLayerOrder` checking so later plugins can depend on services provided by `appLayer` or earlier plugins.
-- **Package Dependency Hygiene**: Moved `effect-oxlint` from runtime `dependencies` to `devDependencies` and optional `peerDependencies` (`peerDependenciesMeta.effect-oxlint.optional: true`).
+- **Package Dependency Hygiene**: Moved `effect-oxlint` from runtime `dependencies` to `devDependencies` and optional `peerDependencies` (`peerDependenciesMeta.effect-oxlint.optional: true`), and updated `effecord` dependency to `^0.2.2`.
 
 ### Fixed
 

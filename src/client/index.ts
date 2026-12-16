@@ -44,9 +44,9 @@ export type ClientProxy<Contract> = {
     infer Error
   >
     ? [Payload] extends [void]
-      ? () => Promise<RpcResult<Success, Error>>
+      ? (callOptions?: ClientCallOptions) => Promise<RpcResult<Success, Error>>
       : [Payload] extends [undefined]
-        ? () => Promise<RpcResult<Success, Error>>
+        ? (callOptions?: ClientCallOptions) => Promise<RpcResult<Success, Error>>
         : (payload: Payload, callOptions?: ClientCallOptions) => Promise<RpcResult<Success, Error>>
     : ClientProxy<Contract[K]>;
 };
@@ -60,6 +60,10 @@ export interface ClientOptions {
   readonly getTraceparent?: () => string | undefined | Promise<string | undefined>;
   readonly credentials?: NonNullable<RequestInit["credentials"]>;
   readonly timeoutMs?: number;
+}
+
+export interface ClientFromRequestOptions extends ClientOptions {
+  readonly allowedOrigins?: ReadonlyArray<string>;
 }
 
 type JsonPrimitive = string | number | boolean | null;
@@ -302,6 +306,10 @@ const callMethod = async <P, A, E>(
   }
 
   if (!response.ok) {
+    try {
+      await response.body?.cancel();
+    } catch {}
+
     return transportError(
       response.status,
       response.statusText || `HTTP ${String(response.status)}`,
@@ -382,12 +390,38 @@ export const Client = {
     });
   },
   fromRequest: <Contract>(
-    request: Pick<Request, "headers">,
-    options: ClientOptions,
+    request: Pick<Request, "headers"> & { readonly url?: string },
+    options: ClientFromRequestOptions,
   ): ClientProxy<Contract> => {
+    const canForwardCredentials = (() => {
+      if (options.url.startsWith("/") && !options.url.startsWith("//")) {
+        return true;
+      }
+
+      try {
+        const targetOrigin = new URL(options.url).origin;
+
+        if (options.allowedOrigins !== undefined && options.allowedOrigins.includes(targetOrigin)) {
+          return true;
+        }
+
+        if (typeof request.url === "string" && request.url.length > 0) {
+          return new URL(request.url).origin === targetOrigin;
+        }
+      } catch {
+        return false;
+      }
+
+      return false;
+    })();
+
     const forwarded: Record<string, string> = {};
 
     for (const name of SSR_FORWARDED_HEADERS) {
+      if ((name === "cookie" || name === "authorization") && !canForwardCredentials) {
+        continue;
+      }
+
       const value = request.headers.get(name);
 
       if (value !== null && value.length > 0) {

@@ -9,6 +9,7 @@ import {
   Match,
   Option,
   Queue,
+  Record as EffectRecord,
   Ref,
   Schedule,
   Schema,
@@ -37,6 +38,7 @@ import { Plugin, type PluginDaemon, type PluginDefinition } from "#bot/plugin";
 import {
   CurrentTelemetryRun,
   currentTraceId,
+  DEFAULT_REDACT_KEYS,
   TelemetryEvent,
   TelemetrySink,
   type TelemetrySinkService,
@@ -181,6 +183,82 @@ const resolveEventIds = (event: TelemetryEvent) =>
     Match.exhaustive,
   );
 
+const resolvePrivacyIdFlags = (mode: AnalyticsPrivacyMode) =>
+  Match.value(mode).pipe(
+    Match.tag("Anonymous", () => ({ keepUser: false, keepGuild: false })),
+    Match.tag("Hashed", () => ({ keepUser: false, keepGuild: false })),
+    Match.tag("Identified", (cfg) => ({
+      keepUser: cfg.includeDistinctId,
+      keepGuild: cfg.includeGuildId,
+    })),
+    Match.exhaustive,
+  );
+
+const redactEventIds = (mode: AnalyticsPrivacyMode, event: TelemetryEvent): TelemetryEvent => {
+  const { keepUser, keepGuild } = resolvePrivacyIdFlags(mode);
+
+  if (keepUser && keepGuild) {
+    return event;
+  }
+
+  return Match.value(event).pipe(
+    Match.tag("InteractionCompleted", (ev) =>
+      TelemetryEvent.InteractionCompleted({
+        ...ev,
+        userId: keepUser ? ev.userId : Option.none(),
+        guildId: keepGuild ? ev.guildId : Option.none(),
+      }),
+    ),
+    Match.tag("RateLimitChecked", (ev) =>
+      TelemetryEvent.RateLimitChecked({
+        ...ev,
+        userId: keepUser ? ev.userId : Option.none(),
+        guildId: keepGuild ? ev.guildId : Option.none(),
+      }),
+    ),
+    Match.tag("Custom", (ev) =>
+      TelemetryEvent.Custom({
+        ...ev,
+        userId: keepUser ? ev.userId : Option.none(),
+        guildId: keepGuild ? ev.guildId : Option.none(),
+      }),
+    ),
+    Match.tag("CacheOperation", (ev) => ev),
+    Match.tag("TaskExecuted", (ev) => ev),
+    Match.exhaustive,
+  );
+};
+
+const JsonRecordSchema = Schema.Record(Schema.String, Schema.Json);
+const JsonArraySchema = Schema.Array(Schema.Json);
+const isJsonRecord = Schema.is(JsonRecordSchema);
+const isJsonArray = Schema.is(JsonArraySchema);
+
+const redactJsonValue = (
+  value: Schema.Json,
+  redactedKeys: HashSet.HashSet<string>,
+): Schema.Json => {
+  if (isJsonArray(value)) {
+    return value.map((item) => redactJsonValue(item, redactedKeys));
+  }
+
+  if (isJsonRecord(value)) {
+    return redactJsonRecord(value, redactedKeys);
+  }
+
+  return value;
+};
+
+const redactJsonRecord = (
+  record: typeof JsonRecordSchema.Type,
+  redactedKeys: HashSet.HashSet<string>,
+): typeof JsonRecordSchema.Type =>
+  EffectRecord.map(record, (val, key) =>
+    HashSet.has(redactedKeys, key.toLowerCase())
+      ? "[REDACTED]"
+      : redactJsonValue(val, redactedKeys),
+  );
+
 const makeDriverErrorReporter =
   <ErrR>(
     onDriverError: ((error: AnalyticsDriverError) => Effect.Effect<void, never, ErrR>) | undefined,
@@ -240,25 +318,7 @@ const resolveActiveDriver = (
   Effect.serviceOption(AnalyticsDriver).pipe(Effect.map(Option.getOrElse(() => baseDriver)));
 
 const flushQueuedBatch = (runtime: SinkRuntime): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const currentSize = yield* Queue.size(runtime.queue);
-
-    if (currentSize === 0) {
-      return;
-    }
-
-    const batchEvents = yield* Queue.takeBetween(
-      runtime.queue,
-      1,
-      runtime.config.buffered.maxBatchSize,
-    ).pipe(Effect.timeoutOption(Duration.millis(1)));
-
-    if (Option.isNone(batchEvents) || batchEvents.value.length === 0) {
-      return;
-    }
-
-    yield* flushBatchWithDriver(runtime.baseDriver, batchEvents.value, runtime.reportError);
-  });
+  drainAllQueuedEvents(runtime);
 
 const drainAllQueuedEvents = (runtime: SinkRuntime): Effect.Effect<void> =>
   Effect.gen(function* () {
@@ -312,7 +372,7 @@ const buildEnvelope = (
       identity,
       traceId,
       metadata: sanitizeAnalyticsMetadata(runMeta),
-      event,
+      event: redactEventIds(config.privacyMode, event),
     };
 
     if (Option.isNone(config.filter)) {
@@ -419,17 +479,32 @@ const makeAnalyticsService = (
 ): AnalyticsService => ({
   track: (definition, payload, trackOptions) =>
     Effect.gen(function* () {
-      const encodedPayload = yield* Schema.encodeEffect(definition.schema)(payload).pipe(
-        Effect.orDie,
+      const encodedOption = yield* Schema.encodeEffect(definition.schema)(payload).pipe(
+        Effect.asSome,
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Analytics custom event encode failed; dropping event").pipe(
+            Effect.annotateLogs({ event: definition.event, cause: String(cause) }),
+            Effect.as(Option.none()),
+          ),
+        ),
       );
 
+      if (Option.isNone(encodedOption)) {
+        return;
+      }
+
       const timestamp = yield* DateTime.now;
+
+      const safePayload = isJsonRecord(encodedOption.value)
+        ? redactJsonRecord(encodedOption.value, DEFAULT_REDACT_KEYS)
+        : encodedOption.value;
+
       yield* sinkService.emit(
         TelemetryEvent.Custom({
           event: definition.event,
           pluginId: definition.pluginId,
           suffix: definition.suffix,
-          payload: encodedPayload,
+          payload: safePayload,
           guildId: trackOptions?.guildId ?? Option.none(),
           userId: trackOptions?.userId ?? Option.none(),
           timestamp,
@@ -437,7 +512,19 @@ const makeAnalyticsService = (
       );
     }),
 
-  flush: drainAllQueuedEvents(runtime),
+  flush: Effect.gen(function* () {
+    if (runtime.state.mode === "Buffered") {
+      yield* drainAllQueuedEvents(runtime);
+
+      return;
+    }
+
+    const maybeBuffer = yield* Effect.service(CurrentInvocationBufferRef);
+
+    if (Option.isSome(maybeBuffer)) {
+      yield* flushBufferRef(runtime, maybeBuffer.value);
+    }
+  }),
 });
 
 const makePluginLayer = <DriverR, ErrR>(

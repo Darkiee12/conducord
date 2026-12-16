@@ -132,6 +132,41 @@ export const formatRateLimitHeaders = (result: RateLimitResult): Readonly<Record
     }),
   });
 
+const IPV4_OR_V6_CHARS = /^[0-9a-fA-F.:]+$/;
+
+const normalizeIpCandidate = (raw: string): Option.Option<string> => {
+  const trimmed = raw.trim();
+
+  if (trimmed.length === 0) {
+    return Option.none();
+  }
+
+  let candidate = trimmed;
+
+  if (candidate.startsWith("[")) {
+    const closeBracket = candidate.indexOf("]");
+
+    if (closeBracket <= 1) {
+      return Option.none();
+    }
+
+    candidate = candidate.slice(1, closeBracket);
+  } else {
+    const colonCount = candidate.split(":").length - 1;
+
+    if (colonCount === 1) {
+      const colonIdx = candidate.indexOf(":");
+      candidate = candidate.slice(0, colonIdx);
+    }
+  }
+
+  if (candidate.length === 0 || candidate.length > 45 || !IPV4_OR_V6_CHARS.test(candidate)) {
+    return Option.none();
+  }
+
+  return Option.some(candidate);
+};
+
 const readHeaderTrimmed = (
   request: HttpServerRequest.HttpServerRequest,
   name: string,
@@ -142,10 +177,7 @@ const readHeaderTrimmed = (
   );
 
 const readRemoteAddress = (request: HttpServerRequest.HttpServerRequest): Option.Option<string> =>
-  request.remoteAddress.pipe(
-    Option.map((value) => value.trim()),
-    Option.filter((value) => value.length > 0),
-  );
+  request.remoteAddress.pipe(Option.flatMap(normalizeIpCandidate));
 
 const readForwardedForIp = (
   request: HttpServerRequest.HttpServerRequest,
@@ -170,7 +202,9 @@ const readForwardedForIp = (
 
       const targetIndex = entries.length - hops;
 
-      return targetIndex >= 0 ? Arr.get(entries, targetIndex) : Option.none();
+      return targetIndex >= 0
+        ? Arr.get(entries, targetIndex).pipe(Option.flatMap(normalizeIpCandidate))
+        : Option.none();
     }),
   );
 };
@@ -185,8 +219,9 @@ export const extractHttpClientKey = (
   return Match.value(trustProxy).pipe(
     Match.when("none", () => readRemoteAddress(request)),
     Match.when("cloudflare", () =>
-      Option.orElse(readHeaderTrimmed(request, "cf-connecting-ip"), () =>
-        readRemoteAddress(request),
+      Option.orElse(
+        readHeaderTrimmed(request, "cf-connecting-ip").pipe(Option.flatMap(normalizeIpCandidate)),
+        () => readRemoteAddress(request),
       ),
     ),
     Match.when("x-forwarded-for", () =>
@@ -195,7 +230,10 @@ export const extractHttpClientKey = (
       ),
     ),
     Match.when("x-real-ip", () =>
-      Option.orElse(readHeaderTrimmed(request, "x-real-ip"), () => readRemoteAddress(request)),
+      Option.orElse(
+        readHeaderTrimmed(request, "x-real-ip").pipe(Option.flatMap(normalizeIpCandidate)),
+        () => readRemoteAddress(request),
+      ),
     ),
     Match.exhaustive,
   );

@@ -172,23 +172,62 @@ const toHex = (bytes: Uint8Array): string => {
   return out;
 };
 
-export const hmacSha256Hex = (
-  secret: Redacted.Redacted<string>,
-  value: string,
-): Effect.Effect<string> =>
-  Effect.promise(async () => {
-    const key = await globalThis.crypto.subtle.importKey(
+const hmacKeyCache = new WeakMap<Redacted.Redacted<string>, Promise<CryptoKey>>();
+
+const getOrImportHmacKey = (secret: Redacted.Redacted<string>): Promise<CryptoKey> => {
+  const cached = hmacKeyCache.get(secret);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const keyPromise = globalThis.crypto.subtle
+    .importKey(
       "raw",
       textEncoder.encode(Redacted.value(secret)),
       { name: "HMAC", hash: "SHA-256" },
       false,
       ["sign"],
+    )
+    .catch((error) => {
+      hmacKeyCache.delete(secret);
+      throw error;
+    });
+
+  hmacKeyCache.set(secret, keyPromise);
+
+  return keyPromise;
+};
+
+export const hmacSha256Hex = (
+  secret: Redacted.Redacted<string>,
+  value: string,
+): Effect.Effect<Option.Option<string>> => {
+  const rawSecret = Redacted.value(secret);
+
+  if (rawSecret.length === 0) {
+    return Effect.logWarning("Analytics HMAC secret is empty; omitting Hashed identity").pipe(
+      Effect.as(Option.none<string>()),
     );
+  }
 
-    const sig = await globalThis.crypto.subtle.sign("HMAC", key, textEncoder.encode(value));
+  return Effect.tryPromise({
+    try: async () => {
+      const key = await getOrImportHmacKey(secret);
+      const sig = await globalThis.crypto.subtle.sign("HMAC", key, textEncoder.encode(value));
 
-    return toHex(new Uint8Array(sig));
-  });
+      return Option.some(toHex(new Uint8Array(sig)));
+    },
+    catch: (error) => String(error),
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Analytics HMAC signing failed; omitting Hashed identity").pipe(
+        Effect.annotateLogs({ reason: String(error) }),
+        Effect.as(Option.none<string>()),
+      ),
+    ),
+  );
+};
 
 export const resolveAnalyticsIdentity = (
   mode: AnalyticsPrivacyMode,
@@ -214,12 +253,12 @@ export const resolveAnalyticsIdentity = (
 
           const distinctHash =
             cfg.includeDistinctId && Option.isSome(userId)
-              ? Option.some(yield* hmacSha256Hex(activeSecret, String(userId.value)))
+              ? yield* hmacSha256Hex(activeSecret, String(userId.value))
               : Option.none();
 
           const guildHash =
             cfg.includeGuildId && Option.isSome(guildId)
-              ? Option.some(yield* hmacSha256Hex(activeSecret, String(guildId.value)))
+              ? yield* hmacSha256Hex(activeSecret, String(guildId.value))
               : Option.none();
 
           return AnalyticsIdentity.Hashed({ distinctHash, guildHash });

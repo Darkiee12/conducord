@@ -2351,7 +2351,44 @@ export const InteractionDispatcher = {
           return yield* dispatchAllowed(interaction, EMPTY_INGRESS_ANNOTATIONS, startedAtNanos);
         }
 
-        const decision = yield* runInteractionIngress(ingressInterceptors, interaction);
+        const ingressCorrelation = correlationFieldsFor(interaction, "ingress");
+
+        const decision = yield* runInteractionIngress(ingressInterceptors, interaction).pipe(
+          withCorrelation(ingressCorrelation),
+          Effect.withSpan("conducord.ingress"),
+          Effect.catchCause((cause) =>
+            Effect.gen(function* () {
+              const traceId = yield* currentTraceId;
+              const { locale, guildLocale } = invocationInstallMetadata(interaction);
+
+              yield* Effect.logError("Interaction ingress interceptor failed", cause);
+              yield* emitInteractionTelemetry({
+                interaction,
+                startedAtNanos,
+                routeKey: Option.none(),
+                outcome: "failed",
+                guardCode: Option.none(),
+                errorTag: Option.some("IngressDefect"),
+              });
+
+              const fallbackMessage = yield* formatFallbackError(onError, {
+                cause,
+                traceId,
+                interaction,
+                routeKey: Option.none(),
+                invocation: Option.none(),
+                locale,
+                guildLocale,
+              });
+
+              return IngressDecision.Deny({
+                response: IngressDenyResponse.Raw({
+                  payload: toEphemeralResponsePayload(fallbackMessage, defaultAllowedMentions),
+                }),
+              });
+            }),
+          ),
+        );
 
         if (IngressDecision.$is("Allow")(decision)) {
           return yield* dispatchAllowed(interaction, decision.annotations, startedAtNanos);

@@ -8,6 +8,7 @@ import {
   Effect,
   Fiber,
   FiberSet,
+  Semaphore,
   Layer,
   Option,
   Predicate,
@@ -94,6 +95,7 @@ export const dispatchGatewayInteraction = <E, R>(
   dispatcher: EffecordInteractionDispatcher<E, R>,
   fiberSet: FiberSet.FiberSet<void, never>,
   event: Extract<GatewayEvent, { readonly _tag: "InteractionCreate" }>,
+  followupSemaphore: Option.Option<Semaphore.Semaphore> = Option.none(),
 ): Effect.Effect<void, never, DiscordRest | R> =>
   Effect.gen(function* () {
     const dispatchWithFollowup = dispatcher.dispatchWithFollowup;
@@ -109,16 +111,26 @@ export const dispatchGatewayInteraction = <E, R>(
         ? InteractionResponse.withFiles(body, files)
         : body;
 
-    yield* sendInteractionResponse(event.data, responsePayload);
+    yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        yield* sendInteractionResponse(event.data, responsePayload);
 
-    if (Option.isNone(followup)) {
-      return;
-    }
+        if (Option.isNone(followup)) {
+          return;
+        }
 
-    yield* FiberSet.run(fiberSet)(
-      followup.value.pipe(
-        Effect.catchCause((cause) => Effect.logError("Gateway deferred followup failed", cause)),
-      ),
+        const runFollowup = Option.isSome(followupSemaphore)
+          ? followupSemaphore.value.withPermits(1)(followup.value)
+          : followup.value;
+
+        yield* FiberSet.run(fiberSet)(
+          runFollowup.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError("Gateway deferred followup failed", cause),
+            ),
+          ),
+        );
+      }),
     );
   }).pipe(
     Effect.catchCause((cause) => Effect.logError("Gateway interaction dispatch failed", cause)),
@@ -353,10 +365,20 @@ export const BotRunner = {
           yield* forkPluginDaemon(daemon, readinessGate);
         }
 
+        const followupSemaphore =
+          Predicate.isNumber(interactionConcurrency) &&
+          Number.isFinite(interactionConcurrency) &&
+          interactionConcurrency > 0
+            ? Option.some(Semaphore.makeUnsafe(Math.floor(interactionConcurrency)))
+            : Option.none<Semaphore.Semaphore>();
+
         const interactionsStream = gateway.fromEvent("InteractionCreate").pipe(
-          Stream.mapEffect((event) => dispatchGatewayInteraction(dispatcher, fiberSet, event), {
-            concurrency: interactionConcurrency,
-          }),
+          Stream.mapEffect(
+            (event) => dispatchGatewayInteraction(dispatcher, fiberSet, event, followupSemaphore),
+            {
+              concurrency: interactionConcurrency,
+            },
+          ),
           Stream.runDrain,
         );
 
@@ -378,7 +400,12 @@ export const BotRunner = {
     };
 
     const scopedStart = makeScopedStart();
-    const runnerLayer = Layer.mergeAll(app.appLayer, GatewayCapability.live, ReadinessGate.live);
+
+    const runnerLayer = Layer.mergeAll(
+      app.appLayer,
+      GatewayCapability.live,
+      Layer.fresh(ReadinessGate.live),
+    );
 
     const start: Effect.Effect<
       void,

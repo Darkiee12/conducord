@@ -13,6 +13,7 @@ import { TabItem, Tabs } from "@astrojs/starlight/components";
 - **Optional peers**:
   - `vite` (`^7.0.0 || ^8.0.0`) for Gateway HMR (`conducord dev --hmr`)
   - `bullmq` (`^5.0.0 || ^6.0.0`) for durable Redis-backed background tasks (`conducord/tasks/bullmq`)
+  - `effect-oxlint` (`^0.5.1`) for Effect type-aware linting
 
 ## Scaffold a New Project
 
@@ -137,7 +138,7 @@ Conducord ships as a single tree-shakeable package (`"sideEffects": false`) with
 | --- | --- | --- |
 | `conducord` | Core app model, commands, groups, actions, guards, middleware, plugins, responders, `WorkerHandler`, `BotRunner`, `CommandSync` | Yes (`BotRunner` tree-shakes out) |
 | `conducord/ui` | TSX runtime, `<Message>`, Components v1/v2, Embeds, Polls, Modal V2, `Ui.make*` | Yes |
-| `conducord/lint` | 10 static Discord JSX Oxlint rules | Dev / CI |
+| `conducord/lint` | 11 static Discord JSX Oxlint rules | Dev / CI |
 | `conducord/http` | `HttpEdge.fromApp`, `CloudflareEnv`, `CloudflareExecutionContext`, `effect/http` & `effect/rpc` re-exports | Yes |
 | `conducord/client` | Zero-Effect browser JSON-RPC 2.0 proxy (`Client.make`) | Yes (Browser / Edge) |
 | `conducord/observability` | `Observability.layer`, `Observability.emitTelemetry`, `TelemetrySink`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation` | Yes |

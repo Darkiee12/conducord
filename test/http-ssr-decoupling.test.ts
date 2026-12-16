@@ -730,6 +730,7 @@ describe("PR 2: SSR-ready conducord/client", () => {
 
     const ssrClient = Client.fromRequest<StatsContract>(incomingRequest, {
       url: "https://api.example.com/api/rpc",
+      allowedOrigins: ["https://api.example.com"],
       headers: {
         authorization: "Bearer explicit-override",
       },
@@ -752,5 +753,37 @@ describe("PR 2: SSR-ready conducord/client", () => {
       "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
     );
     expect(forwardedHeaders.get("x-unrelated")).toBeNull();
+  });
+
+  it("blocks cookie and authorization forwarding in Client.fromRequest for unallowlisted cross-origin URLs", async () => {
+    const incomingRequest = new Request("https://web.example.com/dashboard", {
+      headers: {
+        cookie: "session=secret",
+        authorization: "Bearer secret-token",
+        traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+      },
+    });
+
+    let forwardedHeaders = new Headers();
+
+    const thirdPartyClient = Client.fromRequest<StatsContract>(incomingRequest, {
+      url: "https://untrusted.example.com/api/rpc",
+      fetch: (_input, init) => {
+        forwardedHeaders = new Headers(init?.headers);
+
+        return Promise.resolve(
+          new Response(JSON.stringify({ jsonrpc: "2.0", id: "1", result: { count: 1 } }), {
+            status: 200,
+          }),
+        );
+      },
+    });
+
+    await thirdPartyClient.stats.get();
+    expect(forwardedHeaders.get("cookie")).toBeNull();
+    expect(forwardedHeaders.get("authorization")).toBeNull();
+    expect(forwardedHeaders.get("traceparent")).toBe(
+      "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    );
   });
 });
