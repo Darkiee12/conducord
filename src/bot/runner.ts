@@ -365,11 +365,14 @@ export const BotRunner = {
           yield* forkPluginDaemon(daemon, readinessGate);
         }
 
+        const permits =
+          Predicate.isNumber(interactionConcurrency) && Number.isFinite(interactionConcurrency)
+            ? Math.floor(interactionConcurrency)
+            : 0;
+
         const followupSemaphore =
-          Predicate.isNumber(interactionConcurrency) &&
-          Number.isFinite(interactionConcurrency) &&
-          interactionConcurrency > 0
-            ? Option.some(Semaphore.makeUnsafe(Math.floor(interactionConcurrency)))
+          permits > 0
+            ? Option.some(Semaphore.makeUnsafe(permits))
             : Option.none<Semaphore.Semaphore>();
 
         const interactionsStream = gateway.fromEvent("InteractionCreate").pipe(

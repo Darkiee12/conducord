@@ -93,9 +93,16 @@ export const extractPathname = (url: string): string => {
     return new URL(url, "http://localhost").pathname;
   }
 
-  const pathStart = url.indexOf("/", schemeEnd + 3);
+  const authorityStart = schemeEnd + 3;
+  const queryBound = url.indexOf("?", authorityStart);
+  const hashBound = url.indexOf("#", authorityStart);
 
-  if (pathStart === -1) {
+  const authorityEnd =
+    queryBound === -1 ? hashBound : hashBound === -1 ? queryBound : Math.min(queryBound, hashBound);
+
+  const pathStart = url.indexOf("/", authorityStart);
+
+  if (pathStart === -1 || (authorityEnd !== -1 && pathStart > authorityEnd)) {
     return "/";
   }
 

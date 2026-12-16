@@ -13,6 +13,7 @@ import {
   Ref,
   Schedule,
   Schema,
+  Semaphore,
 } from "effect";
 import {
   AnalyticsDriver,
@@ -123,6 +124,7 @@ interface SinkRuntime {
   readonly state: RuntimeSinkState;
   readonly queue: Queue.Queue<AnalyticsEnvelope>;
   readonly baseDriver: AnalyticsDriverService;
+  readonly flushSemaphore: Semaphore.Semaphore;
   readonly reportError: (error: AnalyticsDriverError) => Effect.Effect<void>;
 }
 
@@ -321,20 +323,22 @@ const flushQueuedBatch = (runtime: SinkRuntime): Effect.Effect<void> =>
   drainAllQueuedEvents(runtime);
 
 const drainAllQueuedEvents = (runtime: SinkRuntime): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const allEvents = yield* Queue.clear(runtime.queue);
+  runtime.flushSemaphore.withPermits(1)(
+    Effect.gen(function* () {
+      const allEvents = yield* Queue.clear(runtime.queue);
 
-    if (allEvents.length === 0) {
-      return;
-    }
+      if (allEvents.length === 0) {
+        return;
+      }
 
-    const step = runtime.config.buffered.maxBatchSize;
+      const step = Math.max(1, runtime.config.buffered.maxBatchSize);
 
-    for (let i = 0; i < allEvents.length; i += step) {
-      const slice = allEvents.slice(i, i + step);
-      yield* flushBatchWithDriver(runtime.baseDriver, slice, runtime.reportError);
-    }
-  });
+      for (let i = 0; i < allEvents.length; i += step) {
+        const slice = allEvents.slice(i, i + step);
+        yield* flushBatchWithDriver(runtime.baseDriver, slice, runtime.reportError);
+      }
+    }),
+  );
 
 const readCurrentRunMetadata: Effect.Effect<AnalyticsMetadata> = Effect.serviceOption(
   CurrentTelemetryRun,
@@ -548,6 +552,7 @@ const makePluginLayer = <DriverR, ErrR>(
         state,
         queue,
         baseDriver,
+        flushSemaphore: Semaphore.makeUnsafe(1),
         reportError: makeDriverErrorReporter(options.onDriverError, errCtx),
       };
 

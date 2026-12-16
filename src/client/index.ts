@@ -44,9 +44,12 @@ export type ClientProxy<Contract> = {
     infer Error
   >
     ? [Payload] extends [void]
-      ? (callOptions?: ClientCallOptions) => Promise<RpcResult<Success, Error>>
+      ? (payload?: undefined, callOptions?: ClientCallOptions) => Promise<RpcResult<Success, Error>>
       : [Payload] extends [undefined]
-        ? (callOptions?: ClientCallOptions) => Promise<RpcResult<Success, Error>>
+        ? (
+            payload?: undefined,
+            callOptions?: ClientCallOptions,
+          ) => Promise<RpcResult<Success, Error>>
         : (payload: Payload, callOptions?: ClientCallOptions) => Promise<RpcResult<Success, Error>>
     : ClientProxy<Contract[K]>;
 };
@@ -394,18 +397,40 @@ export const Client = {
     options: ClientFromRequestOptions,
   ): ClientProxy<Contract> => {
     const canForwardCredentials = (() => {
-      if (options.url.startsWith("/") && !options.url.startsWith("//")) {
-        return true;
+      if (options.url.startsWith("/")) {
+        try {
+          const dummyOrigin = "https://conducord.invalid";
+
+          return new URL(options.url, dummyOrigin).origin === dummyOrigin;
+        } catch {
+          return false;
+        }
       }
 
       try {
         const targetOrigin = new URL(options.url).origin;
 
-        if (options.allowedOrigins !== undefined && options.allowedOrigins.includes(targetOrigin)) {
-          return true;
+        if (targetOrigin === "null") {
+          return false;
         }
 
-        if (typeof request.url === "string" && request.url.length > 0) {
+        if (options.allowedOrigins !== undefined) {
+          const isAllowed = options.allowedOrigins.some((origin) => {
+            try {
+              const normalized = new URL(origin).origin;
+
+              return normalized !== "null" && normalized === targetOrigin;
+            } catch {
+              return false;
+            }
+          });
+
+          if (isAllowed) {
+            return true;
+          }
+        }
+
+        if (request.url !== undefined && request.url.length > 0) {
           return new URL(request.url).origin === targetOrigin;
         }
       } catch {

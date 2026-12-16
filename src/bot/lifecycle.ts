@@ -2353,42 +2353,50 @@ export const InteractionDispatcher = {
 
         const ingressCorrelation = correlationFieldsFor(interaction, "ingress");
 
-        const decision = yield* runInteractionIngress(ingressInterceptors, interaction).pipe(
+        const ingressOutcome = yield* runInteractionIngress(ingressInterceptors, interaction).pipe(
+          Effect.map((decision) => ({ _tag: "Decision" as const, decision })),
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            (cause) =>
+              Effect.gen(function* () {
+                const traceId = yield* currentTraceId;
+                const { locale, guildLocale } = invocationInstallMetadata(interaction);
+
+                yield* Effect.logError("Interaction ingress interceptor failed", cause);
+                yield* emitInteractionTelemetry({
+                  interaction,
+                  startedAtNanos,
+                  routeKey: Option.none(),
+                  outcome: "failed",
+                  guardCode: Option.none(),
+                  errorTag: Option.some("IngressDefect"),
+                });
+
+                const fallbackMessage = yield* formatFallbackError(onError, {
+                  cause,
+                  traceId,
+                  interaction,
+                  routeKey: Option.none(),
+                  invocation: Option.none(),
+                  locale,
+                  guildLocale,
+                });
+
+                return {
+                  _tag: "DefectFallback" as const,
+                  payload: toEphemeralResponsePayload(fallbackMessage, defaultAllowedMentions),
+                };
+              }),
+          ),
           withCorrelation(ingressCorrelation),
           Effect.withSpan("conducord.ingress"),
-          Effect.catchCause((cause) =>
-            Effect.gen(function* () {
-              const traceId = yield* currentTraceId;
-              const { locale, guildLocale } = invocationInstallMetadata(interaction);
-
-              yield* Effect.logError("Interaction ingress interceptor failed", cause);
-              yield* emitInteractionTelemetry({
-                interaction,
-                startedAtNanos,
-                routeKey: Option.none(),
-                outcome: "failed",
-                guardCode: Option.none(),
-                errorTag: Option.some("IngressDefect"),
-              });
-
-              const fallbackMessage = yield* formatFallbackError(onError, {
-                cause,
-                traceId,
-                interaction,
-                routeKey: Option.none(),
-                invocation: Option.none(),
-                locale,
-                guildLocale,
-              });
-
-              return IngressDecision.Deny({
-                response: IngressDenyResponse.Raw({
-                  payload: toEphemeralResponsePayload(fallbackMessage, defaultAllowedMentions),
-                }),
-              });
-            }),
-          ),
         );
+
+        if (Predicate.isTagged(ingressOutcome, "DefectFallback")) {
+          return DispatchResult.immediate(ingressOutcome.payload);
+        }
+
+        const decision = ingressOutcome.decision;
 
         if (IngressDecision.$is("Allow")(decision)) {
           return yield* dispatchAllowed(interaction, decision.annotations, startedAtNanos);

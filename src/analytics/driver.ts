@@ -41,9 +41,9 @@ export interface AnalyticsMemoryResult {
 }
 
 const CREDENTIAL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]"],
-  [/Bot\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bot [REDACTED]"],
-  [/Basic\s+[A-Za-z0-9+/=]+/gi, "Basic [REDACTED]"],
+  [/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]"],
+  [/\bBot\s+[A-Za-z0-9\-._~+/]+=*/g, "Bot [REDACTED]"],
+  [/\bBasic\s+[A-Za-z0-9+/=]+/g, "Basic [REDACTED]"],
   [
     /"(token|api_key|apikey|password|secret|authorization|x-api-key)"\s*:\s*"[^"]*"/gi,
     '"$1":"[REDACTED]"',
