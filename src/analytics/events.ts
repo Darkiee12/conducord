@@ -1,4 +1,4 @@
-import { Data, type DateTime, Match, Option, Schema } from "effect";
+import { Data, type DateTime, Option, Predicate, Schema } from "effect";
 import type { GuildId } from "effecord/model/guild";
 import type { UserId } from "effecord/model/user";
 import {
@@ -108,12 +108,7 @@ export const AnalyticsEvent = {
     definition: AnalyticsEventDefinition<PluginId, Suffix, A, I>,
     envelope: AnalyticsEnvelope,
   ): Option.Option<A> =>
-    Match.value(envelope.event).pipe(
-      Match.tag("Custom", (custom) =>
-        custom.event === definition.event
-          ? Schema.decodeUnknownOption(definition.schema)(custom.payload)
-          : Option.none(),
-      ),
-      Match.orElse(() => Option.none()),
-    ),
+    Predicate.isTagged(envelope.event, "Custom") && envelope.event.event === definition.event
+      ? Schema.decodeUnknownOption(definition.schema)(envelope.event.payload)
+      : Option.none(),
 } as const;
