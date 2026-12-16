@@ -8,6 +8,7 @@ import {
   Layer,
   Match,
   Option,
+  Predicate,
   Queue,
   Record as EffectRecord,
   Ref,
@@ -128,21 +129,16 @@ interface SinkRuntime {
   readonly reportError: (error: AnalyticsDriverError) => Effect.Effect<void>;
 }
 
-const resolveBufferedConfig = (strategy: AnalyticsFlushStrategy): BufferedConfig =>
-  Match.value(strategy).pipe(
-    Match.tag("Buffered", (cfg) => ({
-      maxBatchSize: cfg.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE,
-      flushInterval: cfg.flushInterval ?? DEFAULT_FLUSH_INTERVAL,
-      maxQueueSize: cfg.maxQueueSize ?? DEFAULT_MAX_QUEUE_SIZE,
-      dropStrategy: cfg.dropStrategy ?? DEFAULT_DROP_STRATEGY,
-    })),
-    Match.orElse(() => ({
-      maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
-      flushInterval: DEFAULT_FLUSH_INTERVAL,
-      maxQueueSize: DEFAULT_MAX_QUEUE_SIZE,
-      dropStrategy: DEFAULT_DROP_STRATEGY,
-    })),
-  );
+const resolveBufferedConfig = (strategy: AnalyticsFlushStrategy): BufferedConfig => {
+  const cfg = Predicate.isTagged(strategy, "Buffered") ? strategy : undefined;
+
+  return {
+    maxBatchSize: cfg?.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE,
+    flushInterval: cfg?.flushInterval ?? DEFAULT_FLUSH_INTERVAL,
+    maxQueueSize: cfg?.maxQueueSize ?? DEFAULT_MAX_QUEUE_SIZE,
+    dropStrategy: cfg?.dropStrategy ?? DEFAULT_DROP_STRATEGY,
+  };
+};
 
 const resolvePerRequestTimeoutMs = (strategy: AnalyticsFlushStrategy): number =>
   Match.value(strategy).pipe(
