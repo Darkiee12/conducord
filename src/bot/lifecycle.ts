@@ -2372,6 +2372,13 @@ export const InteractionDispatcher = {
                   errorTag: Option.some("IngressDefect"),
                 });
 
+                if (interaction.type === InteractionType.enums.ApplicationCommandAutocomplete) {
+                  return {
+                    _tag: "DefectFallback" as const,
+                    autocomplete: true as const,
+                  };
+                }
+
                 const fallbackMessage = yield* formatFallbackError(onError, {
                   cause,
                   traceId,
@@ -2384,6 +2391,7 @@ export const InteractionDispatcher = {
 
                 return {
                   _tag: "DefectFallback" as const,
+                  autocomplete: false as const,
                   payload: toEphemeralResponsePayload(fallbackMessage, defaultAllowedMentions),
                 };
               }),
@@ -2393,6 +2401,13 @@ export const InteractionDispatcher = {
         );
 
         if (Predicate.isTagged(ingressOutcome, "DefectFallback")) {
+          if (ingressOutcome.autocomplete) {
+            return {
+              body: InteractionResponse.autocomplete([]),
+              followup: Option.none(),
+            };
+          }
+
           return DispatchResult.immediate(ingressOutcome.payload);
         }
 

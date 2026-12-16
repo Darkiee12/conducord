@@ -86,8 +86,10 @@ export interface ConducordApp<
 export const normalizeHttpPath = (path: string): string =>
   path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
+const URL_SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+
 export const extractPathname = (url: string): string => {
-  const schemeEnd = url.indexOf("://");
+  const schemeEnd = URL_SCHEME_PREFIX.test(url) ? url.indexOf("://") : -1;
 
   if (schemeEnd === -1) {
     return new URL(url, "http://localhost").pathname;

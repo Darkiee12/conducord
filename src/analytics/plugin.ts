@@ -331,7 +331,9 @@ const drainAllQueuedEvents = (runtime: SinkRuntime): Effect.Effect<void> =>
         return;
       }
 
-      const step = Math.max(1, runtime.config.buffered.maxBatchSize);
+      const step = Number.isFinite(runtime.config.buffered.maxBatchSize)
+        ? Math.max(1, Math.trunc(runtime.config.buffered.maxBatchSize))
+        : 1;
 
       for (let i = 0; i < allEvents.length; i += step) {
         const slice = allEvents.slice(i, i + step);
