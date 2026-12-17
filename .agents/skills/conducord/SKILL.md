@@ -54,6 +54,14 @@ export default Command.slash({
   registration: "guild", // discriminated union: "guild" rejects integrationTypes: ["user"] / UserInstall
   options: {
     target: CommandOption.user({ description: "User to greet", required: false }),
+    tone: CommandOption.string({
+      description: "Greeting tone",
+      required: true,
+      choices: [
+        { name: "Casual", value: "casual" },
+        { name: "Formal", value: "formal" },
+      ], // inferred as "casual" | "formal" (no manual re-decoding needed)
+    }),
   },
   ackPolicy: "Immediate", // default; or "Defer" | "DeferEphemeral" | "DeferUpdate" | (inv) => Effect<AckPolicy>
   middleware: Middleware.from(Guards.guildOnly()),
@@ -85,7 +93,7 @@ export const userMenu = Command.userMenu({
 - **`Command.subcommand`**: Nested slash subcommand inside a `CommandGroup` or `SubcommandGroup` (`name` optional for file routing; excludes top-level-only metadata like `nsfw`, `contexts`, `registration`, `integrationTypes`, `defaultMemberPermissions` at compile time).
 - **`Command.userMenu` / `Command.messageMenu`**: Top-level context menus (`name` required, 1–32 chars; no `description`, `options`, or `autocomplete`; `invocation` narrows to `UserMenuInvocationValue` with `targetUser`/`targetMember` or `MessageMenuInvocationValue` with `targetMessage`).
 - **`CommandGroup.make` / `SubcommandGroup.make`**: Unified constructors accepting either inline `{ name, description, middleware?, subcommands, ... }` or `{ name, meta, subcommands }` (`subcommands` is a non-empty **tuple** `[sub1, sub2]`, not a record; use `CommandGroup.meta` / `SubcommandGroup.meta` for `_group.ts` files).
-- Every `CommandOption` defaults to `required: false`, typing that field as Effect `Option.Option<T>` in `options` (unwrap with `Option.getOrElse` / `Option.match`). Pass `required: true` to unwrap directly to `T`.
+- Every `CommandOption` defaults to `required: false`, typing that field as Effect `Option.Option<T>` in `options` (unwrap with `Option.getOrElse` / `Option.match`). Pass `required: true` to unwrap directly to `T`. Static `choices` on `CommandOption.string` / `integer` / `number` narrow `T` to the literal union of choice values (empty `choices: []` falls back to `string` / `number`).
 - `autocomplete: true` on `string`/`integer`/`number` options requires a matching `autocomplete: { [optName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>> }`.
 
 ### Middleware, Guards, `Invocation.*` Accessors & Unit Testing
@@ -124,7 +132,7 @@ const inv = TestInvocation.slash({ guildId: "300000000000000010", permissions: [
 const { nextCalled } = await Effect.runPromise(TestMiddleware.run(customGuard, inv));
 ```
 - **`Middleware.make<Provides, E, Requires>` & `MiddlewareStack`**: Pass explicit type params when providing a service (e.g. `Middleware.make<RequestTrace>({ ... })`) so `R` does not widen to `unknown`. `MiddlewareStack` executes left-to-right (FIFO); earlier middleware's provided services satisfy later middleware's requirements at compile time (respecting `phase: "pre-ack" | "post-ack"` and `scope: "all" | "execute"`).
-- **`Guards`**: `deny`, `guildOnly`, `dmOnly`, `requirePermissions`, `requireGuild`, `requireRoles` (`mode?: "any" | "all"`), `ownersOnly`, and `any` (short-circuits on first passing guard, runs `next` once, propagates non-`GuardError` failures). Use `GuardMiddleware<R, E>` to annotate exported pre-ack guards cleanly. Note: `GuildId` and `RoleId` are branded `bigint`s from `effecord/model` (decode strings via `Schema.decodeUnknownSync(GuildId)(str)`).
+- **`Guards`**: `deny`, `guildOnly`, `dmOnly`, `requirePermissions`, `requireGuild`, `requireRoles` (`mode?: "any" | "all"`, short-circuits before evaluating an Effect-backed `roles` list when `memberRoles` is empty), `ownersOnly`, and `any` (short-circuits on first passing guard, runs `next` once, propagates non-`GuardError` failures). Use `GuardMiddleware<R, E>` to annotate exported pre-ack guards cleanly. Note: `GuildId` and `RoleId` are branded `bigint`s from `effecord/model` (decode strings via `Schema.decodeUnknownSync(GuildId)(str)`).
 - **`Invocation.*` accessors**: `Invocation.guildId`, `Invocation.user`, `Invocation.userId`, `Invocation.member`, `Invocation.memberRoles`, `Invocation.memberPermissions`, `Invocation.hasPermissions`, `Invocation.hasRole`, `Invocation.hasAnyRole`.
 - **`conducord/testing`**: `TestInvocation.{slash,autocomplete,component,modal,userMenu,messageMenu}` (plus `TestFixtures` and `ContextMenuTarget` `Data.TaggedEnum`) construct schema-valid `effecord` interactions with zero casts (accepting `HashMap`, `Map`, or record for `options`/`fields`); `TestMiddleware.run` returns `Effect<{ nextCalled }, E, R>` and `TestMiddleware.runWith(mwOrStack, inv, nextEffect)` returns `Effect<{ nextCalled, value: Option<A> }, ...>` while propagating `MiddlewareStack`-provided services.
 
@@ -168,11 +176,41 @@ export const AppStateLive = Layer.sync(AppState, () => ({ count: Effect.succeed(
   - `FollowupResponder`: `followup` / `followupUi` / `editFollowup` / `editFollowupUi` / `getFollowup` (return `Message`), and `deleteFollowup(messageId, options?)`.
 
 ### `Conducord.make`, Lifecycle & Runtimes
-- `Conducord.make({ routes: botRoutes, plugins?, middleware?, ingressInterceptors?, rpcGroup?, rpcGroups?, rawRoutes?, commandDefaults?, defaultAllowedMentions?, validateUi?, appLayer, onError? })` accepts heterogeneous route tuples/arrays directly, composes `plugins` layers left-to-right via `Layer.provideMerge` (so later plugins can depend on `appLayer` or earlier plugins), and validates top-level `rpcGroup`/`rpcGroups`/`rawRoutes` collisions eagerly.
+```tsx
+import { Effect } from "effect";
+import { DiscordClient } from "effecord";
+import { BotRunner, Conducord } from "conducord";
+import { Container, Message, TextDisplay, Ui } from "conducord/ui";
+import { botRoutes } from "./conducord.bot.gen";
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: AppStateLive,
+  daemons: [
+    { name: "reconcile", startAfter: "ready", run: reconcileLoop }, // shares runner.memoMap & Scope
+  ],
+  // Auto-delivers ephemeral reply (Immediate/pre-ack) or editReply (Defer*):
+  onError: ({ cause, routeKey }) =>
+    Effect.gen(function* () {
+      yield* Effect.logError("Interaction failed", cause).pipe(Effect.annotateLogs({ route: routeKey }));
+      return yield* Ui.make(
+        <Message ephemeral>
+          <Container accentColor={0xef4444}>
+            <TextDisplay>Something went wrong. Please try again.</TextDisplay>
+          </Container>
+        </Message>,
+      ).pipe(Effect.orDie);
+    }),
+});
+
+const runner = BotRunner.make(Effect.runSync(app));
+void DiscordClient.run(runner.start, { eventTypes: runner.requiredGatewayEvents });
+```
+- `Conducord.make({ routes: botRoutes, plugins?, middleware?, ingressInterceptors?, rpcGroup?, rpcGroups?, rawRoutes?, daemons?, commandDefaults?, defaultAllowedMentions?, validateUi?, appLayer, onError? })` accepts heterogeneous route tuples/arrays directly, composes `plugins` layers left-to-right via `Layer.provideMerge` (so later plugins can depend on `appLayer` or earlier plugins), merges top-level `daemons` with plugin daemons, and validates top-level `rpcGroup`/`rpcGroups`/`rawRoutes` collisions eagerly.
 - `IngressInterceptor` (`{ name?, onInteraction?, onGatewayEvent? }`) returns `IngressDecision` (`Allow`/`Deny`, helpers `allow`, `deny`, `denyEphemeral`, `denyRaw`) with `IngressDenyResponse` (`Default`/`Ephemeral`/`Raw`), supported on `Conducord.make`, `Plugin.make`, `InteractionDispatcher.make`, and `BotRunner.make`.
-- `onError: ({ cause, traceId, interaction, routeKey, invocation, locale, guildLocale }) => Effect<InteractionResponseInput>`.
+- `onError: ({ cause, traceId, interaction, routeKey, invocation, locale, guildLocale }) => Effect<InteractionResponseInput>`: central error boundary for all commands, actions, and middleware. Automatically delivers an ephemeral initial reply on `Immediate` / pre-ack failures and `editReply` on `Defer*` failures — so handlers never need repetitive `Effect.catch` blocks. Returns any `InteractionResponseInput`, including Components V2 JSX via `Ui.make(<Message><Container accentColor={0xef4444}>...</Container></Message>).pipe(Effect.orDie)`.
 - **Worker / HTTP Edge**: `export default WorkerHandler.make(Effect.runSync(app), { publicKey: (env) => env.DISCORD_PUBLIC_KEY, requestLayer: (_req, env) => Layer.succeed(EnvBindings, env) })`, `HttpEdge.fromApp(app, { publicKey, middleware?, requestLayer?, requestContext?, ... })` (interactions + RPC + raw HTTP), or `HttpEdge.httpFromApp(app, { rpcPath?, middleware?, memoMap? })` (standalone HTTP/RPC without interaction verification).
-- **VPS**: `const runner = BotRunner.make(yield* app, { eventsOnly?, interactionConcurrency?, eventConcurrency?, shutdownDrainTimeout?, memoMap? }); yield* Effect.promise(() => DiscordClient.run(runner.start, { eventTypes: runner.requiredGatewayEvents }))`. `runner.requiredGatewayEvents` always includes `"Ready"`, completing `ReadinessGate` (`await`/`complete`) and unblocking `Plugin.make({ daemons })` with `startAfter: "ready"` (vs `"boot"`).
+- **VPS**: Call `DiscordClient.run(runner.start, { eventTypes: runner.requiredGatewayEvents })` directly at the top-level process boundary (`const runner = BotRunner.make(Effect.runSync(app), ...)` — never nest `Effect.promise(() => DiscordClient.run(...))` inside `Effect.gen`). For Effect-native composition inside an Effect program, compose `DiscordClient.supervise(runner.start)` with `DiscordClient.layer(...)` / `DiscordClient.layerConfig` + `FetchHttpClient.layer`. Prefer `Conducord.make({ daemons })` or `Plugin.make({ daemons })` (`startAfter: "boot" | "ready"`) for background fibers so they share `runner.memoMap`, `appLayer`, `ReadinessGate`, and graceful shutdown automatically (`runner.requiredGatewayEvents` always includes `"Ready"`).
 
 ## 4. Reference Routing Map
 

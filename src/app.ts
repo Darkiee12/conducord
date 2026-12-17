@@ -185,6 +185,16 @@ function pluginRawRoutesOf<HttpE, HttpR>(
   return plugins.flatMap((plugin) => plugin.rawRoutes);
 }
 
+const normalizeDaemon = <DaemonE, DaemonR>(
+  daemon: PluginDaemon<DaemonE, DaemonR>,
+): PluginDaemon<never, DaemonR> => ({
+  name: daemon.name,
+  startAfter: daemon.startAfter,
+  run: daemon.run.pipe(
+    Effect.catch((error) => Effect.logError(`Plugin daemon failed (${daemon.name})`, error)),
+  ),
+});
+
 function pluginDaemonsOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
   plugins: Plugins,
 ): ReadonlyArray<PluginDaemon<never, PluginDaemonR<Plugins[number]>>>;
@@ -196,15 +206,7 @@ function pluginDaemonsOf<DaemonE, DaemonR>(
     >
   >,
 ): ReadonlyArray<PluginDaemon<never, DaemonR>> {
-  return plugins.flatMap((plugin) =>
-    plugin.daemons.map((daemon): PluginDaemon<never, DaemonR> => ({
-      name: daemon.name,
-      startAfter: daemon.startAfter,
-      run: daemon.run.pipe(
-        Effect.catch((error) => Effect.logError(`Plugin daemon failed (${daemon.name})`, error)),
-      ),
-    })),
-  );
+  return plugins.flatMap((plugin) => plugin.daemons.map(normalizeDaemon));
 }
 
 function pluginIngressInterceptorsOf<const Plugins extends ReadonlyArray<AnyPlugin>>(
@@ -369,6 +371,8 @@ function makeConducord<
   IngressR = never,
   RawE = never,
   RawR = never,
+  DaemonE = never,
+  DaemonR = never,
 >(options: {
   readonly routes: Routes;
   readonly plugins?: Plugins & ValidatePlugins<NoInfer<Plugins>, NoInfer<AppR>>;
@@ -378,6 +382,7 @@ function makeConducord<
   readonly rpcGroup?: PluginRpcGroup;
   readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
   readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
+  readonly daemons?: ReadonlyArray<PluginDaemon<DaemonE, DaemonR>>;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
@@ -411,7 +416,8 @@ function makeConducord<
     | PluginIngressR<ValidPluginElements<Plugins>>
     | MiddlewareInputRequirements<Mws>
     | ErrR
-    | IngressR,
+    | IngressR
+    | DaemonR,
     AppR | PluginProvides<ValidPluginElements<Plugins>>,
     AppE | PluginLayerE<ValidPluginElements<Plugins>>,
     PluginHttpR<ValidPluginElements<Plugins>> | RawR,
@@ -436,6 +442,8 @@ function makeConducord<
   IngressR = never,
   RawE = never,
   RawR = never,
+  DaemonE = never,
+  DaemonR = never,
 >(options: {
   readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
   readonly plugins?: Plugins;
@@ -445,6 +453,7 @@ function makeConducord<
   readonly rpcGroup?: PluginRpcGroup;
   readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
   readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
+  readonly daemons?: ReadonlyArray<PluginDaemon<DaemonE, DaemonR>>;
   readonly commandDefaults?: CommandDefaults;
   readonly defaultAllowedMentions?: AllowedMentionsPolicy;
   readonly validateUi?: boolean;
@@ -460,7 +469,8 @@ function makeConducord<
       | Exclude<RouteAutoR, MiddlewareInputAutoProvides<Mws>>
       | MiddlewareInputRequirements<Mws>
       | ErrR
-      | IngressR,
+      | IngressR
+      | DaemonR,
       AppR,
       AppE,
       RawR,
@@ -485,7 +495,8 @@ function makeConducord<
       | PluginIngressR<Plugins[number]>
       | MiddlewareInputRequirements<Mws>
       | ErrR
-      | IngressR,
+      | IngressR
+      | DaemonR,
       AppR | PluginProvides<Plugins[number]>,
       AppE | PluginLayerE<Plugins[number]>,
       PluginHttpR<Plugins[number]> | RawR,
@@ -510,6 +521,10 @@ function makeConducord<
   }
 
   const topLevelRawRoutes: ReadonlyArray<HttpRouter.Route<RawE, RawR>> = options.rawRoutes ?? [];
+
+  const topLevelDaemons: ReadonlyArray<PluginDaemon<never, DaemonR>> = (options.daemons ?? []).map(
+    normalizeDaemon,
+  );
 
   const registerTopLevelHttp = (
     seenRpcTags: Set<string>,
@@ -572,7 +587,7 @@ function makeConducord<
         validateUi,
         rpcGroups: topLevelRpcGroups,
         rawRoutes: topLevelRawRoutes,
-        daemons: [],
+        daemons: topLevelDaemons,
         ingressInterceptors: appIngressInterceptors,
       };
     });
@@ -660,7 +675,11 @@ function makeConducord<
     >(mergedRoutes, mergedMiddleware, options.commandDefaults);
 
     const appLayer = composePluginLayers(options.appLayer, plugins);
-    const daemons = pluginDaemonsOf(plugins);
+
+    const daemons: ReadonlyArray<PluginDaemon<never, DaemonR | PluginDaemonR<Plugins[number]>>> = [
+      ...topLevelDaemons,
+      ...pluginDaemonsOf(plugins),
+    ];
 
     const ingressInterceptors: ReadonlyArray<
       IngressInterceptor<IngressR | PluginIngressR<Plugins[number]>>

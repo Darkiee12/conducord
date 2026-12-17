@@ -4,6 +4,25 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-18
+
+### Added
+
+- **Const-Narrowed Static `choices` on `CommandOption`**:
+  - `CommandOption.string`, `CommandOption.integer`, and `CommandOption.number` now infer exact literal union types from non-empty `choices` tuples (e.g. `"abuse" | "tos_violation"` instead of `string`), preserving `Option.Option<LiteralUnion>` for optional options and falling back cleanly to `string` / `number` when `choices` is omitted or empty (`[]`).
+- **Top-Level `daemons` on `Conducord.make`**:
+  - Added `daemons?: ReadonlyArray<PluginDaemon<DaemonE, DaemonR>>` directly on `Conducord.make` so applications can register `"boot"` and `"ready"` background fibers sharing `runner.memoMap` and `Scope` without wrapping them in a dummy `Plugin.make`.
+
+### Changed
+
+- **Fast-Fail `Guards.requireRoles` Short-Circuit**:
+  - `Guards.requireRoles` now checks `Invocation.memberRoles(invocation).length === 0` before evaluating an Effect-backed `roles` provider, avoiding unnecessary Redis/DB lookups for DMs and role-less guild members.
+
+### Fixed
+
+- **`PluginDefinition` Variance Compatibility (`tsc 5.x` & `tsgo`)**:
+  - Split contravariant `in Provides` out of `PluginSpec` into `PluginDefinition<out Name, out Spec, in Provides>` so `Spec` is strictly covariant (`out`) and `AnyPlugin` (`PluginDefinition<string, AnyPluginSpec, never>`) accepts empty, daemon-only, and service-providing `Plugin.make(...)` definitions cleanly under TypeScript 5.x as well as `tsgo`.
+
 ## [0.5.1] - 2026-12-17
 
 ### Added

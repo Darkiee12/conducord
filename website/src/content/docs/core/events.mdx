@@ -24,11 +24,16 @@ export default Event.make({
 
 ## Centralized Error Handling (`onError`)
 
-Conducord catches typed errors and unexpected defects from commands, actions, and middleware and routes them through `onError` on `Conducord.make`:
+Conducord catches typed errors and unexpected defects from commands, actions, and middleware and routes them through `onError` on `Conducord.make`.
 
-```ts
+`onError` automatically adapts delivery to the interaction's current ACK state — sending an ephemeral initial reply for `Immediate` or pre-ack failures, and calling `editReply` for `Defer`, `DeferEphemeral`, or `DeferUpdate` failures — so individual handlers do not need repetitive `Effect.catch` boilerplate.
+
+Because `onError` returns any `InteractionResponseInput`, you can return either a plain message object or a Components v2 JSX tree serialized with `Ui.make`:
+
+```tsx
 import { Effect, Layer } from "effect";
 import { Conducord } from "conducord";
+import { Container, Message, TextDisplay, Ui } from "conducord/ui";
 import { botRoutes } from "./conducord.bot.gen";
 
 const app = Conducord.make({
@@ -40,10 +45,13 @@ const app = Conducord.make({
         Effect.annotateLogs({ route: routeKey }),
       );
 
-      return {
-        content: "Something went wrong. Please try again.",
-        ephemeral: true,
-      };
+      return yield* Ui.make(
+        <Message ephemeral>
+          <Container accentColor={0xef4444}>
+            <TextDisplay>Something went wrong. Please try again.</TextDisplay>
+          </Container>
+        </Message>,
+      ).pipe(Effect.orDie);
     }),
 });
 ```

@@ -147,13 +147,17 @@ export const Guards = {
       scope: "execute",
       run: (invocation, next) =>
         Effect.gen(function* () {
+          const memberRoles = Invocation.memberRoles(invocation);
+
+          if (memberRoles.length === 0) {
+            return yield* makeGuardError("MISSING_ROLES", resolvedOptions.message);
+          }
+
           const required = Effect.isEffect(roles) ? yield* roles : roles;
 
           if (required.length === 0) {
             return yield* makeGuardError("MISSING_ROLES", resolvedOptions.message);
           }
-
-          const memberRoles = Invocation.memberRoles(invocation);
 
           const matched =
             resolvedOptions.mode === "all"

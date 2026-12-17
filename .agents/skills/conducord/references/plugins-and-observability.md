@@ -168,9 +168,9 @@ const obsLayer = Observability.layer({
 
 - `Plugin.make({ name, routes?, layer?, middleware?, rpcGroup?, rawRoutes?, daemons?, ingressInterceptors? })`:
   - Use `Layer.scoped` + `Effect.acquireRelease` for resource cleanup.
-  - `daemons`: `ReadonlyArray<{ name, startAfter: "boot" | "ready", run }>` forked by `BotRunner` (`"ready"` waits on `ReadinessGate.await`).
+  - `daemons`: `ReadonlyArray<{ name, startAfter: "boot" | "ready", run }>` forked by `BotRunner` (`"ready"` waits on `ReadinessGate.await`) on the app's shared `Layer.MemoMap` and `Scope`.
   - `Conducord.make({ plugins })` composes plugin layers sequentially left-to-right via `Layer.provideMerge` so later plugins can depend on services from `appLayer` or earlier plugins.
-- `Conducord.make` also accepts top-level `rpcGroup`, `rpcGroups`, `rawRoutes` (`HttpRouter.route("GET", "/path", HttpServerResponse.text(...))` from `conducord/http`), and `ingressInterceptors`.
+- `Conducord.make` also accepts top-level `daemons` (merged with plugin daemons — no wrapper plugin needed for app-level background loops), `rpcGroup`, `rpcGroups`, `rawRoutes` (`HttpRouter.route("GET", "/path", HttpServerResponse.text(...))` from `conducord/http`), `ingressInterceptors`, and `onError` (auto-routes ephemeral initial reply vs `editReply` and accepts `Ui.make(<Message>...</Message>).pipe(Effect.orDie)`).
 - **Layer ordering**: `appLayer` must have `R = never` and runs *before* `plugins`. If an RPC handler group needs a plugin service (e.g. `CacheStore`), wrap it in a `Plugin.make({ name, layer: myRpcHandlers })` placed *after* that plugin in `plugins`.
 - `HttpEdge.fromApp(builtApp, { publicKey, interactionsPath?, rpcPath?, middleware?, requestLayer?, requestContext?, memoMap? })` (from `conducord/http`) mounts Discord interactions (`/interactions`), app/plugin RPC groups (`/api/rpc`), and `rawRoutes` on one shared `Layer.MemoMap`. `middleware` takes a **single** `HttpEdgeAppMiddleware` function (not an array).
 - `HttpEdge.httpFromApp(builtApp, { rpcPath?, middleware?, memoMap? })` serves app/plugin RPC groups and `rawRoutes` standalone without Discord interaction verification.

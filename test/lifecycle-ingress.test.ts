@@ -368,6 +368,146 @@ describe("ReadinessGate and Plugin.daemons", () => {
       }),
     );
   });
+
+  it("runs top-level Conducord.make({ daemons }) for boot/ready, shares AppR via runner.memoMap, and tears down cleanly", async () => {
+    class SharedDaemonState extends Context.Service<
+      SharedDaemonState,
+      { readonly instanceId: string; readonly events: Ref.Ref<ReadonlyArray<string>> }
+    >()("test/SharedDaemonState") {}
+
+    let layerBuilds = 0;
+
+    const appLayer = Layer.effect(
+      SharedDaemonState,
+      Effect.gen(function* () {
+        layerBuilds += 1;
+        const events = yield* Ref.make<ReadonlyArray<string>>([]);
+
+        return {
+          instanceId: `inst-${String(layerBuilds)}`,
+          events,
+        };
+      }),
+    );
+
+    const bootStarted = await Effect.runPromise(Deferred.make<void>());
+    const readyStarted = await Effect.runPromise(Deferred.make<ReadyInfo>());
+    const bootStopped = await Effect.runPromise(Ref.make(false));
+    const readyStopped = await Effect.runPromise(Ref.make(false));
+
+    const pluginDaemonStarted = await Effect.runPromise(Deferred.make<void>());
+
+    const helperPlugin = Plugin.make({
+      name: "daemon-merge-helper",
+      daemons: [
+        {
+          name: "plugin-boot-daemon",
+          startAfter: "boot",
+          run: Deferred.succeed(pluginDaemonStarted, undefined).pipe(Effect.andThen(Effect.never)),
+        },
+      ],
+    });
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [],
+        plugins: [helperPlugin],
+        appLayer,
+        daemons: [
+          {
+            name: "app-boot-daemon",
+            startAfter: "boot",
+            run: Effect.gen(function* () {
+              const state = yield* SharedDaemonState;
+
+              yield* Ref.update(state.events, (list) => [...list, `boot:${state.instanceId}`]);
+              yield* Deferred.succeed(bootStarted, undefined);
+
+              return yield* Effect.never.pipe(
+                Effect.onInterrupt(() =>
+                  Ref.set(bootStopped, true).pipe(
+                    Effect.andThen(Ref.update(state.events, (list) => [...list, "boot:stop"])),
+                  ),
+                ),
+              );
+            }),
+          },
+          {
+            name: "app-ready-daemon",
+            startAfter: "ready",
+            run: Effect.gen(function* () {
+              const state = yield* SharedDaemonState;
+              const gate = yield* ReadinessGate;
+              const info = yield* gate.await;
+
+              yield* Ref.update(state.events, (list) => [
+                ...list,
+                `ready:${state.instanceId}:${String(info.shardCount)}`,
+              ]);
+
+              yield* Deferred.succeed(readyStarted, info);
+
+              return yield* Effect.never.pipe(
+                Effect.onInterrupt(() =>
+                  Ref.set(readyStopped, true).pipe(
+                    Effect.andThen(Ref.update(state.events, (list) => [...list, "ready:stop"])),
+                  ),
+                ),
+              );
+            }),
+          },
+        ],
+      }),
+    );
+
+    expect(app.daemons.length).toBe(3);
+
+    const memoMap = Layer.makeMemoMapUnsafe();
+    const runner = BotRunner.make(app, { memoMap });
+
+    expect(runner.requiredGatewayEvents.has("Ready")).toBe(true);
+
+    const mockGateway = await Effect.runPromise(makeMockGateway());
+    const restLayer = makeMockRestLayer();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const runnerFiber = yield* Effect.forkChild(
+          runner.start.pipe(Effect.provide(Layer.merge(mockGateway.layer, restLayer))),
+        );
+
+        yield* Deferred.await(bootStarted);
+        yield* Deferred.await(pluginDaemonStarted);
+        yield* Effect.sleep(Duration.millis(20));
+        expect(yield* Deferred.isDone(readyStarted)).toBe(false);
+
+        yield* mockGateway.emitReady;
+
+        const readyInfo = yield* Deferred.await(readyStarted);
+        expect(readyInfo.shardCount).toBe(2);
+
+        const memoContext = yield* Layer.buildWithMemoMap(
+          app.appLayer,
+          memoMap,
+          yield* Effect.scope,
+        );
+
+        const stateFromMemo = Context.get(memoContext, SharedDaemonState);
+
+        yield* Fiber.interrupt(runnerFiber);
+
+        expect(layerBuilds).toBe(1);
+        expect(yield* Ref.get(bootStopped)).toBe(true);
+        expect(yield* Ref.get(readyStopped)).toBe(true);
+
+        const recorded = yield* Ref.get(stateFromMemo.events);
+        expect(recorded[0]).toBe("boot:inst-1");
+        expect(recorded[1]).toBe("ready:inst-1:2");
+        expect(recorded).toContain("boot:stop");
+        expect(recorded).toContain("ready:stop");
+      }).pipe(Effect.scoped),
+    );
+  });
 });
 
 describe("IngressInterceptor", () => {

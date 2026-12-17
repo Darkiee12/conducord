@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install Conducord v0.5.1, configure TypeScript JSX, and enable static Oxlint rules.
+description: Install Conducord v0.5.2, configure TypeScript JSX, and enable static Oxlint rules.
 ---
 
 import { TabItem, Tabs } from "@astrojs/starlight/components";
@@ -105,6 +105,14 @@ To add Conducord to an existing project:
     ```
   </TabItem>
 </Tabs>
+
+### Installing from GitHub Releases (Without npm)
+
+If you install directly from GitHub instead of npm, use the prebuilt CI-validated release tarball rather than a raw `git+https://` URL (which omits prebuilt `dist/` artifacts and expects optional dev/peer dependencies like `bullmq` to compile from source):
+
+```bash
+bun add https://github.com/Darkiee12/conducord/releases/download/v0.5.2/conducord-0.5.2.tgz
+```
 
 ### TypeScript JSX Configuration
 

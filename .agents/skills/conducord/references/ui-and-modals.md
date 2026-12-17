@@ -19,7 +19,27 @@ Manual serialization: `Ui.make(<Message>...</Message>)`, `Ui.makeModal(<Modal>..
 - `<Message content? embeds? ephemeral? tts? allowedMentions? flags?>{children}</Message>`
 - Never wrap `<Message>` inside a `Fragment` (`<>...</>`) or another component.
 - **Classic mode**: `content` and/or `<Embed>` / `embeds` and/or up to **5** top-level `<ActionRow>`s.
-- **Components V2 mode** (sets `IsComponentsV2` flag automatically): `<Container accentColor? spoiler?>`, `<Section accessory={Button | Thumbnail}>` (1–3 `<TextDisplay>` children), `<TextDisplay>` (`string | number` children OR `content` prop, mutually exclusive), `<Separator divider? spacing?: "small" | "large" />`, `<MediaGallery>` (`<MediaGalleryItem url description? spoiler? />` or `items`), `<Thumbnail url description? spoiler? />`, `<File url="attachment://..." spoiler? />`.
+- **Components V2 mode** (sets `IsComponentsV2` flag automatically): `<Container accentColor? spoiler?>`, `<Section accessory={Button | Thumbnail}>` (1–3 `<TextDisplay>` children), `<TextDisplay>` (`TextChild` children — strings, numbers, nested arrays, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>`, or userland JSX components returning them — OR `content` prop, mutually exclusive), `<Separator divider? spacing?: "small" | "large" />`, `<MediaGallery>` (`<MediaGalleryItem url description? spoiler? />` or `items`), `<Thumbnail url description? spoiler? />`, `<File url="attachment://..." spoiler? />`.
+- **Reusable text lists & safe truncation**: Compose multiline/list helpers as plain userland JSX components returning `<Format>` or `TextChild` arrays inside `<TextDisplay>`. Truncate dynamic lists at the **item level** before rendering rather than slicing raw serialized markdown (which can split mentions, timestamps, code blocks, or spoilers):
+
+```tsx
+import { Format, TextDisplay } from "conducord/ui";
+
+const ItemList = ({ items, limit = 10 }: { readonly items: ReadonlyArray<string>; readonly limit?: number }) => {
+  const shown = items.slice(0, limit);
+  const overflow = items.length - shown.length;
+  return (
+    <TextDisplay>
+      {shown.map((item, i) => (
+        <Format key={item}>
+          {i > 0 ? "\n" : ""}• <Format code>{item}</Format>
+        </Format>
+      ))}
+      {overflow > 0 ? `\n…and ${String(overflow)} more` : ""}
+    </TextDisplay>
+  );
+};
+```
 - **Never** combine `content` or `embeds` on `<Message>` with any Components V2 element.
 
 ## Interactive Components (ActionRow)

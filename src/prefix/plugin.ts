@@ -182,7 +182,6 @@ function makePrefixPlugin<
       | Exclude<ErrR, PrefixResponder | PrefixInvocation>;
     readonly routeAckR: never;
     readonly routeAutoR: never;
-    readonly provides: PrefixBotUserState;
     readonly layerE: never;
     readonly layerR: never;
     readonly mwE: never;
@@ -195,7 +194,8 @@ function makePrefixPlugin<
     readonly daemonE: never;
     readonly daemonR: never;
     readonly ingressR: never;
-  }
+  },
+  PrefixBotUserState
 >;
 function makePrefixPlugin<CmdE, CmdR, ResolveE, ResolveR, MentionE, MentionR, MwE, MwR, ErrE, ErrR>(
   options: PrefixPluginImplOptions<
@@ -217,7 +217,6 @@ function makePrefixPlugin<CmdE, CmdR, ResolveE, ResolveR, MentionE, MentionR, Mw
     readonly routeR: DiscordRest | PrefixBotUserState | CmdR | MwR | ResolveR | MentionR | ErrR;
     readonly routeAckR: never;
     readonly routeAutoR: never;
-    readonly provides: PrefixBotUserState;
     readonly layerE: never;
     readonly layerR: never;
     readonly mwE: never;
@@ -230,7 +229,8 @@ function makePrefixPlugin<CmdE, CmdR, ResolveE, ResolveR, MentionE, MentionR, Mw
     readonly daemonE: never;
     readonly daemonR: never;
     readonly ingressR: never;
-  }
+  },
+  PrefixBotUserState
 > {
   type AllPrefixErrors =
     | CmdE

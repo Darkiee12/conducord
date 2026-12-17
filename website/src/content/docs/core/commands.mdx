@@ -69,8 +69,8 @@ Setting `registration: "guild"` accepts `"guild"` or `ApplicationIntegrationType
 
 ### Supported `CommandOption` Builders
 
-- `CommandOption.string` (supports `choices` or `autocomplete: true`, `minLength`, `maxLength`)
-- `CommandOption.integer` / `CommandOption.number` (supports `choices` or `autocomplete: true`, `minValue`, `maxValue`)
+- `CommandOption.string` (supports `choices` with literal-union type inference — falling back to `string` for `choices: []` — or `autocomplete: true`, `minLength`, `maxLength`)
+- `CommandOption.integer` / `CommandOption.number` (supports `choices` with literal-union type inference — falling back to `number` for `choices: []` — or `autocomplete: true`, `minValue`, `maxValue`)
 - `CommandOption.boolean`
 - `CommandOption.user`
 - `CommandOption.channel` (supports `channelTypes`)

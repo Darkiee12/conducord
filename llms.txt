@@ -1,4 +1,4 @@
-# conducord v0.5.1
+# conducord v0.5.2
 
 Effect v4 Discord framework built on Effecord with typed file-based routes (including nested subcommand trees and co-located context menus), role-segmented command constructors (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`), left-to-right ordered `MiddlewareStack`, strict Discord JSX (`conducord/ui`), branded `CustomId`s, stateless `Guards`, static JSX linting (`conducord/lint`), full-stack plugins (`Plugin.make` + `HttpEdge.fromApp` / `HttpEdge.httpFromApp`), lifecycle daemons (`ReadinessGate`) & `IngressInterceptor`, typed autocomplete, Vite Gateway HMR (`conducord dev --hmr`), VPS Gateway (`BotRunner`), and Cloudflare Workers HTTP interactions (`WorkerHandler`).
 
@@ -33,7 +33,7 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
   - `Command.collectRouteModule(mod, slug)` & `Command.collectContextMenus(mod)` — namespace-import collectors emitted by `conducord generate` to bind `default` and lift co-located `export const userMenu` / `export const messageMenu` exports to top-level routes.
   - **Discriminated `RegistrationConfig`**: `{ registration?: "global", integrationTypes?: ReadonlyArray<IntegrationTypeInput> } | { registration: "guild", integrationTypes?: ReadonlyArray<GuildOnlyIntegrationTypeInput> }` shared by `Command.slash`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.make`, and `CommandGroup.meta`. `registration: "guild"` accepts `"guild"` / `GuildInstall` and rejects `"user"` / `UserInstall` at compile time.
   - Default `ackPolicy`: `"Immediate"`. Supports static `"Immediate" | "Defer" | "DeferEphemeral" | "DeferUpdate"` or a dynamic `(invocation) => Effect.Effect<AckPolicy, E, AckR>` function resolved after `pre-ack` middleware.
-  - Options use `CommandOption.string`, `CommandOption.integer`, `CommandOption.number`, `CommandOption.boolean`, `CommandOption.user`, `CommandOption.channel`, `CommandOption.role`, `CommandOption.mentionable`, `CommandOption.attachment`.
+  - Options use `CommandOption.string`, `CommandOption.integer`, `CommandOption.number`, `CommandOption.boolean`, `CommandOption.user`, `CommandOption.channel`, `CommandOption.role`, `CommandOption.mentionable`, `CommandOption.attachment`. Static `choices` on `string`/`integer`/`number` narrow the inferred option value to a literal union (empty `choices: []` falls back to `string`/`number`).
   - Options with `autocomplete: true` (string/integer/number, mutually exclusive with `choices`) require a matching handler in `autocomplete: { [optionName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>, E, AutoR> }`. Results are automatically sanitized (<=25 choices, <=100 chars, finite numbers) and fail-soft to `[]` on error/timeout.
 - **Unified `CommandGroup` and `SubcommandGroup`:**
   - `CommandGroup.make({ name, description, registration?, middleware?, subcommands, ... })` or `CommandGroup.make({ name, meta, subcommands })`, plus `CommandGroup.meta({ description, registration?, middleware?, defaultMemberPermissions?, contexts?, integrationTypes?, nsfw?, nameLocalizations?, descriptionLocalizations? })`.
@@ -47,7 +47,7 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
 - `Action.modal({ id?, routePath?, fields, params?, ackPolicy?, middleware?, handler })`
   - `fields`: `readonly string[]` (`as const`) or `Record<string, ModalFieldDescriptor>`. Default `ackPolicy`: `"DeferEphemeral"`. Handler receives typed `fields` and `action.fields` provides typed `ModalFieldHandle`s for Modal V2 controls (`<ShortInput field={action.fields.reason} />`, `<ParagraphInput field={...} />`, `<ModalStringSelect field={...} />`). Returns branded `ModalCustomId` from `yield* action.customId(paramsTuple)`.
   - For manual custom IDs outside `Action.*`, use `CustomId.unsafeButton(...)`, `CustomId.unsafeSelect<Kind>(...)`, or `CustomId.unsafeModal(...)`.
-- `Guards` & `GuardMiddleware<R, E>`: Stateless pre-ack middleware (`Guards.guildOnly(message?)`, `Guards.dmOnly(message?)`, `Guards.requireGuild(guildIdsOrEffect, message?)`, `Guards.requirePermissions(perms, message?)`, `Guards.requireRoles(roleIdsOrEffect, { mode?: "any" | "all", message? } | message?)`, `Guards.ownersOnly(idsOrEffect, message?)`, `Guards.any(guards, message?)`, and `Guards.deny(code, message, { retryAfterMs? })`). Fails with `GuardError` (codes include `GUILD_ONLY`, `DM_ONLY`, `GUILD_NOT_ALLOWED`, `MISSING_PERMISSIONS`, `MISSING_ROLES`, `NOT_OWNER`, `RATE_LIMITED`; logged at `Debug`, routed through `onError`, defaulting to an ephemeral reply). Use `GuardMiddleware<R, E>` as the concise alias for `MiddlewareDefinition<Invocation, never, GuardError | E, R, "execute", "pre-ack">`.
+- `Guards` & `GuardMiddleware<R, E>`: Stateless pre-ack middleware (`Guards.guildOnly(message?)`, `Guards.dmOnly(message?)`, `Guards.requireGuild(guildIdsOrEffect, message?)`, `Guards.requirePermissions(perms, message?)`, `Guards.requireRoles(roleIdsOrEffect, { mode?: "any" | "all", message? } | message?)` — short-circuits before evaluating Effect-backed `roles` when `memberRoles` is empty, `Guards.ownersOnly(idsOrEffect, message?)`, `Guards.any(guards, message?)`, and `Guards.deny(code, message, { retryAfterMs? })`). Fails with `GuardError` (codes include `GUILD_ONLY`, `DM_ONLY`, `GUILD_NOT_ALLOWED`, `MISSING_PERMISSIONS`, `MISSING_ROLES`, `NOT_OWNER`, `RATE_LIMITED`; logged at `Debug`, routed through `onError`, defaulting to an ephemeral reply). Use `GuardMiddleware<R, E>` as the concise alias for `MiddlewareDefinition<Invocation, never, GuardError | E, R, "execute", "pre-ack">`.
 - `Invocation` accessors: Namespace-first helpers on `Invocation` (`Invocation.guildId`, `Invocation.user`, `Invocation.userId`, `Invocation.member`, `Invocation.memberRoles`, `Invocation.memberPermissions`, `Invocation.hasPermissions`, `Invocation.hasRole`, `Invocation.hasAnyRole`) so custom guards never drop down to raw `effecord` interaction shapes.
 - `CommandSync`: Workerd-safe programmatic sync (`CommandSync.syncGlobal(app, options?)` and `CommandSync.syncGuild(app, guildId, options?)` with `includeGlobal`, `filter`, `allowEmpty`, `withLocalizations`). Fails with `CommandSyncEmptyError` if 0 commands match unless `allowEmpty: true`.
 - `Event.make({ event, handler })`
@@ -74,13 +74,14 @@ Responders are enforced statically by Effect requirements (`R`). `InitialRespond
 
 - `Plugin.make({ name, routes?, layer?, middleware?, rpcGroup?, rawRoutes?, daemons?, ingressInterceptors? })`
   - Composes reusable Discord routes, `Layer`s (use `Layer.scoped` + `Effect.acquireRelease` for lifecycle), interaction-scoped global middleware (`MiddlewareStack` or tuple; skips `Event` routes), typed RPC groups (`rpcGroup`), raw `effect/http` routes (`rawRoutes`), scoped background `daemons` (`{ name, startAfter: "boot" | "ready", run }`), and `ingressInterceptors`.
-- `Conducord.make({ routes, plugins?, middleware?, ingressInterceptors?, rpcGroup?, rpcGroups?, rawRoutes?, commandDefaults?, defaultAllowedMentions?, validateUi?, appLayer, onError? })`
+- `Conducord.make({ routes, plugins?, middleware?, ingressInterceptors?, rpcGroup?, rpcGroups?, rawRoutes?, daemons?, commandDefaults?, defaultAllowedMentions?, validateUi?, appLayer, onError? })`
   - **Sequential plugin layer composition**: `plugins` layers are composed left-to-right via `Layer.provideMerge` (with compile-time `ValidatePluginLayerOrder`), so later plugins can depend on services provided by `appLayer` or earlier plugins.
-  - **Top-level HTTP/RPC**: accepts `rpcGroup`, `rpcGroups`, and `rawRoutes` directly on `Conducord.make` with eager collision checks against plugin and interaction routes.
+  - **Top-level HTTP/RPC & daemons**: accepts `rpcGroup`, `rpcGroups`, `rawRoutes`, and `daemons` directly on `Conducord.make` with eager collision checks against plugin and interaction routes and merged `boot`/`ready` daemon execution.
   - **Ingress interception**: `IngressInterceptor` (`{ name?, onInteraction?, onGatewayEvent? }`) returns `IngressDecision` (`Allow({ annotations })` / `Deny({ response })`, with helpers `IngressDecision.allow(annotations?)`, `deny(response?)`, `denyEphemeral(input)`, `denyRaw(payload)`) and `IngressDenyResponse` (`Default` / `Ephemeral` / `Raw`). Accepted on `Conducord.make`, `Plugin.make`, `InteractionDispatcher.make`, and `BotRunner.make`.
   - `defaultAllowedMentions`: `AllowedMentionsPolicy` (`Data.TaggedEnum`), defaulting to `AllowedMentionsPolicy.None()` (`{ parse: [] }`) to prevent accidental `@everyone`/`@here`/role pings; pass `AllowedMentionsPolicy.Unrestricted()` to opt out or `AllowedMentionsPolicy.Custom({ allowedMentions })` for a custom default.
   - `commandDefaults`: applies default `contexts`, `integrationTypes`, `defaultMemberPermissions`, and `nsfw` across all top-level commands (explicit `defaultMemberPermissions: null` overrides to public).
   - `middleware`: app-level global middleware (`MiddlewareStack` or tuple) executed outer-to-inner before plugin middleware.
+  - `onError`: centralized error handler (`({ cause, traceId, interaction, routeKey, invocation, locale, guildLocale }) => Effect<InteractionResponseInput>`) that automatically delivers an ephemeral initial reply for `Immediate`/pre-ack failures and `editReply` for `Defer*` failures, and supports Components V2 JSX via `Ui.make(<Message><Container accentColor={0xef4444}>...</Container></Message>).pipe(Effect.orDie)`.
   - Returns `Effect.Effect<ConducordApp<...>, RouteCollisionError | PluginCollisionError | CommandHierarchyError>`.
 
 ### File-Based Tree-Walking Commands & Co-Location (`src/routes/bot/commands/`)
@@ -92,7 +93,7 @@ Responders are enforced statically by Effect requirements (`R`). `InitialRespond
 
 ### Runtimes: VPS vs Cloudflare Workers vs Unified `HttpEdge.fromApp`
 
-- **VPS (Gateway via `BotRunner` + Effecord `DiscordClient.run`):**
+- **VPS (Gateway via `BotRunner` + Effecord `DiscordClient.run` / `DiscordClient.supervise`):**
   ```ts
   import { Effect } from "effect";
   import { DiscordClient } from "effecord";
@@ -103,22 +104,25 @@ Responders are enforced statically by Effect requirements (`R`). `InitialRespond
   export const app = Conducord.make({
     routes: botRoutes,
     appLayer: Observability.layer({ mode: "dev" }),
+    daemons: [{ name: "reconcile", startAfter: "ready", run: reconcileLoop }],
+    onError: ({ cause, routeKey }) =>
+      Effect.logError("Interaction failed", cause).pipe(
+        Effect.annotateLogs({ route: routeKey }),
+        Effect.as({ content: "Something went wrong.", ephemeral: true }),
+      ),
   });
 
-  const main = Effect.gen(function* () {
-    const built = yield* app;
-    const runner = BotRunner.make(built);
-    yield* Effect.promise(() =>
-      DiscordClient.run(runner.start, {
-        eventTypes: runner.requiredGatewayEvents,
-      }),
-    );
-  });
+  const built = Effect.runSync(app);
+  const runner = BotRunner.make(built);
 
-  void Effect.runPromise(main);
+  void DiscordClient.run(runner.start, {
+    eventTypes: runner.requiredGatewayEvents,
+  });
   ```
+  - Call `DiscordClient.run` at the top-level process boundary (never wrap it in `Effect.promise` inside `Effect.gen`). For Effect-native composition inside an Effect program, use `DiscordClient.supervise(runner.start)` provided with `DiscordClient.layer(...)` (or `DiscordClient.layerConfig`) and `FetchHttpClient.layer`.
+  - Prefer `Conducord.make({ daemons })` or `Plugin.make({ daemons })` for background loops so they share `runner.memoMap`, `appLayer`, `ReadinessGate`, and graceful shutdown automatically.
   - `BotRunner.make(app, options?)` supports `BotRunnerOptions`: `eventsOnly` (skip interaction dispatch for decoupled Gateway event workers), `interactionConcurrency`, `eventConcurrency`, `shutdownDrainTimeout` (default `"5 seconds"` for draining in-flight followups), `memoMap`, and `ingressInterceptors`.
-  - `runner.requiredGatewayEvents` always includes `"Ready"` so `ReadinessGate` (`await` / `complete`, completed on the first Gateway `"Ready"` event) and `startAfter: "ready"` plugin daemons never deadlock under Effecord's `eventTypes` filter.
+  - `runner.requiredGatewayEvents` always includes `"Ready"` so `ReadinessGate` (`await` / `complete`, completed on the first Gateway `"Ready"` event) and `startAfter: "ready"` app/plugin daemons never deadlock under Effecord's `eventTypes` filter.
 - **Cloudflare Workers (HTTP Interactions via `WorkerHandler` + `RuntimeBindings`):**
   ```ts
   import { Effect, Layer } from "effect";
@@ -164,7 +168,7 @@ Serialize JSX trees with `const payload = yield* Ui.serialize(<Message>...</Mess
   - Selects (require matching branded `SelectCustomId<Kind>`): `<StringSelect customId options placeholder? minValues? maxValues? required? disabled? />`, `<UserSelect />`, `<RoleSelect />`, `<ChannelSelect channelTypes? />`, `<MentionableSelect />` (all 4 entity selects support `defaultValues?` and `required?`).
   - Emoji shorthand: `emoji="🔥"` or `{ id, name?, animated? }`.
 - **Components v2 (sets `IsComponentsV2` flag automatically):**
-  - `<TextDisplay>Hello {name}</TextDisplay>` (accepts `string | number` children OR `content` prop, mutually exclusive).
+  - `<TextDisplay>Hello {name}</TextDisplay>` (accepts `TextChild` children — strings, numbers, nested arrays, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>`, or userland JSX components returning them — OR `content` prop, mutually exclusive; truncate dynamic lists at the item level before rendering rather than slicing raw markdown).
   - `<Container accentColor? spoiler?>{children}</Container>`
   - `<Section accessory={Button | Thumbnail}>{TextDisplay children}</Section>`
   - `<Thumbnail url description? spoiler? />`

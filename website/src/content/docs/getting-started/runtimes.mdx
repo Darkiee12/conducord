@@ -12,7 +12,7 @@ Conducord separates your application definition (`Conducord.make`) from the tran
 | Slash commands & context menus | Yes | Yes |
 | Buttons, selects, modals, autocomplete | Yes | Yes |
 | Gateway events (`Event.make`) & `ReadinessGate` | No (compile-time gated by `GatewayCapability`) | Yes |
-| Plugin daemons (`Plugin.make({ daemons })`) | No | Yes (`"boot"` / `"ready"`) |
+| App & plugin daemons (`Conducord.make({ daemons })` / `Plugin.make({ daemons })`) | No | Yes (`"boot"` / `"ready"`) |
 | Prefix commands (`conducord/prefix`) | No (omitted from `workerd` export) | Yes |
 | Background tasks (`conducord/tasks`) | Cron triggers via `triggerCron` | In-memory or durable `BullMQTaskDriver` |
 | Colocated HTTP / RPC API (`HttpEdge`) | Yes (`HttpEdge.fromApp`) | Yes (`HttpEdge.httpFromApp` + shared `memoMap`) |
@@ -52,7 +52,7 @@ To also serve top-level (`Conducord.make({ rpcGroup, rawRoutes })`) or plugin RP
 
 ## Bun / Node VPS (`BotRunner`)
 
-Use `BotRunner.make` with Effecord's `DiscordClient.run` for full Gateway support. `BotRunner` computes `runner.requiredGatewayEvents` (always including `"Ready"` so `ReadinessGate` and `startAfter: "ready"` plugin daemons never deadlock), tracks deferred Phase 2 followups in a scoped `FiberSet` with graceful shutdown draining, and provides `GatewayCapability`:
+Use `BotRunner.make` with Effecord's `DiscordClient.run` at your top-level entrypoint for full Gateway support. `BotRunner` computes `runner.requiredGatewayEvents` (always including `"Ready"` so `ReadinessGate` and `startAfter: "ready"` daemons never deadlock), tracks deferred Phase 2 followups in a scoped `FiberSet` with graceful shutdown draining, and provides `GatewayCapability`:
 
 ```ts
 import { Effect } from "effect";
@@ -66,23 +66,38 @@ export const app = Conducord.make({
   appLayer: Observability.layer({ mode: "dev", verbosity: "concise" }),
 });
 
-const main = Effect.gen(function* () {
-  const built = yield* app;
-  const runner = BotRunner.make(built, {
-    interactionConcurrency: 32,
-    eventConcurrency: 32,
-    shutdownDrainTimeout: "10 seconds",
-  });
-
-  yield* Effect.promise(() =>
-    DiscordClient.run(runner.start, {
-      eventTypes: runner.requiredGatewayEvents,
-    }),
-  );
+const built = Effect.runSync(app);
+const runner = BotRunner.make(built, {
+  interactionConcurrency: 32,
+  eventConcurrency: 32,
+  shutdownDrainTimeout: "10 seconds",
 });
 
-void Effect.runPromise(main);
+void DiscordClient.run(runner.start, {
+  eventTypes: runner.requiredGatewayEvents,
+});
 ```
+
+`DiscordClient.run` executes the Effect runtime at the process boundary (handling `SIGINT`/`SIGTERM`), so call it directly at the top level rather than nesting `Effect.promise(() => DiscordClient.run(...))` inside an `Effect.gen`.
+
+If you want to compose Gateway supervision inside an Effect program (for example, alongside an HTTP server or custom runtime), use Effecord's Effect-native `DiscordClient.supervise` with `DiscordClient.layer` (or `DiscordClient.layerConfig`) and `FetchHttpClient.layer`:
+
+```ts
+import { Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/unstable/http";
+import { DiscordClient, DiscordConfig } from "effecord";
+
+const gatewayLayer = DiscordClient.layerConfig.pipe(
+  Layer.provide(DiscordConfig.fromEnv({ eventTypes: runner.requiredGatewayEvents })),
+  Layer.provide(FetchHttpClient.layer),
+);
+
+const program = DiscordClient.supervise(runner.start).pipe(
+  Effect.provide(gatewayLayer),
+);
+```
+
+For app background workers and reconciliation loops that need access to `appLayer`, `ReadinessGate`, or graceful shutdown, register them via [`Conducord.make({ daemons })` or `Plugin.make({ daemons })`](../plugins/custom-plugins/#background-daemons--readinessgate) instead of manually building layers with `runner.memoMap`.
 
 ### `BotRunnerOptions` Reference
 
