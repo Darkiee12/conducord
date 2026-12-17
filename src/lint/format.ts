@@ -1,4 +1,4 @@
-import { Effect, Option, Predicate, Ref } from "effect";
+import { Effect, Match, Option, Predicate, Ref } from "effect";
 import {
   Diagnostic,
   Rule,
@@ -88,126 +88,104 @@ const detectTemplateLiteralSuggestion = (node: ESTree.TemplateLiteral): Option.O
   return Option.none();
 };
 
+const reportSuggestion = (
+  ctx: Effect.Success<typeof RuleContext>,
+  node: ESTree.Node,
+  suggestion: Option.Option<string>,
+): Effect.Effect<void> =>
+  Option.match(suggestion, {
+    onNone: () => Effect.void,
+    onSome: (message) => ctx.report(Diagnostic.make({ node, message })),
+  });
+
 const checkExpression = (
   ctx: Effect.Success<typeof RuleContext>,
   tracker: ImportTracker,
   rawExpr: ESTree.Expression,
 ): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const expr = unwrapExpression(rawExpr);
+  Match.value(unwrapExpression(rawExpr)).pipe(
+    Match.withReturnType<Effect.Effect<void>>(),
+    Match.discriminators("type")({
+      Literal: (expr) =>
+        Predicate.isString(expr.value)
+          ? reportSuggestion(ctx, expr, detectRawMarkupSuggestion(expr.value))
+          : Effect.void,
+      TemplateLiteral: (expr) => reportSuggestion(ctx, expr, detectTemplateLiteralSuggestion(expr)),
+      ConditionalExpression: (expr) =>
+        Effect.andThen(
+          checkExpression(ctx, tracker, expr.consequent),
+          checkExpression(ctx, tracker, expr.alternate),
+        ),
+      LogicalExpression: (expr) =>
+        Effect.andThen(
+          checkExpression(ctx, tracker, expr.left),
+          checkExpression(ctx, tracker, expr.right),
+        ),
+      JSXFragment: (expr) => checkJsxChildren(ctx, tracker, expr.children),
+      JSXElement: (expr) =>
+        resolveJsxElementName(tracker, expr) === "Format"
+          ? checkJsxChildren(ctx, tracker, expr.children)
+          : Effect.void,
+    }),
+    Match.orElse(() => Effect.void),
+  );
 
-    if (expr.type === "Literal" && Predicate.isString(expr.value)) {
-      const suggestion = detectRawMarkupSuggestion(expr.value);
-
-      if (Option.isSome(suggestion)) {
-        yield* ctx.report(Diagnostic.make({ node: expr, message: suggestion.value }));
-      }
-
-      return;
-    }
-
-    if (expr.type === "TemplateLiteral") {
-      const suggestion = detectTemplateLiteralSuggestion(expr);
-
-      if (Option.isSome(suggestion)) {
-        yield* ctx.report(Diagnostic.make({ node: expr, message: suggestion.value }));
-      }
-
-      return;
-    }
-
-    if (expr.type === "ConditionalExpression") {
-      yield* checkExpression(ctx, tracker, expr.consequent);
-      yield* checkExpression(ctx, tracker, expr.alternate);
-
-      return;
-    }
-
-    if (expr.type === "LogicalExpression") {
-      yield* checkExpression(ctx, tracker, expr.left);
-      yield* checkExpression(ctx, tracker, expr.right);
-
-      return;
-    }
-
-    if (expr.type === "JSXFragment") {
-      yield* checkJsxChildren(ctx, tracker, expr.children);
-
-      return;
-    }
-
-    if (expr.type === "JSXElement" && resolveJsxElementName(tracker, expr) === "Format") {
-      yield* checkJsxChildren(ctx, tracker, expr.children);
-    }
-  });
+const checkJsxChild = (
+  ctx: Effect.Success<typeof RuleContext>,
+  tracker: ImportTracker,
+  child: ESTree.JSXChild,
+): Effect.Effect<void> =>
+  Match.value(child).pipe(
+    Match.withReturnType<Effect.Effect<void>>(),
+    Match.discriminatorsExhaustive("type")({
+      JSXText: (node) => reportSuggestion(ctx, node, detectRawMarkupSuggestion(node.value)),
+      JSXFragment: (node) => checkJsxChildren(ctx, tracker, node.children),
+      JSXElement: (node) =>
+        resolveJsxElementName(tracker, node) === "Format"
+          ? checkJsxChildren(ctx, tracker, node.children)
+          : Effect.void,
+      JSXExpressionContainer: (node) =>
+        node.expression.type === "JSXEmptyExpression"
+          ? Effect.void
+          : checkExpression(ctx, tracker, node.expression),
+      JSXSpreadChild: () => Effect.void,
+    }),
+  );
 
 const checkJsxChildren = (
   ctx: Effect.Success<typeof RuleContext>,
   tracker: ImportTracker,
   children: ReadonlyArray<ESTree.JSXChild>,
 ): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    for (const child of children) {
-      if (child.type === "JSXText") {
-        const suggestion = detectRawMarkupSuggestion(child.value);
-
-        if (Option.isSome(suggestion)) {
-          yield* ctx.report(Diagnostic.make({ node: child, message: suggestion.value }));
-        }
-
-        continue;
-      }
-
-      if (child.type === "JSXFragment") {
-        yield* checkJsxChildren(ctx, tracker, child.children);
-
-        continue;
-      }
-
-      if (child.type === "JSXElement" && resolveJsxElementName(tracker, child) === "Format") {
-        yield* checkJsxChildren(ctx, tracker, child.children);
-
-        continue;
-      }
-
-      if (
-        child.type === "JSXExpressionContainer" &&
-        child.expression.type !== "JSXEmptyExpression"
-      ) {
-        yield* checkExpression(ctx, tracker, child.expression);
-      }
-    }
-  });
+  Effect.forEach(children, (child) => checkJsxChild(ctx, tracker, child), { discard: true });
 
 const checkMessageContentAttr = (
   ctx: Effect.Success<typeof RuleContext>,
   tracker: ImportTracker,
   node: ESTree.JSXElement,
-): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const contentAttr = findAttribute(node, "content");
+): Effect.Effect<void> => {
+  const contentAttr = findAttribute(node, "content");
 
-    if (Predicate.isUndefined(contentAttr) || Predicate.isNull(contentAttr.value)) {
-      return;
-    }
+  if (Predicate.isUndefined(contentAttr) || Predicate.isNull(contentAttr.value)) {
+    return Effect.void;
+  }
 
-    if (contentAttr.value.type === "Literal" && Predicate.isString(contentAttr.value.value)) {
-      const suggestion = detectRawMarkupSuggestion(contentAttr.value.value);
-
-      if (Option.isSome(suggestion)) {
-        yield* ctx.report(Diagnostic.make({ node: contentAttr.value, message: suggestion.value }));
-      }
-
-      return;
-    }
-
-    if (
-      contentAttr.value.type === "JSXExpressionContainer" &&
-      contentAttr.value.expression.type !== "JSXEmptyExpression"
-    ) {
-      yield* checkExpression(ctx, tracker, contentAttr.value.expression);
-    }
-  });
+  return Match.value(contentAttr.value).pipe(
+    Match.withReturnType<Effect.Effect<void>>(),
+    Match.discriminatorsExhaustive("type")({
+      Literal: (value) =>
+        Predicate.isString(value.value)
+          ? reportSuggestion(ctx, value, detectRawMarkupSuggestion(value.value))
+          : Effect.void,
+      JSXExpressionContainer: (value) =>
+        value.expression.type === "JSXEmptyExpression"
+          ? Effect.void
+          : checkExpression(ctx, tracker, value.expression),
+      JSXElement: () => Effect.void,
+      JSXFragment: () => Effect.void,
+    }),
+  );
+};
 
 export const preferJsxFormatRule: CreateRule = Rule.define({
   name: "prefer-jsx-format",
