@@ -5,7 +5,7 @@ description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, fi
 
 # Conducord Agent Skill
 
-Conducord is an Effect v4 Discord bot framework built on Effecord (`effecord@^0.2.2`). Always follow this workflow and check the focused reference files before reading framework source code.
+Conducord is an Effect v4 Discord bot framework built on Effecord (`effecord@^0.3.0`). Always follow this workflow and check the focused reference files before reading framework source code.
 
 ## 1. CLI-First Project Workflow
 
@@ -132,7 +132,7 @@ const inv = TestInvocation.slash({ guildId: "300000000000000010", permissions: [
 const { nextCalled } = await Effect.runPromise(TestMiddleware.run(customGuard, inv));
 ```
 - **`Middleware.make<Provides, E, Requires>` & `MiddlewareStack`**: Pass explicit type params when providing a service (e.g. `Middleware.make<RequestTrace>({ ... })`) so `R` does not widen to `unknown`. `MiddlewareStack` executes left-to-right (FIFO); earlier middleware's provided services satisfy later middleware's requirements at compile time (respecting `phase: "pre-ack" | "post-ack"` and `scope: "all" | "execute"`).
-- **`Guards`**: `deny`, `guildOnly`, `dmOnly`, `requirePermissions`, `requireGuild`, `requireRoles` (`mode?: "any" | "all"`, short-circuits before evaluating an Effect-backed `roles` list when `memberRoles` is empty), `ownersOnly`, and `any` (short-circuits on first passing guard, runs `next` once, propagates non-`GuardError` failures). Use `GuardMiddleware<R, E>` to annotate exported pre-ack guards cleanly. Note: `GuildId` and `RoleId` are branded `bigint`s from `effecord/model` (decode strings via `Schema.decodeUnknownSync(GuildId)(str)`).
+- **`Guards`**: `deny`, `guildOnly`, `dmOnly`, `requirePermissions`, `requireGuild`, `requireRoles` (`mode?: "any" | "all"`, short-circuits before evaluating an Effect-backed `roles` list when `memberRoles` is empty), `ownersOnly`, and `any` (short-circuits on first passing guard, runs `next` once, propagates non-`GuardError` failures). Use `GuardMiddleware<R, E>` to annotate exported pre-ack guards cleanly. Note: `GuildId` and `RoleId` are branded `bigint`s from `effecord/model` — decode strings/bigints cleanly via `GuildId.from(str)` / `GuildId.fromOption(str)` / `RoleId.from(str)` (Effecord v0.3+).
 - **`Invocation.*` accessors**: `Invocation.guildId`, `Invocation.user`, `Invocation.userId`, `Invocation.member`, `Invocation.memberRoles`, `Invocation.memberPermissions`, `Invocation.hasPermissions`, `Invocation.hasRole`, `Invocation.hasAnyRole`.
 - **`conducord/testing`**: `TestInvocation.{slash,autocomplete,component,modal,userMenu,messageMenu}` (plus `TestFixtures` and `ContextMenuTarget` `Data.TaggedEnum`) construct schema-valid `effecord` interactions with zero casts (accepting `HashMap`, `Map`, or record for `options`/`fields`); `TestMiddleware.run` returns `Effect<{ nextCalled }, E, R>` and `TestMiddleware.runWith(mwOrStack, inv, nextEffect)` returns `Effect<{ nextCalled, value: Option<A> }, ...>` while propagating `MiddlewareStack`-provided services.
 
@@ -167,7 +167,7 @@ export const AppStateLive = Layer.sync(AppState, () => ({ count: Effect.succeed(
 - Prefer `Invocation.guildId(inv)`, `Invocation.user(inv)`, `Invocation.userId(inv)`, `Invocation.memberRoles(inv)`, `Invocation.hasPermissions(inv, [...])`, and `Invocation.hasRole(inv, roleId)` from `"conducord"` (Effecord IDs are `bigint`, so convert with `String(id)` when passing to `SnowflakeBase62` or `Cache` keys).
 - `getNativeDate(snowflake)` from `"effecord/model/snowflake"` (converts a Discord snowflake to a `Date`).
 - `userAvatarUrl({ userId, avatar })` & `defaultUserAvatarUrl({ userId })` from `"effecord/util"` (user display name: `user.globalName ?? user.username`).
-- `DiscordRest.layerFetch(Redacted.make(token))` from `"effecord/rest"` (for REST calls inside Cloudflare Workers).
+- `DiscordRest.layerFetch(Redacted.make(token))`, `DiscordJsonErrorCode`, and `DiscordApiError.{is,hasStatus,hasCode,isUnauthorized,isForbidden,isNotFound,isRateLimited}` from `"effecord/rest"` (use with `Effect.catchIf`).
 
 ### AckPolicy -> Responder Mapping
 - `"Immediate"` -> `InitialResponder` (`reply`, `replyUi`, `modal`, `modalUi`), `UpdateResponder` (`update`, `updateUi`, on components/component-triggered modals), `FollowupResponder`.
