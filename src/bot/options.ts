@@ -127,7 +127,9 @@ export interface BaseOptionDescriptor<Required extends boolean> {
 export interface StringOptionDescriptor<
   Required extends boolean = false,
   HasAutocomplete extends boolean = false,
+  Value extends string = string,
 > extends BaseOptionDescriptor<Required> {
+  readonly _value?: () => Value;
   readonly kind: "string";
   readonly minLength: Option.Option<number>;
   readonly maxLength: Option.Option<number>;
@@ -138,7 +140,9 @@ export interface StringOptionDescriptor<
 export interface IntegerOptionDescriptor<
   Required extends boolean = false,
   HasAutocomplete extends boolean = false,
+  Value extends number = number,
 > extends BaseOptionDescriptor<Required> {
+  readonly _value?: () => Value;
   readonly kind: "integer";
   readonly minValue: Option.Option<number>;
   readonly maxValue: Option.Option<number>;
@@ -149,7 +153,9 @@ export interface IntegerOptionDescriptor<
 export interface NumberOptionDescriptor<
   Required extends boolean = false,
   HasAutocomplete extends boolean = false,
+  Value extends number = number,
 > extends BaseOptionDescriptor<Required> {
+  readonly _value?: () => Value;
   readonly kind: "number";
   readonly minValue: Option.Option<number>;
   readonly maxValue: Option.Option<number>;
@@ -214,12 +220,12 @@ export type CommandOptionsSchema = {
 };
 
 export type BaseOptionValue<D extends AnyCommandOptionDescriptor> =
-  D extends StringOptionDescriptor<boolean, boolean>
-    ? string
-    : D extends IntegerOptionDescriptor<boolean, boolean>
-      ? number
-      : D extends NumberOptionDescriptor<boolean, boolean>
-        ? number
+  D extends StringOptionDescriptor<boolean, boolean, infer Value>
+    ? Value
+    : D extends IntegerOptionDescriptor<boolean, boolean, infer Value>
+      ? Value
+      : D extends NumberOptionDescriptor<boolean, boolean, infer Value>
+        ? Value
         : D extends BooleanOptionDescriptor<boolean>
           ? boolean
           : D extends UserOptionDescriptor<boolean>
@@ -251,6 +257,16 @@ export type AutocompleteFocusedValue<D extends AnyCommandOptionDescriptor> =
 
 export type AutocompleteChoiceFor<D extends AnyCommandOptionDescriptor> =
   D extends StringOptionDescriptor<boolean, boolean> ? StringOptionChoice : NumericOptionChoice;
+
+type ChoiceValue<Choices, Fallback> = [Choices] extends [undefined]
+  ? Fallback
+  : NonNullable<Choices> extends readonly []
+    ? Fallback
+    : NonNullable<Choices> extends ReadonlyArray<{ readonly value: infer V extends Fallback }>
+      ? [V] extends [never]
+        ? Fallback
+        : V
+      : Fallback;
 
 type ValidAutocompleteChoices<
   HasAutocomplete extends boolean,
@@ -285,7 +301,7 @@ function makeStringOption<
     readonly autocomplete?: HasAutocomplete;
     readonly choices?: Choices;
   } & ValidAutocompleteChoices<HasAutocomplete, Choices>,
-): StringOptionDescriptor<Required, HasAutocomplete>;
+): StringOptionDescriptor<Required, HasAutocomplete, ChoiceValue<Choices, string>>;
 function makeStringOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -318,7 +334,7 @@ function makeIntegerOption<
     readonly autocomplete?: HasAutocomplete;
     readonly choices?: Choices;
   } & ValidAutocompleteChoices<HasAutocomplete, Choices>,
-): IntegerOptionDescriptor<Required, HasAutocomplete>;
+): IntegerOptionDescriptor<Required, HasAutocomplete, ChoiceValue<Choices, number>>;
 function makeIntegerOption(config: {
   readonly description: string;
   readonly required?: boolean;
@@ -351,7 +367,7 @@ function makeNumberOption<
     readonly autocomplete?: HasAutocomplete;
     readonly choices?: Choices;
   } & ValidAutocompleteChoices<HasAutocomplete, Choices>,
-): NumberOptionDescriptor<Required, HasAutocomplete>;
+): NumberOptionDescriptor<Required, HasAutocomplete, ChoiceValue<Choices, number>>;
 function makeNumberOption(config: {
   readonly description: string;
   readonly required?: boolean;

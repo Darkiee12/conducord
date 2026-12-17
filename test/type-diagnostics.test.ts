@@ -655,6 +655,79 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
       });
     `,
     ],
+    [
+      "valid-choices-narrowing.ts",
+      `
+      import { Effect, Option } from "effect";
+      import { Command, CommandOption } from ${JSON.stringify(SRC_INDEX)};
+
+      export const cmd = Command.slash({
+        name: "choices-ok",
+        description: "Valid choices narrowing",
+        options: {
+          mode: CommandOption.string({
+            description: "Mode",
+            required: true,
+            choices: [
+              { name: "Fast", value: "fast" },
+              { name: "Slow", value: "slow" },
+            ],
+          }),
+          level: CommandOption.integer({
+            description: "Level",
+            required: false,
+            choices: [
+              { name: "One", value: 1 },
+              { name: "Two", value: 2 },
+            ],
+          }),
+          scale: CommandOption.number({
+            description: "Scale",
+            required: true,
+            choices: [{ name: "Half", value: 0.5 }],
+          }),
+          empty: CommandOption.string({
+            description: "Empty",
+            required: true,
+            choices: [],
+          }),
+        },
+        handler: ({ options }) => {
+          const mode: "fast" | "slow" = options.mode;
+          const level: Option.Option<1 | 2> = options.level;
+          const scale: 0.5 = options.scale;
+          const empty: string = options.empty;
+          return Effect.log(mode, level, scale, empty);
+        },
+      });
+    `,
+    ],
+    [
+      "invalid-choices-narrowing.ts",
+      `
+      import { Effect } from "effect";
+      import { Command, CommandOption } from ${JSON.stringify(SRC_INDEX)};
+
+      export const cmd = Command.slash({
+        name: "choices-bad",
+        description: "Invalid choices assignment",
+        options: {
+          mode: CommandOption.string({
+            description: "Mode",
+            required: true,
+            choices: [
+              { name: "Fast", value: "fast" },
+              { name: "Slow", value: "slow" },
+            ],
+          }),
+        },
+        handler: ({ options }) => {
+          const wrong: "turbo" = options.mode;
+          return Effect.log(wrong);
+        },
+      });
+    `,
+    ],
   ]);
 
   it("reports ConducordTypeError for overlong description without overload fallthrough on name", () => {
@@ -888,5 +961,13 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
       });
 
     expect(checkCloudflareEnv).toBeDefined();
+  });
+
+  it("narrows CommandOption choices to literal unions with zero overload regressions", () => {
+    const validOutput = diagnostics.get("valid-choices-narrowing.ts") ?? "";
+    const invalidOutput = diagnostics.get("invalid-choices-narrowing.ts") ?? "";
+
+    expect(validOutput).toBe("");
+    expect(invalidOutput).toContain("is not assignable to type '\"turbo\"'");
   });
 });

@@ -12,7 +12,7 @@ Conducord separates your application definition (`Conducord.make`) from the tran
 | Slash commands & context menus | Yes | Yes |
 | Buttons, selects, modals, autocomplete | Yes | Yes |
 | Gateway events (`Event.make`) & `ReadinessGate` | No (compile-time gated by `GatewayCapability`) | Yes |
-| Plugin daemons (`Plugin.make({ daemons })`) | No | Yes (`"boot"` / `"ready"`) |
+| App & plugin daemons (`Conducord.make({ daemons })` / `Plugin.make({ daemons })`) | No | Yes (`"boot"` / `"ready"`) |
 | Prefix commands (`conducord/prefix`) | No (omitted from `workerd` export) | Yes |
 | Background tasks (`conducord/tasks`) | Cron triggers via `triggerCron` | In-memory or durable `BullMQTaskDriver` |
 | Colocated HTTP / RPC API (`HttpEdge`) | Yes (`HttpEdge.fromApp`) | Yes (`HttpEdge.httpFromApp` + shared `memoMap`) |

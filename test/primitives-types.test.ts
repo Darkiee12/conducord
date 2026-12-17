@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { Context, Data, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import {
+  ApplicationCommandOptionType,
   ApplicationCommandType,
   Interaction,
   InteractionCallbackType,
@@ -11,6 +12,7 @@ import {
 import {
   Action,
   Command,
+  CommandOption,
   Conducord,
   CustomId,
   DeferredResponder,
@@ -243,5 +245,160 @@ describe("primitives type safety", () => {
     );
 
     expect(app.rawRoutes.length).toBe(1);
+  });
+
+  it("narrows CommandOption string/integer/number choices to literal unions with empty-choices fallback", async () => {
+    const captured: Array<unknown> = [];
+
+    const cmd = Command.slash({
+      name: "choose",
+      description: "Test const-narrowed choices",
+      options: {
+        mode: CommandOption.string({
+          description: "Mode",
+          required: true,
+          choices: [
+            { name: "Fast", value: "fast" },
+            { name: "Accurate", value: "accurate" },
+          ],
+        }),
+        opt_mode: CommandOption.string({
+          description: "Optional mode",
+          required: false,
+          choices: [
+            { name: "Alpha", value: "alpha" },
+            { name: "Beta", value: "beta" },
+          ],
+        }),
+        tier: CommandOption.integer({
+          description: "Tier",
+          required: true,
+          choices: [
+            { name: "One", value: 1 },
+            { name: "Two", value: 2 },
+          ],
+        }),
+        opt_tier: CommandOption.integer({
+          description: "Optional tier",
+          choices: [
+            { name: "Ten", value: 10 },
+            { name: "Twenty", value: 20 },
+          ],
+        }),
+        ratio: CommandOption.number({
+          description: "Ratio",
+          required: true,
+          choices: [
+            { name: "Half", value: 0.5 },
+            { name: "Full", value: 1.5 },
+          ],
+        }),
+        opt_ratio: CommandOption.number({
+          description: "Optional ratio",
+          choices: [{ name: "Quarter", value: 0.25 }],
+        }),
+        empty_str: CommandOption.string({
+          description: "Empty string choices",
+          required: true,
+          choices: [],
+        }),
+        empty_num: CommandOption.number({
+          description: "Empty number choices",
+          choices: [],
+        }),
+      },
+      handler: ({ options }) =>
+        Effect.gen(function* () {
+          const mode: "fast" | "accurate" = options.mode;
+          const optMode: Option.Option<"alpha" | "beta"> = options.opt_mode;
+          const tier: 1 | 2 = options.tier;
+          const optTier: Option.Option<10 | 20> = options.opt_tier;
+          const ratio: 0.5 | 1.5 = options.ratio;
+          const optRatio: Option.Option<0.25> = options.opt_ratio;
+          const emptyStr: string = options.empty_str;
+          const emptyNum: Option.Option<number> = options.empty_num;
+
+          // @ts-expect-error literal union excludes unrelated string literal
+          const badMode: "slow" = options.mode;
+          // @ts-expect-error literal union excludes unrelated integer literal
+          const badTier: 3 = options.tier;
+          // @ts-expect-error literal union excludes unrelated number literal
+          const badRatio: 2.5 = options.ratio;
+
+          expect([badMode, badTier, badRatio]).toBeDefined();
+          captured.push({ mode, optMode, tier, optTier, ratio, optRatio, emptyStr, emptyNum });
+
+          const responder = yield* InitialResponder;
+          yield* responder.reply(`${mode}:${String(tier)}:${String(ratio)}:${emptyStr}`);
+        }),
+    });
+
+    const sub = Command.subcommand({
+      name: "sub",
+      description: "Subcommand with choices",
+      options: {
+        kind: CommandOption.string({
+          description: "Kind",
+          required: true,
+          choices: [{ name: "Only", value: "only" }],
+        }),
+        query: CommandOption.string({
+          description: "Autocomplete query",
+          autocomplete: true,
+        }),
+      },
+      autocomplete: {
+        query: ({ focused }) => {
+          const f: string = focused;
+
+          return Effect.succeed([{ name: f, value: f }]);
+        },
+      },
+      handler: ({ options }) =>
+        Effect.gen(function* () {
+          const kind: "only" = options.kind;
+          const responder = yield* InitialResponder;
+          yield* responder.reply(kind);
+        }),
+    });
+
+    expect(sub.kind).toBe("CommandRoute");
+
+    const registry = await Effect.runPromise(RouteRegistry.make([cmd]));
+    const dispatcher = InteractionDispatcher.make(registry);
+
+    const interaction = decodeInteraction({
+      id: "100000000000000099",
+      application_id: "200000000000000002",
+      type: InteractionType.enums.ApplicationCommand,
+      token: "test-choices-token",
+      version: 1,
+      data: {
+        id: "300000000000000099",
+        name: "choose",
+        type: ApplicationCommandType.enums.ChatInput,
+        options: [
+          { name: "mode", type: ApplicationCommandOptionType.enums.String, value: "fast" },
+          { name: "tier", type: ApplicationCommandOptionType.enums.Integer, value: 2 },
+          { name: "ratio", type: ApplicationCommandOptionType.enums.Number, value: 1.5 },
+          { name: "empty_str", type: ApplicationCommandOptionType.enums.String, value: "freeform" },
+        ],
+      },
+    });
+
+    const res = await Effect.runPromise(dispatcher.dispatch(interaction));
+    expect(res.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+    expect(captured).toEqual([
+      {
+        mode: "fast",
+        optMode: Option.none(),
+        tier: 2,
+        optTier: Option.none(),
+        ratio: 1.5,
+        optRatio: Option.none(),
+        emptyStr: "freeform",
+        emptyNum: Option.none(),
+      },
+    ]);
   });
 });
