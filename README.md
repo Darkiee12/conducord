@@ -346,7 +346,7 @@ conducord sync --app ./src/app.ts --global
 
 ## Architecture & Development
 
-See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md), [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md), [`docs/designs/v0.3.0-architecture.md`](./docs/designs/v0.3.0-architecture.md), [`docs/designs/v0.4.0-architecture.md`](./docs/designs/v0.4.0-architecture.md), [`docs/designs/v0.5.0-architecture.md`](./docs/designs/v0.5.0-architecture.md), and [`docs/designs/analytics-plugin.md`](./docs/designs/analytics-plugin.md) for the full design specifications.
+See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md), [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md), [`docs/designs/v0.3.0-architecture.md`](./docs/designs/v0.3.0-architecture.md), [`docs/designs/v0.4.0-architecture.md`](./docs/designs/v0.4.0-architecture.md), [`docs/designs/v0.5.0-architecture.md`](./docs/designs/v0.5.0-architecture.md), [`docs/designs/analytics-plugin.md`](./docs/designs/analytics-plugin.md), and [`docs/designs/v0.5.1-dx-and-testing.md`](./docs/designs/v0.5.1-dx-and-testing.md) for the full design specifications.
 
 ```bash
 bun run validate
