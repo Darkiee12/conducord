@@ -117,7 +117,8 @@ export type AttachmentOptionConfig<
   Desc extends string = CommandDescription,
 > = BaseOptionConfig<Required, Desc>;
 
-export interface BaseOptionDescriptor<Required extends boolean> {
+export interface BaseOptionDescriptor<Required extends boolean, Value = unknown> {
+  readonly _value?: () => Value;
   readonly description: string;
   readonly required: Required;
   readonly nameLocalizations: Option.Option<LocalizationMap>;
@@ -128,8 +129,7 @@ export interface StringOptionDescriptor<
   Required extends boolean = false,
   HasAutocomplete extends boolean = false,
   Value extends string = string,
-> extends BaseOptionDescriptor<Required> {
-  readonly _value?: () => Value;
+> extends BaseOptionDescriptor<Required, Value> {
   readonly kind: "string";
   readonly minLength: Option.Option<number>;
   readonly maxLength: Option.Option<number>;
@@ -141,8 +141,7 @@ export interface IntegerOptionDescriptor<
   Required extends boolean = false,
   HasAutocomplete extends boolean = false,
   Value extends number = number,
-> extends BaseOptionDescriptor<Required> {
-  readonly _value?: () => Value;
+> extends BaseOptionDescriptor<Required, Value> {
   readonly kind: "integer";
   readonly minValue: Option.Option<number>;
   readonly maxValue: Option.Option<number>;
@@ -154,8 +153,7 @@ export interface NumberOptionDescriptor<
   Required extends boolean = false,
   HasAutocomplete extends boolean = false,
   Value extends number = number,
-> extends BaseOptionDescriptor<Required> {
-  readonly _value?: () => Value;
+> extends BaseOptionDescriptor<Required, Value> {
   readonly kind: "number";
   readonly minValue: Option.Option<number>;
   readonly maxValue: Option.Option<number>;
@@ -167,40 +165,46 @@ type SimpleOptionKind = "boolean" | "user" | "role" | "mentionable" | "attachmen
 
 interface SimpleOptionDescriptor<
   Kind extends SimpleOptionKind,
+  Value,
   Required extends boolean = false,
-> extends BaseOptionDescriptor<Required> {
+> extends BaseOptionDescriptor<Required, Value> {
   readonly kind: Kind;
 }
 
 export type BooleanOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
   "boolean",
+  boolean,
   Required
 >;
 
 export type UserOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
   "user",
+  ResolvedUserOption,
   Required
 >;
 
 export interface ChannelOptionDescriptor<
   Required extends boolean = false,
-> extends BaseOptionDescriptor<Required> {
+> extends BaseOptionDescriptor<Required, ResolvedChannelOption> {
   readonly kind: "channel";
   readonly channelTypes: Option.Option<ReadonlyArray<ChannelType>>;
 }
 
 export type RoleOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
   "role",
+  ResolvedRoleOption,
   Required
 >;
 
 export type MentionableOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
   "mentionable",
+  ResolvedMentionableOption,
   Required
 >;
 
 export type AttachmentOptionDescriptor<Required extends boolean = false> = SimpleOptionDescriptor<
   "attachment",
+  ResolvedAttachmentOption,
   Required
 >;
 
@@ -220,23 +224,7 @@ export type CommandOptionsSchema = {
 };
 
 export type BaseOptionValue<D extends AnyCommandOptionDescriptor> =
-  D extends StringOptionDescriptor<boolean, boolean, infer Value>
-    ? Value
-    : D extends IntegerOptionDescriptor<boolean, boolean, infer Value>
-      ? Value
-      : D extends NumberOptionDescriptor<boolean, boolean, infer Value>
-        ? Value
-        : D extends BooleanOptionDescriptor<boolean>
-          ? boolean
-          : D extends UserOptionDescriptor<boolean>
-            ? ResolvedUserOption
-            : D extends ChannelOptionDescriptor<boolean>
-              ? ResolvedChannelOption
-              : D extends RoleOptionDescriptor<boolean>
-                ? ResolvedRoleOption
-                : D extends MentionableOptionDescriptor<boolean>
-                  ? ResolvedMentionableOption
-                  : ResolvedAttachmentOption;
+  D extends BaseOptionDescriptor<boolean, infer Value> ? Value : never;
 
 export type InferCommandOptions<Opts extends CommandOptionsSchema> = {
   readonly [K in keyof Opts]: Opts[K]["required"] extends true
@@ -258,15 +246,12 @@ export type AutocompleteFocusedValue<D extends AnyCommandOptionDescriptor> =
 export type AutocompleteChoiceFor<D extends AnyCommandOptionDescriptor> =
   D extends StringOptionDescriptor<boolean, boolean> ? StringOptionChoice : NumericOptionChoice;
 
-type ChoiceValue<Choices, Fallback> = [Choices] extends [undefined]
-  ? Fallback
-  : NonNullable<Choices> extends readonly []
-    ? Fallback
-    : NonNullable<Choices> extends ReadonlyArray<{ readonly value: infer V extends Fallback }>
-      ? [V] extends [never]
-        ? Fallback
-        : V
-      : Fallback;
+type ChoiceValue<Choices, Fallback> = Choices extends readonly [
+  { readonly value: Fallback },
+  ...ReadonlyArray<{ readonly value: Fallback }>,
+]
+  ? Choices[number]["value"]
+  : Fallback;
 
 type ValidAutocompleteChoices<
   HasAutocomplete extends boolean,
@@ -282,7 +267,7 @@ const baseOptionFields = (config: {
   readonly required?: boolean;
   readonly nameLocalizations?: LocalizationMap;
   readonly descriptionLocalizations?: LocalizationMap;
-}): BaseOptionDescriptor<boolean> => ({
+}): Omit<BaseOptionDescriptor<boolean>, "_value"> => ({
   description: config.description,
   required: config.required ?? false,
   nameLocalizations: Option.fromUndefinedOr(config.nameLocalizations),
