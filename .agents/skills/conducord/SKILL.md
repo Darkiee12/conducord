@@ -84,7 +84,7 @@ export const userMenu = Command.userMenu({
 - **`Command.slash`**: Top-level slash command (`name` optional for file routing; accepts `registration`, `integrationTypes`, `contexts`, `defaultMemberPermissions`, `nsfw`, localizations, `options`, `autocomplete`).
 - **`Command.subcommand`**: Nested slash subcommand inside a `CommandGroup` or `SubcommandGroup` (`name` optional for file routing; excludes top-level-only metadata like `nsfw`, `contexts`, `registration`, `integrationTypes`, `defaultMemberPermissions` at compile time).
 - **`Command.userMenu` / `Command.messageMenu`**: Top-level context menus (`name` required, 1–32 chars; no `description`, `options`, or `autocomplete`; `invocation` narrows to `UserMenuInvocationValue` with `targetUser`/`targetMember` or `MessageMenuInvocationValue` with `targetMessage`).
-- **`CommandGroup.make` / `SubcommandGroup.make`**: Unified constructors accepting either inline `{ name, description, middleware?, subcommands, ... }` or `{ name, meta, subcommands }` (with `CommandGroup.meta` / `SubcommandGroup.meta` for `_group.ts` files).
+- **`CommandGroup.make` / `SubcommandGroup.make`**: Unified constructors accepting either inline `{ name, description, middleware?, subcommands, ... }` or `{ name, meta, subcommands }` (`subcommands` is a non-empty **tuple** `[sub1, sub2]`, not a record; use `CommandGroup.meta` / `SubcommandGroup.meta` for `_group.ts` files).
 - Every `CommandOption` defaults to `required: false`, typing that field as Effect `Option.Option<T>` in `options` (unwrap with `Option.getOrElse` / `Option.match`). Pass `required: true` to unwrap directly to `T`.
 - `autocomplete: true` on `string`/`integer`/`number` options requires a matching `autocomplete: { [optName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>> }`.
 
@@ -123,14 +123,14 @@ const modStack = Middleware.empty.pipe(
 const inv = TestInvocation.slash({ guildId: "300000000000000010", permissions: ["Administrator"] });
 const { nextCalled } = await Effect.runPromise(TestMiddleware.run(customGuard, inv));
 ```
-- **`MiddlewareStack`**: Executes left-to-right (FIFO); earlier middleware's provided services satisfy later middleware's requirements at compile time (respecting `phase: "pre-ack" | "post-ack"` and `scope: "all" | "execute"`). Accepted on `Command.*`, `CommandGroup.*`, `SubcommandGroup.*`, `Action.*`, `Plugin.make`, `Conducord.make`, and `RouteRegistry.make`.
-- **`Guards`**: `deny`, `guildOnly`, `dmOnly`, `requirePermissions`, `requireGuild`, `requireRoles` (`mode?: "any" | "all"`), `ownersOnly`, and `any` (short-circuits on first passing guard, runs `next` once, propagates non-`GuardError` failures). Use `GuardMiddleware<R, E>` to annotate exported pre-ack guards cleanly.
+- **`Middleware.make<Provides, E, Requires>` & `MiddlewareStack`**: Pass explicit type params when providing a service (e.g. `Middleware.make<RequestTrace>({ ... })`) so `R` does not widen to `unknown`. `MiddlewareStack` executes left-to-right (FIFO); earlier middleware's provided services satisfy later middleware's requirements at compile time (respecting `phase: "pre-ack" | "post-ack"` and `scope: "all" | "execute"`).
+- **`Guards`**: `deny`, `guildOnly`, `dmOnly`, `requirePermissions`, `requireGuild`, `requireRoles` (`mode?: "any" | "all"`), `ownersOnly`, and `any` (short-circuits on first passing guard, runs `next` once, propagates non-`GuardError` failures). Use `GuardMiddleware<R, E>` to annotate exported pre-ack guards cleanly. Note: `GuildId` and `RoleId` are branded `bigint`s from `effecord/model` (decode strings via `Schema.decodeUnknownSync(GuildId)(str)`).
 - **`Invocation.*` accessors**: `Invocation.guildId`, `Invocation.user`, `Invocation.userId`, `Invocation.member`, `Invocation.memberRoles`, `Invocation.memberPermissions`, `Invocation.hasPermissions`, `Invocation.hasRole`, `Invocation.hasAnyRole`.
 - **`conducord/testing`**: `TestInvocation.{slash,autocomplete,component,modal,userMenu,messageMenu}` construct schema-valid `effecord` interactions with zero casts; `TestMiddleware.run` / `TestMiddleware.runWith` test single middlewares and `MiddlewareStack`s.
 
 ### `Action.button`, `Action.select`, `Action.modal`
 - Handler context keys: `Command.slash` / `Command.subcommand` receive `{ invocation, options }`; `Command.userMenu` / `Command.messageMenu` receive `{ invocation }`; `Action.button` receives `{ interaction, invocation, params }`; `Action.select` adds `values`; `Action.modal` adds `fields` & `modalFields`.
-- `Action.button({ id?, params?: [SnowflakeBase62, Schema.String] as const, ackPolicy?, middleware?, handler })` — default `ackPolicy: "DeferUpdate"`.
+- `Action.button({ id?, params?: [SnowflakeBase62, Schema.String] as const, ackPolicy?, middleware?, handler })` — default `ackPolicy: "DeferUpdate"`. Outside generated `ActionLinks`, call `yield* action.customId([param1, param2])` (returns `Effect<CustomId, ...>` and takes a tuple even for 1 param).
 - `Action.select({ id?, kind: "string" | "user" | "role" | "channel" | "mentionable", params?, ackPolicy?, middleware?, handler })` — receives typed `values`.
 - `Action.modal({ id?, fields: ["summary", "details"] as const, params?, ackPolicy?, middleware?, handler })` — default `ackPolicy: "DeferEphemeral"`; receives typed `fields` and exposes `action.fields.<name>` handles for Modal V2 JSX.
 

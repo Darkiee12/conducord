@@ -84,3 +84,22 @@ describe("staffGuard", () => {
   });
 });
 ```
+
+### Checking Provided Services with `TestMiddleware.runWith`
+
+`TestMiddleware.runWith(middlewareOrStack, invocation, nextEffect)` takes 3 arguments and runs `nextEffect` inside the middleware's provided context:
+
+```ts
+const result = await Effect.runPromise(
+  TestMiddleware.runWith(
+    provideTraceMiddleware,
+    TestInvocation.slash({ guildId: "300000000000000010" }),
+    Effect.gen(function* () {
+      const trace = yield* RequestTrace;
+      return trace.id;
+    }),
+  ),
+);
+expect(result.nextCalled).toBe(true);
+expect(result.value).toBeTruthy();
+```

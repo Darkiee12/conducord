@@ -74,8 +74,8 @@ import { MemoryTaskDriver, Task, TaskSchedule, TaskScheduler, TasksPlugin } from
 
 export const reminderTask = Task.make({
   name: "send-reminder",
-  payload: Schema.Struct({ channelId: Schema.String, text: Schema.String }),
-  handler: ({ payload }) => Effect.logInfo(`Reminder for ${payload.channelId}: ${payload.text}`),
+  schema: Schema.Struct({ channelId: Schema.String, text: Schema.String }),
+  execute: ({ data }) => Effect.logInfo(`Reminder for ${data.channelId}: ${data.text}`),
 });
 
 const tasksPlugin = TasksPlugin.make({
@@ -87,10 +87,15 @@ const tasksPlugin = TasksPlugin.make({
 
 // Inside a handler (requires TaskScheduler from TasksPlugin):
 const scheduler = yield* TaskScheduler;
-yield* scheduler.schedule(
+yield* scheduler.scheduleOnce(
   reminderTask,
+  { runAt: new Date(Date.now() + 60_000) },
   { channelId: "123", text: "Standup!" },
-  TaskSchedule.Once({ runAt: new Date(Date.now() + 60_000) }),
+);
+yield* scheduler.scheduleDelay(
+  reminderTask,
+  { delay: "5 minutes", jobKey: "standup-123" },
+  { channelId: "123", text: "Standup!" },
 );
 ```
 - Custom `TaskDriver` implementations receive `TaskDriverStartOptions.concurrency` as `Option.Option<number>`.
@@ -165,11 +170,12 @@ const obsLayer = Observability.layer({
   - Use `Layer.scoped` + `Effect.acquireRelease` for resource cleanup.
   - `daemons`: `ReadonlyArray<{ name, startAfter: "boot" | "ready", run }>` forked by `BotRunner` (`"ready"` waits on `ReadinessGate.await`).
   - `Conducord.make({ plugins })` composes plugin layers sequentially left-to-right via `Layer.provideMerge` so later plugins can depend on services from `appLayer` or earlier plugins.
-- `Conducord.make` also accepts top-level `rpcGroup`, `rpcGroups`, `rawRoutes`, and `ingressInterceptors`.
-- `HttpEdge.fromApp(builtApp, { publicKey, interactionsPath?, rpcPath?, middleware?, requestLayer?, requestContext?, memoMap? })` (from `conducord/http`) mounts Discord interactions (`/interactions`), app/plugin RPC groups (`/api/rpc`), and `rawRoutes` on one shared `Layer.MemoMap`.
+- `Conducord.make` also accepts top-level `rpcGroup`, `rpcGroups`, `rawRoutes` (`HttpRouter.route("GET", "/path", HttpServerResponse.text(...))` from `conducord/http`), and `ingressInterceptors`.
+- **Layer ordering**: `appLayer` must have `R = never` and runs *before* `plugins`. If an RPC handler group needs a plugin service (e.g. `CacheStore`), wrap it in a `Plugin.make({ name, layer: myRpcHandlers })` placed *after* that plugin in `plugins`.
+- `HttpEdge.fromApp(builtApp, { publicKey, interactionsPath?, rpcPath?, middleware?, requestLayer?, requestContext?, memoMap? })` (from `conducord/http`) mounts Discord interactions (`/interactions`), app/plugin RPC groups (`/api/rpc`), and `rawRoutes` on one shared `Layer.MemoMap`. `middleware` takes a **single** `HttpEdgeAppMiddleware` function (not an array).
 - `HttpEdge.httpFromApp(builtApp, { rpcPath?, middleware?, memoMap? })` serves app/plugin RPC groups and `rawRoutes` standalone without Discord interaction verification.
 - `conducord/client` (zero Effect runtime):
-  - `Client.make<RpcContract>({ url, fetch?, headers?, getTraceparent?, credentials?, timeoutMs? })`
+  - `Client.make<RpcContract>({ url, fetch?, headers?, getTraceparent?, credentials?, timeoutMs? })` — pass the generated `RpcContract` from `conducord.api.gen.ts`, or map a manual `RpcGroup` via `{ [R in RpcGroup.Rpcs<typeof MyGroup> as R["_tag"]]: RpcContractEntry<R> }` (`RpcContractEntry` from `conducord/http`).
   - `Client.fromRequest<RpcContract>(request, options)` forwards `cookie`, `authorization`, and `traceparent` headers for SSR.
   - `Client.withOptions(client, { signal?, timeoutMs?, headers? })` derives a scoped proxy; individual RPC calls with payloads also accept `ClientCallOptions` (`{ signal?, timeoutMs?, headers? }`).
 
@@ -193,7 +199,7 @@ export const lfgPosted = AnalyticsEvent.define({
 });
 
 const analyticsPlugin = AnalyticsPlugin.make({
-  driver: AnalyticsDrivers.console({ pretty: true }), // noop | console | memory | callback | fanOut
+  driver: AnalyticsDrivers.console({ pretty: true }), // noop | console | callback | fanOut (memory() returns { layer, store } — pass driver: mem.layer)
   privacy: AnalyticsPrivacyMode.Anonymous(), // Anonymous (default) | Hashed({ hmacSecret: Redacted.make(...) }) | Identified
   flush: AnalyticsFlushStrategy.Auto(), // Auto | Buffered({ maxBatchSize?, flushInterval?, maxQueueSize?, dropStrategy? }) | PerRequest({ timeoutMs? })
   // capture: ["slash", "user-menu", "message-menu", "component", "modal"], // add "autocomplete" to opt in

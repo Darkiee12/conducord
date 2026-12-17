@@ -112,7 +112,7 @@ export interface HttpEdgeFromAppBaseOptions<
   readonly disableLogger?: boolean;
   readonly memoMap?: Layer.MemoMap;
   readonly routerConfig?: Partial<FindMyWay.RouterConfig>;
-  readonly middleware?: HttpEdgeAppMiddleware<HE, HR>;
+  readonly middleware?: HttpEdgeAppMiddleware<HE, NoInfer<HR>>;
 }
 
 export interface HttpEdgeHttpFromAppOptions<HE = never, HR = never> {
@@ -121,7 +121,7 @@ export interface HttpEdgeHttpFromAppOptions<HE = never, HR = never> {
   readonly disableLogger?: boolean;
   readonly memoMap?: Layer.MemoMap;
   readonly routerConfig?: Partial<FindMyWay.RouterConfig>;
-  readonly middleware?: HttpEdgeAppMiddleware<HE, HR>;
+  readonly middleware?: HttpEdgeAppMiddleware<HE, NoInfer<HR>>;
 }
 
 export interface HttpEdgeAppHandler<Env = unknown> {
@@ -204,10 +204,9 @@ function fromApp<
   ReqE = never,
   SchedE = unknown,
   HE = never,
-  HR = never,
 >(
   app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE, HE, HR> &
+  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE, HE, AppR | ReqR> &
     WorkerRequestProvisionOption<
       Env,
       AppR,
@@ -227,10 +226,9 @@ function fromApp<
   ReqE = never,
   SchedE = unknown,
   HE = never,
-  HR = never,
 >(
   app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE, HE, HR> & {
+  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE, HE, AppR | ReqR> & {
     readonly requestLayer?:
       | ((
           request: Request,
@@ -423,10 +421,9 @@ function httpFromApp<
   HttpR extends AppR = never,
   HttpE = never,
   HE = never,
-  HR extends AppR = never,
 >(
   app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeHttpFromAppOptions<HE, HR> = {},
+  options: HttpEdgeHttpFromAppOptions<HE, AppR> = {},
 ): HttpEdgeHandler {
   const rpcPath: HttpRouter.PathInput = options.rpcPath ?? "/api/rpc";
   const httpAppLayer = buildAppHttpLayer(app, rpcPath, options.strict);
