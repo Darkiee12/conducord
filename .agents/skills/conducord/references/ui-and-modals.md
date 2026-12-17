@@ -90,7 +90,7 @@ All 11 Modal V2 controls (all take `field`):
 
 ## Rich Text, Embeds & Polls
 
-- Inline formatting (inside `<Message content={...} />` or `<TextDisplay>`): `<Format bold? italic? underline? strikethrough? code? spoiler? link? heading? quote? />`, `<CodeBlock language?>`, `<Mention target={{ user }} | {{ role }} | {{ channel }} | "everyone" | "here" />`, `<Timestamp value={Date | DateTime | number} style?: "t" | "T" | "d" | "D" | "f" | "F" | "R" />`. (`user`, `role`, and `channel` IDs are branded `bigint` Snowflakes from `effecord/model`, e.g. `Schema.decodeUnknownSync(RoleId)(raw)`).
+- Inline formatting (inside `<Message content={...} />` or `<TextDisplay>`): `<Format bold? italic? underline? strikethrough? code? spoiler? link? heading? quote? />`, `<CodeBlock language?>`, `<Mention target={{ user }} | {{ role }} | {{ channel }} | "everyone" | "here" />`, `<Timestamp value={Date | DateTime | number} style?: "t" | "T" | "d" | "D" | "f" | "F" | "R" />`. (`user`, `role`, and `channel` IDs are branded `bigint` Snowflakes from `effecord/model`, e.g. `RoleId.from(raw)` or `RoleId.fromOption(raw)`).
 - Prefer these JSX primitives over raw Discord markdown (`<@...>`, `<t:...>`, template-literal backticks, or fenced code blocks); `conducord/prefer-jsx-format` warns on raw markup in text slots.
 
 ```tsx

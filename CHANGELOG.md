@@ -4,6 +4,14 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3] - 2026-12-18
+
+### Changed
+
+- **Effecord `^0.3.0` Upgrade**:
+  - Upgraded `effecord` dependency and CLI scaffold templates from `^0.2.2` / `^0.2.0` to `^0.3.0`, bringing branded Snowflake helpers (`GuildId.from`, `RoleId.fromOption`, `fromResult`, `fromUnsafe`, `is`), `DiscordJsonErrorCode` & `DiscordApiError` static predicates, `paginateCurrentUserGuilds`, and strict Snowflake string decoding (`/^[1-9]\d*$/`).
+  - Updated Agent Skills (`.agents/skills/conducord/`) and Starlight docs to reference `effecord@^0.3.0`, `GuildId.from`/`RoleId.from`, and `DiscordApiError` predicates.
+
 ## [0.5.2] - 2026-12-18
 
 ### Added
