@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { Context, Effect, Layer } from "effect";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { Conducord, Plugin } from "../src/index.ts";
+import { Conducord, Guards, Middleware, Plugin } from "../src/index.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const TSC_BIN = join(REPO_ROOT, "node_modules", ".bin", "tsc");
@@ -823,6 +823,22 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
       });
 
       return [valid, invalid] as const;
+    };
+
+    expect(checkTypes).toBeDefined();
+  });
+
+  it("rejects post-ack middleware inside Guards.any at compile time", () => {
+    const postAckMw = Middleware.make({
+      name: "post-ack-only",
+      phase: "post-ack",
+      scope: "execute",
+      run: (_inv, next) => next,
+    });
+
+    const checkTypes = () => {
+      // @ts-expect-error Guards.any only accepts pre-ack execute guards
+      return Guards.any([postAckMw, Guards.guildOnly()]);
     };
 
     expect(checkTypes).toBeDefined();

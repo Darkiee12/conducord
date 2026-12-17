@@ -77,6 +77,7 @@ export default defineConfig({
                     { label: "Middleware & Guards", slug: "core/middleware" },
                     { label: "Responders & AckPolicy", slug: "core/responders" },
                     { label: "Events & Error Handling", slug: "core/events" },
+                    { label: "Testing (conducord/testing)", slug: "core/testing" },
                   ],
                 },
                 {
@@ -136,6 +137,7 @@ export default defineConfig({
             "../src/tasks/drivers/bullmq.ts",
             "../src/prefix/index.ts",
             "../src/analytics/index.ts",
+            "../src/testing/index.ts",
           ],
           tsconfig: "../tsconfig.json",
           output: "api",

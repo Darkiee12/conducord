@@ -11,6 +11,7 @@ import {
   validResponderRootRule,
   validTextSlotRule,
 } from "./rules.ts";
+import { preferJsxFormatRule } from "./format.ts";
 import { textLimitsRule } from "./text-limits.ts";
 
 export type {
@@ -70,6 +71,7 @@ const rules = {
   "component-bounds": componentBoundsRule,
   "dynamic-component-bounds": dynamicComponentBoundsRule,
   "text-limits": textLimitsRule,
+  "prefer-jsx-format": preferJsxFormatRule,
 } as const;
 
 export type RecommendedRulesConfig = Readonly<
@@ -88,6 +90,7 @@ export const recommendedRules: RecommendedRulesConfig = {
   "conducord/component-bounds": "error",
   "conducord/dynamic-component-bounds": "warn",
   "conducord/text-limits": "error",
+  "conducord/prefer-jsx-format": "warn",
 };
 
 const basePlugin = Plugin.define({
@@ -105,6 +108,7 @@ export const conducordLintPlugin = {
       rules: {
         ...basePlugin.configs.recommended.rules,
         "conducord/dynamic-component-bounds": "warn" as const,
+        "conducord/prefer-jsx-format": "warn" as const,
       },
     },
   },

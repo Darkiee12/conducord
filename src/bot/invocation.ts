@@ -7,9 +7,12 @@ import type {
   ResolvedRoleOption,
   ResolvedUserOption,
 } from "effecord/interactions";
+import type { GuildId } from "effecord/model/guild";
 import {
   InteractionType,
   interactionContext,
+  interactionGuildId,
+  interactionUser,
   type ApplicationCommandAutocompleteInteraction,
   type ApplicationCommandInteraction,
   type AuthorizingIntegrationOwners,
@@ -19,7 +22,10 @@ import {
   type ModalSubmitInteraction,
 } from "effecord/model/interaction";
 import type { Message, MessageId } from "effecord/model/message";
+import type { PermissionBitSet, PermissionFlag } from "effecord/model/permission";
+import type { RoleId } from "effecord/model/role";
 import type { User, UserId } from "effecord/model/user";
+import { hasEffectivePermissions } from "effecord/util";
 
 export type SlashOptionValue = Data.TaggedEnum<{
   readonly String: { readonly value: string };
@@ -105,4 +111,70 @@ export type Invocation = Data.TaggedEnum<{
   };
 }>;
 
-export const Invocation = Data.taggedEnum<Invocation>();
+export type InvocationMember = NonNullable<Invocation["interaction"]["member"]>;
+
+const EMPTY_ROLES: ReadonlyArray<RoleId> = [];
+
+const InvocationEnum = Data.taggedEnum<Invocation>();
+
+const guildId = (invocation: Invocation): Option.Option<GuildId> =>
+  interactionGuildId(invocation.interaction);
+
+const user = (invocation: Invocation): Option.Option<User> =>
+  interactionUser(invocation.interaction);
+
+const userId = (invocation: Invocation): Option.Option<UserId> =>
+  Option.map(interactionUser(invocation.interaction), (u) => u.id);
+
+const member = (invocation: Invocation): Option.Option<InvocationMember> =>
+  Option.fromUndefinedOr(invocation.interaction.member);
+
+const memberRoles = (invocation: Invocation): ReadonlyArray<RoleId> =>
+  Option.match(member(invocation), {
+    onNone: () => EMPTY_ROLES,
+    onSome: (m) => m.roles,
+  });
+
+const memberPermissions = (invocation: Invocation): Option.Option<PermissionBitSet> =>
+  Option.flatMap(member(invocation), (m) => Option.fromUndefinedOr(m.permissions));
+
+const hasPermissions = (
+  invocation: Invocation,
+  permissions: ReadonlyArray<PermissionFlag>,
+): boolean =>
+  Option.exists(memberPermissions(invocation), (perms) =>
+    hasEffectivePermissions(perms, permissions),
+  );
+
+const hasRole = (invocation: Invocation, roleId: RoleId): boolean =>
+  memberRoles(invocation).includes(roleId);
+
+const hasAnyRole = (invocation: Invocation, roleIds: ReadonlyArray<RoleId>): boolean => {
+  const roles = memberRoles(invocation);
+
+  if (roles.length === 0 || roleIds.length === 0) {
+    return false;
+  }
+
+  return roleIds.some((roleId) => roles.includes(roleId));
+};
+
+export const Invocation = {
+  SlashInvocation: InvocationEnum.SlashInvocation,
+  AutocompleteInvocation: InvocationEnum.AutocompleteInvocation,
+  UserMenuInvocation: InvocationEnum.UserMenuInvocation,
+  MessageMenuInvocation: InvocationEnum.MessageMenuInvocation,
+  ComponentInvocation: InvocationEnum.ComponentInvocation,
+  ModalInvocation: InvocationEnum.ModalInvocation,
+  $is: InvocationEnum.$is,
+  $match: InvocationEnum.$match,
+  guildId,
+  user,
+  userId,
+  member,
+  memberRoles,
+  memberPermissions,
+  hasPermissions,
+  hasRole,
+  hasAnyRole,
+} as const;

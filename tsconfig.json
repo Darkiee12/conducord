@@ -1,71 +1,34 @@
 {
   "$schema": "./node_modules/@effect/tsgo/schema.json",
   "compilerOptions": {
-    "lib": [
-      "ESNext"
-    ],
+    "lib": ["ESNext"],
     "target": "ESNext",
     "module": "Preserve",
     "moduleDetection": "force",
     "jsx": "react-jsx",
     "jsxImportSource": "conducord/ui",
     "paths": {
-      "conducord/ui": [
-        "./src/ui/index.ts"
-      ],
-      "conducord/ui/*": [
-        "./src/ui/*"
-      ],
-      "#app": [
-        "./src/app.ts"
-      ],
-      "#errors": [
-        "./src/errors.ts"
-      ],
-      "#registry": [
-        "./src/registry.ts"
-      ],
-      "#observability": [
-        "./src/observability/index.ts"
-      ],
-      "#client": [
-        "./src/client/index.ts"
-      ],
-      "#analytics/*": [
-        "./src/analytics/*.ts"
-      ],
-      "#bot/*": [
-        "./src/bot/*.ts"
-      ],
-      "#cache/*": [
-        "./src/cache/*.ts"
-      ],
-      "#cli/*": [
-        "./src/cli/*.ts"
-      ],
-      "#custom-id/*": [
-        "./src/custom-id/*.ts"
-      ],
-      "#prefix/*": [
-        "./src/prefix/*.ts"
-      ],
-      "#rate-limit/*": [
-        "./src/rate-limit/*.ts"
-      ],
-      "#runtime/*": [
-        "./src/runtime/*.ts"
-      ],
-      "#tasks/*": [
-        "./src/tasks/*.ts"
-      ],
-      "#ui/*": [
-        "./src/ui/*.ts"
-      ]
+      "conducord/ui": ["./src/ui/index.ts"],
+      "conducord/ui/*": ["./src/ui/*"],
+      "#app": ["./src/app.ts"],
+      "#errors": ["./src/errors.ts"],
+      "#registry": ["./src/registry.ts"],
+      "#observability": ["./src/observability/index.ts"],
+      "#client": ["./src/client/index.ts"],
+      "#analytics/*": ["./src/analytics/*.ts"],
+      "#bot/*": ["./src/bot/*.ts"],
+      "#cache/*": ["./src/cache/*.ts"],
+      "#cli/*": ["./src/cli/*.ts"],
+      "#custom-id/*": ["./src/custom-id/*.ts"],
+      "#prefix/*": ["./src/prefix/*.ts"],
+      "#rate-limit/*": ["./src/rate-limit/*.ts"],
+      "#runtime/*": ["./src/runtime/*.ts"],
+      "#tasks/*": ["./src/tasks/*.ts"],
+      "#testing/*": ["./src/testing/*.ts"],
+      "#ui/*": ["./src/ui/*.ts"]
     },
     "allowJs": true,
-    "types": [
-      "bun"
-    ],
+    "types": ["bun"],
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
@@ -106,8 +69,5 @@
       }
     ]
   },
-  "exclude": [
-    "dist",
-    "website"
-  ]
+  "exclude": ["dist", "website"]
 }

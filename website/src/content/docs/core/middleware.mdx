@@ -119,3 +119,32 @@ export default CommandGroup.meta({
   ).pipe(Middleware.andThen(Guards.requirePermissions(["Administrator"]))),
 });
 ```
+
+## `GuardMiddleware`, Combinators & `Invocation.*` Accessors
+
+Annotate exported pre-ack guards with `GuardMiddleware<R, E>` (shorthand for `MiddlewareDefinition<Invocation, never, GuardError | E, R, "execute", "pre-ack">`) and compose guild, role, and permission checks without importing `effecord` internals:
+
+```ts
+import { Effect } from "effect";
+import { Guards, Invocation, Middleware, type GuardMiddleware } from "conducord";
+
+export const staffOrAdmin: GuardMiddleware<AppConfig> = Guards.any(
+  [
+    Guards.requirePermissions(["Administrator"]),
+    Guards.requireRoles(Effect.map(AppConfig, (cfg) => [cfg.staffRoleId])),
+  ],
+  "Staff or Administrator required.",
+);
+
+export const guildOnlyMatch: GuardMiddleware<AppConfig> = Guards.requireGuild(
+  Effect.map(AppConfig, (cfg) => cfg.genesisGuildId),
+  "This command is restricted to the Genesis server.",
+);
+```
+
+When writing custom `Middleware.make` guards, use the built-in `Invocation` accessors:
+
+- `Invocation.guildId(inv)` (`Option<GuildId>`)
+- `Invocation.user(inv)` (`Option<User>`) / `Invocation.userId(inv)` (`Option<UserId>`)
+- `Invocation.member(inv)` / `Invocation.memberRoles(inv)` / `Invocation.memberPermissions(inv)`
+- `Invocation.hasPermissions(inv, flags)` / `Invocation.hasRole(inv, roleId)` / `Invocation.hasAnyRole(inv, roleIds)`

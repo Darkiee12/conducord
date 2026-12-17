@@ -36,6 +36,7 @@ Pass `--actor ai` (or set `CONDUCORD_ACTOR=ai`) on CLI commands for compact sing
 - **Never edit `*.gen.ts`**: Always run `conducord generate`.
 - **Zero `console.*`**: Use `Effect.logInfo`, `Effect.logWarn`, `Effect.logError`, or `Console.log` from `"effect"`.
 - **No HTML tags in TSX**: `jsxImportSource` is `"conducord/ui"`. Render only `conducord/ui` components or wrappers returning `UiChild`.
+- **Prefer JSX formatting over raw Discord markdown**: Use `<Format bold|code|italic|link|...>`, `<CodeBlock language?>`, `<Mention target={...} />`, and `<Timestamp value={...} style? />` from `"conducord/ui"` instead of template-literal backticks, raw `<@...>`, or `<t:...>` strings (checked by `conducord/prefer-jsx-format`).
 - **Modal V2 uses `field`, never `customId`**: Every modal control (`<ShortInput>`, `<ParagraphInput>`, `<ModalStringSelect>`, etc.) must be wrapped in `<Label label="...">` and passed `field={modalAction.fields.<name>}`.
 - **`ActionLinks` are always synchronous**: Both zero-parameter (`ActionLinks.hello()`) and parameterized (`ActionLinks.confirm(guildId, page)`) links return a branded `CustomId` synchronously (no `yield*`) and automatically run the route's `Schema` codecs (including `SnowflakeBase62`) once `Action.bindPath` runs. If an action references its own `ActionLinks.<self>`, add an explicit return type on its `handler` (`Effect.Effect<void, ...>`) or UI helper (`UiNode`) to avoid TS circular inference.
 - **Action IDs**: Omit `id` on modal and ephemeral actions (auto-hashed by path); set explicit `id` on persistent public-card actions that must survive file moves.
@@ -46,7 +47,7 @@ Pass `--actor ai` (or set `CONDUCORD_ACTOR=ai`) on CLI commands for compact sing
 ```tsx
 import { Effect } from "effect";
 import { Command, CommandOption, Guards, InitialResponder, Middleware } from "conducord";
-import { Message, TextDisplay } from "conducord/ui";
+import { Format, Mention, Message, TextDisplay, Timestamp } from "conducord/ui";
 
 export default Command.slash({
   description: "Greet a user",
@@ -56,10 +57,12 @@ export default Command.slash({
   },
   ackPolicy: "Immediate", // default; or "Defer" | "DeferEphemeral" | "DeferUpdate" | (inv) => Effect<AckPolicy>
   middleware: Middleware.from(Guards.guildOnly()),
-  handler: ({ options }) =>
+  handler: ({ invocation }) =>
     InitialResponder.replyUi(
       <Message ephemeral>
-        <TextDisplay>Hello!</TextDisplay>
+        <TextDisplay>
+          Route <Format code>{invocation.routeKey}</Format> ran at <Timestamp value={new Date()} style="R" />
+        </TextDisplay>
       </Message>,
     ),
 });
@@ -71,7 +74,9 @@ export const userMenu = Command.userMenu({
   handler: ({ invocation }) =>
     InitialResponder.replyUi(
       <Message ephemeral>
-        <TextDisplay>Hello {invocation.targetUser.username}!</TextDisplay>
+        <TextDisplay>
+          Hello <Mention target={{ user: invocation.targetUser.id }} />!
+        </TextDisplay>
       </Message>,
     ),
 });
@@ -83,18 +88,45 @@ export const userMenu = Command.userMenu({
 - Every `CommandOption` defaults to `required: false`, typing that field as Effect `Option.Option<T>` in `options` (unwrap with `Option.getOrElse` / `Option.match`). Pass `required: true` to unwrap directly to `T`.
 - `autocomplete: true` on `string`/`integer`/`number` options requires a matching `autocomplete: { [optName]: ({ focused, options, invocation }) => Effect<ReadonlyArray<Choice>> }`.
 
-### Ordered `MiddlewareStack`
+### Middleware, Guards, `Invocation.*` Accessors & Unit Testing
 ```ts
-import { Guards, Middleware } from "conducord";
+import { Effect } from "effect";
+import { Guards, Invocation, Middleware, type GuardMiddleware } from "conducord";
+import { TestInvocation, TestMiddleware } from "conducord/testing";
+
+// Built-in guards & combinators (no effecord imports needed):
+const staffOrAdmin: GuardMiddleware<AppConfig> = Guards.any(
+  [
+    Guards.requirePermissions(["Administrator"]),
+    Guards.requireRoles(Effect.map(AppConfig, (cfg) => [cfg.staffRoleId])),
+  ],
+  "Staff or Administrator required.",
+);
+
+// Custom pre-ack guard using Invocation.* accessors and Guards.deny:
+const customGuard: GuardMiddleware = Middleware.make({
+  name: "custom-guard",
+  phase: "pre-ack",
+  scope: "execute",
+  run: (inv, next) =>
+    Invocation.hasPermissions(inv, ["ManageGuild"])
+      ? next
+      : Guards.deny("MISSING_PERMISSIONS", "Manage Server required."),
+});
 
 const modStack = Middleware.empty.pipe(
-  Middleware.andThen(Guards.guildOnly()),
-  Middleware.andThen(Guards.requirePermissions(["ManageRoles"])),
+  Middleware.andThen(Guards.requireGuild(Effect.map(AppConfig, (cfg) => cfg.genesisGuildId))),
+  Middleware.andThen(staffOrAdmin),
 );
-// Also supports Middleware.from(mwA).pipe(Middleware.andThen(mwB), Middleware.concat(otherStack))
+
+// Cast-free unit testing with conducord/testing:
+const inv = TestInvocation.slash({ guildId: "300000000000000010", permissions: ["Administrator"] });
+const { nextCalled } = await Effect.runPromise(TestMiddleware.run(customGuard, inv));
 ```
-- Executes left-to-right (FIFO); earlier middleware's provided services satisfy later middleware's requirements at compile time (respecting `phase: "pre-ack" | "post-ack"` and `scope: "all" | "execute"`).
-- Accepted on `Command.*`, `CommandGroup.*`, `SubcommandGroup.*`, `Action.*`, `Plugin.make`, `Conducord.make`, and `RouteRegistry.make`.
+- **`MiddlewareStack`**: Executes left-to-right (FIFO); earlier middleware's provided services satisfy later middleware's requirements at compile time (respecting `phase: "pre-ack" | "post-ack"` and `scope: "all" | "execute"`). Accepted on `Command.*`, `CommandGroup.*`, `SubcommandGroup.*`, `Action.*`, `Plugin.make`, `Conducord.make`, and `RouteRegistry.make`.
+- **`Guards`**: `deny`, `guildOnly`, `dmOnly`, `requirePermissions`, `requireGuild`, `requireRoles` (`mode?: "any" | "all"`), `ownersOnly`, and `any` (short-circuits on first passing guard, runs `next` once, propagates non-`GuardError` failures). Use `GuardMiddleware<R, E>` to annotate exported pre-ack guards cleanly.
+- **`Invocation.*` accessors**: `Invocation.guildId`, `Invocation.user`, `Invocation.userId`, `Invocation.member`, `Invocation.memberRoles`, `Invocation.memberPermissions`, `Invocation.hasPermissions`, `Invocation.hasRole`, `Invocation.hasAnyRole`.
+- **`conducord/testing`**: `TestInvocation.{slash,autocomplete,component,modal,userMenu,messageMenu}` construct schema-valid `effecord` interactions with zero casts; `TestMiddleware.run` / `TestMiddleware.runWith` test single middlewares and `MiddlewareStack`s.
 
 ### `Action.button`, `Action.select`, `Action.modal`
 - Handler context keys: `Command.slash` / `Command.subcommand` receive `{ invocation, options }`; `Command.userMenu` / `Command.messageMenu` receive `{ invocation }`; `Action.button` receives `{ interaction, invocation, params }`; `Action.select` adds `values`; `Action.modal` adds `fields` & `modalFields`.
@@ -124,7 +156,7 @@ export const AppStateLive = Layer.sync(AppState, () => ({ count: Effect.succeed(
 - Use `Context.Service` + `Layer.sync`/`Layer.effect` for app services (reserve `RuntimeBindings.tag` strictly for Cloudflare Worker `Env` bindings).
 
 ### Common Effecord Helpers
-- `interactionGuildId(invocation.interaction)` & `interactionUser(invocation.interaction)` from `"effecord/model/interaction"` (`Invocation` has no direct `.guildId` field; Effecord IDs are `bigint`, so convert with `String(id)` when passing to `SnowflakeBase62` or `Cache` keys).
+- Prefer `Invocation.guildId(inv)`, `Invocation.user(inv)`, `Invocation.userId(inv)`, `Invocation.memberRoles(inv)`, `Invocation.hasPermissions(inv, [...])`, and `Invocation.hasRole(inv, roleId)` from `"conducord"` (Effecord IDs are `bigint`, so convert with `String(id)` when passing to `SnowflakeBase62` or `Cache` keys).
 - `getNativeDate(snowflake)` from `"effecord/model/snowflake"` (converts a Discord snowflake to a `Date`).
 - `userAvatarUrl({ userId, avatar })` & `defaultUserAvatarUrl({ userId })` from `"effecord/util"` (user display name: `user.globalName ?? user.username`).
 - `DiscordRest.layerFetch(Redacted.make(token))` from `"effecord/rest"` (for REST calls inside Cloudflare Workers).
