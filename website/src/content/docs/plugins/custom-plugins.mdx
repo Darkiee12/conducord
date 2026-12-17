@@ -53,7 +53,7 @@ Use `Layer.scoped` with `Effect.acquireRelease` inside `layer` (or `appLayer`) w
 
 ## Background Daemons & `ReadinessGate`
 
-Plugins can declare long-running Gateway background fibers via `Plugin.make({ daemons })`. Each `PluginDaemon` specifies `startAfter: "boot" | "ready"`:
+Both applications (`Conducord.make({ daemons })`) and plugins (`Plugin.make({ daemons })`) can declare long-running Gateway background fibers that share the app's `Layer.MemoMap`, `appLayer`, and `Scope`. Each `PluginDaemon` specifies `startAfter: "boot" | "ready"`:
 
 - `"boot"` — forked immediately when `BotRunner` starts.
 - `"ready"` — waits for `ReadinessGate.await` (completed on the first Gateway `"Ready"` event with `{ event, shardCount, readyAt }`) before running.

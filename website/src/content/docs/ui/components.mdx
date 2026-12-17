@@ -120,6 +120,10 @@ yield* InitialResponder.replyUi(
 );
 ```
 
+### Reusable Text Lists & Safe Truncation
+
+`<TextDisplay>` accepts full `TextChild` trees — strings, numbers, nested arrays, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>`, and userland JSX helper components returning them. When rendering dynamic lists that may approach Discord's character limits, truncate at the **item level** before rendering (for example, taking the first *N* items and appending `"...and M more"`) rather than slicing raw serialized markdown, which can break mentions, timestamps, code blocks, or spoilers.
+
 ## Select Menus
 
 All five select components require a matching branded `SelectCustomId<Kind>`:
