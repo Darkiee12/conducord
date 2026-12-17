@@ -970,4 +970,21 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
     expect(validOutput).toBe("");
     expect(invalidOutput).toContain("is not assignable to type '\"turbo\"'");
   });
+
+  it("accepts empty and daemon-only Plugin.make values in Conducord.make({ plugins }) via split variance", () => {
+    const emptyPlugin = Plugin.make({ name: "test" });
+
+    const daemonPlugin = Plugin.make({
+      name: "daemons-only",
+      daemons: [{ name: "heartbeat", startAfter: "ready", run: Effect.void }],
+    });
+
+    const app = Conducord.make({
+      routes: [],
+      appLayer: Layer.empty,
+      plugins: [emptyPlugin, daemonPlugin],
+    });
+
+    expect(app).toBeDefined();
+  });
 });

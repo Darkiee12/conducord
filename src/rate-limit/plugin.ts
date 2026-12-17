@@ -42,7 +42,6 @@ export const RateLimitPlugin = {
       readonly routeR: never;
       readonly routeAckR: never;
       readonly routeAutoR: never;
-      readonly provides: RateLimitStore;
       readonly layerE: StoreE;
       readonly layerR: StoreR;
       readonly mwE: never;
@@ -55,7 +54,8 @@ export const RateLimitPlugin = {
       readonly daemonE: never;
       readonly daemonR: never;
       readonly ingressR: never;
-    }
+    },
+    RateLimitStore
   > => {
     const name = options?.name ?? DEFAULT_RATE_LIMIT_PLUGIN_NAME;
 
@@ -84,7 +84,6 @@ export const RateLimitPlugin = {
       readonly routeR: never;
       readonly routeAckR: never;
       readonly routeAutoR: never;
-      readonly provides: RateLimitStore;
       readonly layerE: StoreE;
       readonly layerR: StoreR;
       readonly mwE: GuardError | PolicyE | BypassE;
@@ -97,7 +96,8 @@ export const RateLimitPlugin = {
       readonly daemonE: never;
       readonly daemonR: never;
       readonly ingressR: never;
-    }
+    },
+    RateLimitStore
   > => {
     const name = options.name ?? DEFAULT_RATE_LIMIT_PLUGIN_NAME;
 
@@ -126,7 +126,6 @@ export const RateLimitPlugin = {
       readonly routeR: never;
       readonly routeAckR: never;
       readonly routeAutoR: never;
-      readonly provides: never;
       readonly layerE: never;
       readonly layerR: never;
       readonly mwE: GuardError | PolicyE | BypassE;

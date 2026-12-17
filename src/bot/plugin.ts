@@ -49,7 +49,6 @@ export interface PluginSpec {
   readonly routeR: unknown;
   readonly routeAckR: unknown;
   readonly routeAutoR: unknown;
-  readonly provides: unknown;
   readonly layerE: unknown;
   readonly layerR: unknown;
   readonly mwE: unknown;
@@ -69,7 +68,6 @@ export interface EmptyPluginSpec extends PluginSpec {
   readonly routeR: never;
   readonly routeAckR: never;
   readonly routeAutoR: never;
-  readonly provides: never;
   readonly layerE: never;
   readonly layerR: never;
   readonly mwE: never;
@@ -84,9 +82,7 @@ export interface EmptyPluginSpec extends PluginSpec {
   readonly ingressR: never;
 }
 
-export interface AnyPluginSpec extends PluginSpec {
-  readonly provides: never;
-}
+export type AnyPluginSpec = PluginSpec;
 
 type ValidatePluginRoutes<Routes extends ReadonlyArray<unknown>> = [
   Exclude<Routes[number], AnyBotRouteElement>,
@@ -121,19 +117,20 @@ export interface PluginMakeOptions<
 }
 
 export interface PluginDefinition<
-  Name extends string = string,
-  Spec extends PluginSpec = EmptyPluginSpec,
+  out Name extends string = string,
+  out Spec extends PluginSpec = EmptyPluginSpec,
+  in Provides = never,
 > {
   readonly [PluginTypeId]: {
-    readonly provides?: (provides: Spec["provides"]) => void;
-    readonly spec?: () => Omit<Spec, "provides">;
+    readonly provides?: (provides: Provides) => void;
+    readonly spec?: () => Spec;
   };
   readonly kind: "Plugin";
   readonly name: Name;
   readonly routes: ReadonlyArray<
     AnyBotRoute<Spec["routeE"], Spec["routeR"], Spec["routeAckR"], Spec["routeAutoR"]>
   >;
-  readonly layer: Layer.Layer<Spec["provides"], Spec["layerE"], Spec["layerR"]>;
+  readonly layer: Layer.Layer<Provides, Spec["layerE"], Spec["layerR"]>;
   readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, Spec["mwE"], Spec["mwR"]>>;
   readonly rpcGroup: Option.Option<PluginRpcGroup>;
   readonly rawRoutes: ReadonlyArray<HttpRouter.Route<Spec["httpE"], Spec["httpR"]>>;
@@ -141,12 +138,13 @@ export interface PluginDefinition<
   readonly ingressInterceptors: ReadonlyArray<IngressInterceptor<Spec["ingressR"]>>;
 }
 
-export type AnyPlugin = PluginDefinition<string, AnyPluginSpec>;
+export type AnyPlugin = PluginDefinition<string, AnyPluginSpec, never>;
 
 type PluginSpecOf<P, K extends keyof PluginSpec> =
-  P extends PluginDefinition<infer _Name, infer Spec> ? Spec[K] : never;
+  P extends PluginDefinition<infer _Name, infer Spec, never> ? Spec[K] : never;
 
-export type PluginProvides<P> = PluginSpecOf<P, "provides">;
+export type PluginProvides<P> =
+  P extends PluginDefinition<infer _Name, infer _Spec, infer Provides> ? Provides : never;
 
 export type PluginLayerE<P> = PluginSpecOf<P, "layerE">;
 
@@ -227,7 +225,6 @@ function makePlugin<
     readonly routeR: BotRouteR<Routes[number]>;
     readonly routeAckR: BotRouteAckR<Routes[number]>;
     readonly routeAutoR: BotRouteAutoR<Routes[number]>;
-    readonly provides: Provides;
     readonly layerE: LayerE;
     readonly layerR: LayerR;
     readonly mwE: MiddlewareInputError<Mws>;
@@ -240,7 +237,8 @@ function makePlugin<
     readonly daemonE: DaemonE;
     readonly daemonR: DaemonR;
     readonly ingressR: IngressR;
-  }
+  },
+  Provides
 >;
 function makePlugin<
   const Name extends string,
@@ -283,7 +281,6 @@ function makePlugin<
     readonly routeR: RouteR;
     readonly routeAckR: RouteAckR;
     readonly routeAutoR: RouteAutoR;
-    readonly provides: never;
     readonly layerE: LayerE;
     readonly layerR: LayerR;
     readonly mwE: MwE;

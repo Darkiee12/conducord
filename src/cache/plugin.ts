@@ -14,7 +14,6 @@ export type CachePluginDefinition<E = never, R = never> = PluginDefinition<
     readonly routeR: never;
     readonly routeAckR: never;
     readonly routeAutoR: never;
-    readonly provides: CacheStore;
     readonly layerE: E;
     readonly layerR: R;
     readonly mwE: never;
@@ -27,7 +26,8 @@ export type CachePluginDefinition<E = never, R = never> = PluginDefinition<
     readonly daemonE: never;
     readonly daemonR: never;
     readonly ingressR: never;
-  }
+  },
+  CacheStore
 >;
 
 const makeCachePlugin = <E = never, R = never>(

@@ -604,7 +604,6 @@ const make = <DriverR = never, ErrR = never>(
     readonly routeR: never;
     readonly routeAckR: never;
     readonly routeAutoR: never;
-    readonly provides: Analytics | TelemetrySink;
     readonly layerE: never;
     readonly layerR: DriverR | ErrR;
     readonly mwE: never;
@@ -617,7 +616,8 @@ const make = <DriverR = never, ErrR = never>(
     readonly daemonE: never;
     readonly daemonR: never;
     readonly ingressR: never;
-  }
+  },
+  Analytics | TelemetrySink
 > => {
   const flushStrategy = options.flush ?? AnalyticsFlushStrategy.Auto();
   const buffered = resolveBufferedConfig(flushStrategy);

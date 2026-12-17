@@ -18,6 +18,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Fast-Fail `Guards.requireRoles` Short-Circuit**:
   - `Guards.requireRoles` now checks `Invocation.memberRoles(invocation).length === 0` before evaluating an Effect-backed `roles` provider, avoiding unnecessary Redis/DB lookups for DMs and role-less guild members.
 
+### Fixed
+
+- **`PluginDefinition` Variance Compatibility (`tsc 5.x` & `tsgo`)**:
+  - Split contravariant `in Provides` out of `PluginSpec` into `PluginDefinition<out Name, out Spec, in Provides>` so `Spec` is strictly covariant (`out`) and `AnyPlugin` (`PluginDefinition<string, AnyPluginSpec, never>`) accepts empty, daemon-only, and service-providing `Plugin.make(...)` definitions cleanly under TypeScript 5.x as well as `tsgo`.
+
 ## [0.5.1] - 2026-12-17
 
 ### Added
