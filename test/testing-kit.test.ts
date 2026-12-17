@@ -11,7 +11,12 @@ import {
   SlashOptionValue,
   type GuardMiddleware,
 } from "../src/index";
-import { TestInvocation, TestMiddleware } from "../src/testing/index";
+import {
+  ContextMenuTarget,
+  TestFixtures,
+  TestInvocation,
+  TestMiddleware,
+} from "../src/testing/index";
 
 const decodeGuildId = Schema.decodeSync(GuildId);
 const decodeRoleId = Schema.decodeSync(RoleId);
@@ -316,5 +321,144 @@ describe("conducord/testing builders & TestMiddleware", () => {
 
     expect(withResult.nextCalled).toBe(true);
     expect(withResult.value).toEqual(Option.some("darkie"));
+  });
+
+  it("supports HashMap and Map inputs, ContextMenuTarget ADT, MiddlewareStack service propagation, and short-circuiting", async () => {
+    const slashFromMap = TestInvocation.slash({
+      commandName: "mod",
+      options: new Map([["reason", SlashOptionValue.String({ value: "from-map" })]]),
+    });
+
+    const slashFromHashMap = TestInvocation.slash({
+      commandName: "mod",
+      options: HashMap.make(["reason", SlashOptionValue.String({ value: "from-hashmap" })]),
+    });
+
+    expect(HashMap.get(slashFromMap.options, "reason")).toEqual(
+      Option.some(SlashOptionValue.String({ value: "from-map" })),
+    );
+    expect(HashMap.get(slashFromHashMap.options, "reason")).toEqual(
+      Option.some(SlashOptionValue.String({ value: "from-hashmap" })),
+    );
+
+    const modalFromMap = TestInvocation.modal({
+      customId: "c1:modal",
+      fields: new Map([["note", "hello"]]),
+    });
+
+    expect(modalFromMap.interaction.data.components.length).toBe(1);
+
+    const base = TestFixtures.decodeBase({ guildId: "300000000000000010" });
+
+    const ctxUser = TestFixtures.buildContextMenuInteraction(
+      "Inspect",
+      ContextMenuTarget.User({ targetId: "800000000000000001" }),
+      base,
+    );
+
+    expect(ctxUser.data.name).toBe("Inspect");
+
+    expect(Invocation.hasAnyRole(TestInvocation.slash({ roles: ["900000000000000001"] }), [])).toBe(
+      false,
+    );
+    expect(Option.isSome(Invocation.guildId(TestInvocation.component()))).toBe(true);
+    expect(Option.isSome(Invocation.user(TestInvocation.modal()))).toBe(true);
+    expect(Option.isSome(Invocation.userId(TestInvocation.userMenu()))).toBe(true);
+    expect(Option.isSome(Invocation.userId(TestInvocation.messageMenu()))).toBe(true);
+    expect(Option.isSome(Invocation.guildId(TestInvocation.autocomplete()))).toBe(true);
+
+    const provideActor = Middleware.make<RequestContext>({
+      name: "provide-actor-stack",
+      run: (inv, next) =>
+        next.pipe(
+          Effect.provideService(RequestContext, {
+            actor: Option.getOrElse(
+              Option.map(Invocation.user(inv), (u) => u.username),
+              () => "unknown",
+            ),
+          }),
+        ),
+    });
+
+    const stackWithService = Middleware.empty.pipe(
+      Middleware.andThen(Guards.guildOnly()),
+      Middleware.andThen(provideActor),
+    );
+
+    const stackWithResult = await Effect.runPromise(
+      TestMiddleware.runWith(
+        stackWithService,
+        TestInvocation.slash({ username: "stack-user" }),
+        Effect.map(RequestContext, (ctx) => ctx.actor),
+      ),
+    );
+
+    expect(stackWithResult.nextCalled).toBe(true);
+    expect(stackWithResult.value).toEqual(Option.some("stack-user"));
+
+    const silentShortCircuit = Middleware.make({
+      name: "silent-short-circuit",
+      phase: "pre-ack",
+      scope: "execute",
+      run: () => Effect.void,
+    });
+
+    const silentRun = await Effect.runPromise(
+      TestMiddleware.run(silentShortCircuit, TestInvocation.slash()),
+    );
+
+    const silentWith = await Effect.runPromise(
+      TestMiddleware.runWith(silentShortCircuit, TestInvocation.slash(), Effect.succeed("never")),
+    );
+
+    expect(silentRun.nextCalled).toBe(false);
+    expect(silentWith.nextCalled).toBe(false);
+    expect(silentWith.value).toEqual(Option.none());
+
+    const emptyAllRolesFail = await Effect.runPromise(
+      TestMiddleware.run(
+        Guards.requireRoles([], { mode: "all", message: "No roles configured" }),
+        TestInvocation.slash({ inDm: true }),
+      ).pipe(Effect.flip),
+    );
+
+    expect(emptyAllRolesFail.code).toBe("MISSING_ROLES");
+    expect(emptyAllRolesFail.message).toBe("No roles configured");
+
+    const strOptFail = await Effect.runPromise(
+      TestMiddleware.run(
+        Guards.requireRoles([Schema.decodeSync(RoleId)("900000000000000099")], "Custom msg"),
+        TestInvocation.slash(),
+      ).pipe(Effect.flip),
+    );
+
+    expect(strOptFail.message).toBe("Custom msg");
+
+    const noFallbackAny = await Effect.runPromise(
+      TestMiddleware.run(
+        Guards.any([
+          Guards.requirePermissions(["Administrator"], "Need admin"),
+          Guards.dmOnly("DM only"),
+        ]),
+        TestInvocation.slash(),
+      ).pipe(Effect.flip),
+    );
+
+    expect(noFallbackAny.code).toBe("DM_ONLY");
+    expect(noFallbackAny.message).toBe("DM only");
+
+    const silentAny = await Effect.runPromise(
+      TestMiddleware.run(Guards.any([silentShortCircuit]), TestInvocation.slash()).pipe(
+        Effect.flip,
+      ),
+    );
+
+    expect(silentAny.code).toBe("MISSING_PERMISSIONS");
+
+    const deniedWithRetry = await Effect.runPromise(
+      Guards.deny("RATE_LIMITED", "Slow down", { retryAfterMs: 1500 }).pipe(Effect.flip),
+    );
+
+    expect(deniedWithRetry.retryAfterMs).toEqual(Option.some(1500));
   });
 });

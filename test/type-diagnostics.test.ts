@@ -3,10 +3,12 @@ import { Context, Effect, Layer } from "effect";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Conducord, Guards, Middleware, Plugin } from "../src/index.ts";
+import { CloudflareEnv, HttpEdge } from "../src/http/index.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const TSC_BIN = join(REPO_ROOT, "node_modules", ".bin", "tsc");
 const SRC_INDEX = join(REPO_ROOT, "src", "index.ts");
+const SRC_HTTP = join(REPO_ROOT, "src", "http", "index.ts");
 
 const runTypeDiagnostics = (
   fixtures: ReadonlyArray<readonly [name: string, source: string]>,
@@ -629,6 +631,30 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
       });
     `,
     ],
+    [
+      "invalid-http-edge-middleware-missing-service.ts",
+      `
+      import { Context, Effect, Layer } from "effect";
+      import { Conducord } from ${JSON.stringify(SRC_INDEX)};
+      import { HttpEdge } from ${JSON.stringify(SRC_HTTP)};
+
+      class MissingHttpService extends Context.Service<
+        MissingHttpService,
+        { readonly ok: boolean }
+      >()("diag/MissingHttpService") {}
+
+      export const invalidEffect = Effect.gen(function* () {
+        const app = yield* Conducord.make({
+          routes: [],
+          appLayer: Layer.empty,
+        });
+
+        return HttpEdge.httpFromApp(app, {
+          middleware: (httpEffect) => Effect.andThen(MissingHttpService, httpEffect),
+        });
+      });
+    `,
+    ],
   ]);
 
   it("reports ConducordTypeError for overlong description without overload fallthrough on name", () => {
@@ -842,5 +868,25 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
     };
 
     expect(checkTypes).toBeDefined();
+  });
+
+  it("enforces NoInfer<HR> on HttpEdge.httpFromApp and allows CloudflareEnv on HttpEdge.fromApp", () => {
+    const invalidOutput = diagnostics.get("invalid-http-edge-middleware-missing-service.ts") ?? "";
+    expect(invalidOutput).toContain("MissingHttpService");
+
+    const checkCloudflareEnv = () =>
+      Effect.gen(function* () {
+        const app = yield* Conducord.make({
+          routes: [],
+          appLayer: Layer.empty,
+        });
+
+        return HttpEdge.fromApp(app, {
+          publicKey: "00".repeat(32),
+          middleware: (httpEffect) => Effect.andThen(CloudflareEnv, httpEffect),
+        });
+      });
+
+    expect(checkCloudflareEnv).toBeDefined();
   });
 });

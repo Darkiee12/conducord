@@ -1,9 +1,24 @@
-export type { TestInvocationBaseOptions } from "#testing/fixtures";
+export {
+  ContextMenuTarget,
+  TestFixtures,
+  TestInvocationBaseSchema,
+  type ModalFieldsInput,
+  type NormalizedTestInvocationBase,
+  type PermissionsInput,
+  type TestInvocationBaseOptions,
+} from "#testing/fixtures";
 
 export {
+  TestAutocompleteInvocationSchema,
+  TestComponentInvocationSchema,
   TestInvocation,
+  TestMessageMenuInvocationSchema,
+  TestModalInvocationSchema,
+  TestSlashInvocationSchema,
+  TestUserMenuInvocationSchema,
   type ComponentInvocationValue,
   type ModalInvocationValue,
+  type SlashOptionInput,
   type TestAutocompleteInvocationOptions,
   type TestComponentInvocationOptions,
   type TestMessageMenuInvocationOptions,

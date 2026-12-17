@@ -206,7 +206,13 @@ function fromApp<
   HE = never,
 >(
   app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE, HE, AppR | ReqR> &
+  options: HttpEdgeFromAppBaseOptions<
+    Env,
+    AppR,
+    SchedE,
+    HE,
+    AppR | ReqR | CloudflareEnv | CloudflareExecutionContext
+  > &
     WorkerRequestProvisionOption<
       Env,
       AppR,
@@ -228,7 +234,13 @@ function fromApp<
   HE = never,
 >(
   app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE>,
-  options: HttpEdgeFromAppBaseOptions<Env, AppR, SchedE, HE, AppR | ReqR> & {
+  options: HttpEdgeFromAppBaseOptions<
+    Env,
+    AppR,
+    SchedE,
+    HE,
+    AppR | ReqR | CloudflareEnv | CloudflareExecutionContext
+  > & {
     readonly requestLayer?:
       | ((
           request: Request,

@@ -107,6 +107,9 @@ export const requestIdMiddleware = Middleware.make<RequestId>({
 - `Guards.dmOnly(message?)` — requires the interaction to occur in a DM
 - `Guards.requirePermissions(permissions, message?)` — verifies member permission flags (e.g. `["ManageRoles", "KickMembers"]`)
 - `Guards.ownersOnly(idsOrEffect, message?)` — restricts execution to static or dynamically resolved owner `UserId`s
+- `Guards.requireGuild(guildIdsOrEffect, message?)` — restricts execution to one or more allowed `GuildId`s (`GUILD_ONLY` in DMs, `GUILD_NOT_ALLOWED` in other servers)
+- `Guards.requireRoles(roleIdsOrEffect, { mode?: "any" | "all", message? } | message?)` — requires any or all specified `RoleId`s (fails closed with `MISSING_ROLES` when the required list is empty)
+- `Guards.any(guards, fallbackMessage?)` — short-circuits on the first passing pre-ack guard, runs `next` at most once, and propagates non-`GuardError` failures immediately
 - `Guards.deny(code, message, { retryAfterMs? })` — helper to fail with a structured `GuardError` inside custom middleware or plugins (used by `conducord/rate-limit`)
 
 ```ts
@@ -148,3 +151,5 @@ When writing custom `Middleware.make` guards, use the built-in `Invocation` acce
 - `Invocation.user(inv)` (`Option<User>`) / `Invocation.userId(inv)` (`Option<UserId>`)
 - `Invocation.member(inv)` / `Invocation.memberRoles(inv)` / `Invocation.memberPermissions(inv)`
 - `Invocation.hasPermissions(inv, flags)` / `Invocation.hasRole(inv, roleId)` / `Invocation.hasAnyRole(inv, roleIds)`
+
+For cast-free unit testing of custom guards and `MiddlewareStack`s, see [Testing (`conducord/testing`)](/conducord/core/testing/).

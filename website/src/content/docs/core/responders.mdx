@@ -26,12 +26,11 @@ All `Command.*` and `Action.*` constructors accept a function `(invocation) => E
 
 ```ts
 import { Effect, Option } from "effect";
-import { interactionGuildId } from "effecord/model/interaction";
 
 // Inside Command.* / Action.*:
 ackPolicy: (invocation) =>
   Effect.succeed(
-    Option.isSome(interactionGuildId(invocation.interaction)) ? "DeferEphemeral" : "Defer",
+    Option.isSome(Invocation.guildId(invocation)) ? "DeferEphemeral" : "Defer",
   ),
 ```
 

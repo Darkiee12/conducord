@@ -1,4 +1,4 @@
-import { Effect, Option, Predicate, Ref, Result } from "effect";
+import { Effect, Option, Predicate, Ref, Result, Schema } from "effect";
 import type { GuildId } from "effecord/model/guild";
 import type { PermissionFlag } from "effecord/model/permission";
 import type { RoleId } from "effecord/model/role";
@@ -7,17 +7,21 @@ import { Invocation } from "#bot/invocation";
 import { Middleware, type MiddlewareDefinition } from "#bot/middleware";
 import { GuardError, type GuardErrorCode } from "#errors";
 
+export const RequireRolesMode = Schema.Literals(["any", "all"]);
+
+export type RequireRolesMode = typeof RequireRolesMode.Type;
+
 export interface GuardDenyOptions {
   readonly retryAfterMs?: number;
 }
 
 export interface RequireRolesOptions {
-  readonly mode?: "any" | "all";
+  readonly mode?: RequireRolesMode;
   readonly message?: string;
 }
 
 interface ResolvedRequireRolesOptions {
-  readonly mode: "any" | "all";
+  readonly mode: RequireRolesMode;
   readonly message: string;
 }
 
@@ -144,6 +148,11 @@ export const Guards = {
       run: (invocation, next) =>
         Effect.gen(function* () {
           const required = Effect.isEffect(roles) ? yield* roles : roles;
+
+          if (required.length === 0) {
+            return yield* makeGuardError("MISSING_ROLES", resolvedOptions.message);
+          }
+
           const memberRoles = Invocation.memberRoles(invocation);
 
           const matched =

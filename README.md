@@ -26,7 +26,7 @@ Effect v4-native, full-stack Discord framework built on [`effecord`](https://git
 | `conducord/prefix`                | `PrefixPlugin.make`, `PrefixCommand.make`, `PrefixOption`, `PrefixMiddleware`, `PrefixGuards`, `PrefixResponder`, `PrefixInvocation` (`@bot` default + per-server `resolvePrefix`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Bun, Node (Gateway/VPS)                                                 |
 | `conducord/analytics`             | `AnalyticsPlugin.make`, `Analytics` (`track`, `flush`, `currentRun`, `withNoAnalytics`), `AnalyticsEvent` (`define`, `decodeOption`), `AnalyticsDrivers` (`noop`, `console`, `memory`, `callback`, `fanOut`), `AnalyticsPrivacyMode` (`Anonymous`, `Hashed` via Web Crypto HMAC-SHA256, `Identified`), `AnalyticsFlushStrategy` (`Auto`, `PerRequest`, `Buffered`), `AnalyticsHmacSecret`                                                                                                                                                                                                                                                                        | Edge Workers, Bun, Node                                                 |
 | `conducord/observability`         | `Observability.layer` (`environment`, `version`, `minLevel` incl. `"Trace"`), `Observability.emitTelemetry`, `TelemetrySink`, `TelemetryEvent`, `CurrentTelemetryRun`, `ConsoleLogger`, `StructuredJsonLogger`, `currentTraceId`, `withCorrelation`, `DEFAULT_REDACT_KEYS`, `redactValue`                                                                                                                                                                                                                                                                                                                                                                    | Edge Workers, Bun, Node                                                 |
-| `conducord/testing`               | `TestInvocation` (`slash`/`autocomplete`/`userMenu`/`messageMenu`/`component`/`modal`), `TestMiddleware` (`run`/`runWith`) for zero-cast unit testing of guards and middleware | Dev / Test (zero `node:*` / Gateway imports) |
+| `conducord/testing`               | `TestInvocation`, `TestFixtures`, `ContextMenuTarget` (`Data.TaggedEnum`), and `TestMiddleware` (`run`/`runWith`) for zero-cast unit testing of guards and middleware | Dev / Test (zero `node:*` / Gateway imports) |
 | `conducord` (CLI bin)             | `conducord init`, `conducord dev` (`--hmr`, `--sync-guild`), `conducord generate`, `conducord sync`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Dev / CI (`bun` / Node)                                                 |
 
 ## Quick Start
@@ -83,7 +83,6 @@ export default CommandGroup.meta({
 
 ```ts
 import { Effect, Option } from "effect";
-import { interactionGuildId } from "effecord/model/interaction";
 import { Command, CommandOption, DeferredResponder, InitialResponder } from "conducord";
 
 const countWords = (text: string): number => text.trim().split(/\s+/).filter(Boolean).length;
@@ -99,7 +98,7 @@ export default Command.subcommand({
   },
   ackPolicy: (invocation) =>
     Effect.succeed(
-      Option.isSome(interactionGuildId(invocation.interaction)) ? "DeferEphemeral" : "Defer",
+      Option.isSome(Invocation.guildId(invocation)) ? "DeferEphemeral" : "Defer",
     ),
   handler: ({ options }) =>
     Effect.gen(function* () {

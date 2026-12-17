@@ -1,26 +1,51 @@
 import { Effect, Option, Ref } from "effect";
-import type { Invocation } from "#bot/invocation";
 import {
   type AnyMiddleware,
   type AnyMiddlewareStack,
   type MiddlewareDefinition,
   type MiddlewarePhase,
   type MiddlewareScope,
+  type MiddlewareStack,
   runMiddlewareChain,
 } from "#bot/middleware";
 
-export interface TestMiddlewareResult {
+export type TestMiddlewareResult = {
   readonly nextCalled: boolean;
-}
+};
 
-export interface TestMiddlewareWithResult<A> {
+export type TestMiddlewareWithResult<A> = {
   readonly nextCalled: boolean;
   readonly value: Option.Option<A>;
-}
+};
 
 const isMiddlewareStack = <Ctx, E, R>(
   input: AnyMiddleware<Ctx, E, R> | AnyMiddlewareStack<Ctx, E, R>,
 ): input is AnyMiddlewareStack<Ctx, E, R> => input.kind === "MiddlewareStack";
+
+const executeMiddlewareWith = <Ctx, E, R, A, NextE, NextR>(
+  input: AnyMiddleware<Ctx, E, R> | AnyMiddlewareStack<Ctx, E, R>,
+  invocation: Ctx,
+  next: Effect.Effect<A, NextE, NextR>,
+): Effect.Effect<TestMiddlewareWithResult<A>, E | NextE, R | NextR> =>
+  Effect.gen(function* () {
+    const calledRef = yield* Ref.make(false);
+    const valueRef = yield* Ref.make<Option.Option<A>>(Option.none());
+
+    const terminal: Effect.Effect<void, NextE, NextR> = Effect.gen(function* () {
+      yield* Ref.set(calledRef, true);
+      const value = yield* next;
+      yield* Ref.set(valueRef, Option.some(value));
+    });
+
+    const middlewares = isMiddlewareStack(input) ? input.middlewares : [input];
+
+    yield* runMiddlewareChain<Ctx, E | NextE, R | NextR>(middlewares, invocation, terminal);
+
+    const nextCalled = yield* Ref.get(calledRef);
+    const value = yield* Ref.get(valueRef);
+
+    return { nextCalled, value };
+  });
 
 function runTestMiddleware<
   Ctx,
@@ -33,25 +58,17 @@ function runTestMiddleware<
   middleware: MiddlewareDefinition<Ctx, Provides, E, R, Scope, Phase>,
   invocation: Ctx,
 ): Effect.Effect<TestMiddlewareResult, E, R>;
-function runTestMiddleware<E, R>(
-  stack: AnyMiddlewareStack<Invocation, E, R>,
-  invocation: Invocation,
+function runTestMiddleware<Ctx, E, R>(
+  stack: AnyMiddlewareStack<Ctx, E, R>,
+  invocation: Ctx,
 ): Effect.Effect<TestMiddlewareResult, E, R>;
 function runTestMiddleware<Ctx, E, R>(
   input: AnyMiddleware<Ctx, E, R> | AnyMiddlewareStack<Ctx, E, R>,
   invocation: Ctx,
 ): Effect.Effect<TestMiddlewareResult, E, R> {
-  return Effect.gen(function* () {
-    const calledRef = yield* Ref.make(false);
-    const terminal = Ref.set(calledRef, true);
-    const middlewares = isMiddlewareStack(input) ? input.middlewares : [input];
-
-    yield* runMiddlewareChain(middlewares, invocation, terminal);
-
-    const nextCalled = yield* Ref.get(calledRef);
-
-    return { nextCalled };
-  });
+  return Effect.map(executeMiddlewareWith(input, invocation, Effect.void), ({ nextCalled }) => ({
+    nextCalled,
+  }));
 }
 
 function runTestMiddlewareWith<
@@ -69,9 +86,30 @@ function runTestMiddlewareWith<
   invocation: Ctx,
   next: Effect.Effect<A, NextE, NextR>,
 ): Effect.Effect<TestMiddlewareWithResult<A>, E | NextE, Exclude<NextR, Provides> | R>;
-function runTestMiddlewareWith<E, R, A, NextE, NextR>(
-  stack: AnyMiddlewareStack<Invocation, E, R>,
-  invocation: Invocation,
+function runTestMiddlewareWith<
+  Ctx,
+  E,
+  R,
+  PreProvides,
+  PostProvides,
+  AutoProvides,
+  PreR,
+  AutoR,
+  A,
+  NextE,
+  NextR,
+>(
+  stack: MiddlewareStack<Ctx, E, R, PreProvides, PostProvides, AutoProvides, PreR, AutoR>,
+  invocation: Ctx,
+  next: Effect.Effect<A, NextE, NextR>,
+): Effect.Effect<
+  TestMiddlewareWithResult<A>,
+  E | NextE,
+  Exclude<NextR, PreProvides | PostProvides> | R
+>;
+function runTestMiddlewareWith<Ctx, E, R, A, NextE, NextR>(
+  stack: AnyMiddlewareStack<Ctx, E, R>,
+  invocation: Ctx,
   next: Effect.Effect<A, NextE, NextR>,
 ): Effect.Effect<TestMiddlewareWithResult<A>, E | NextE, R | NextR>;
 function runTestMiddlewareWith<Ctx, E, R, A, NextE, NextR>(
@@ -79,27 +117,7 @@ function runTestMiddlewareWith<Ctx, E, R, A, NextE, NextR>(
   invocation: Ctx,
   next: Effect.Effect<A, NextE, NextR>,
 ): Effect.Effect<TestMiddlewareWithResult<A>, E | NextE, R | NextR> {
-  return Effect.gen(function* () {
-    const calledRef = yield* Ref.make(false);
-    const valueRef = yield* Ref.make<Option.Option<A>>(Option.none());
-
-    const terminal: Effect.Effect<void, NextE, NextR> = Effect.gen(function* () {
-      yield* Ref.set(calledRef, true);
-      const value = yield* next;
-      yield* Ref.set(valueRef, Option.some(value));
-    });
-
-    if (isMiddlewareStack(input)) {
-      yield* runMiddlewareChain<Ctx, E | NextE, R | NextR>(input.middlewares, invocation, terminal);
-    } else {
-      yield* input.run(invocation, terminal);
-    }
-
-    const nextCalled = yield* Ref.get(calledRef);
-    const value = yield* Ref.get(valueRef);
-
-    return { nextCalled, value };
-  });
+  return executeMiddlewareWith(input, invocation, next);
 }
 
 export const TestMiddleware = {

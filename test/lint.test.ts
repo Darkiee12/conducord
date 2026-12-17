@@ -799,5 +799,27 @@ describe("conducord/lint", () => {
 
       expect(codes).toHaveLength(5);
     });
+
+    it("warns through parenthesized expressions, conditionals, fragments, and nested Format children", async () => {
+      const fixture = [
+        'import { Format, Message, TextDisplay } from "conducord/ui";',
+        "",
+        "export const wrapped = (flag: boolean, id: string) => (",
+        "  <Message>",
+        "    <TextDisplay>",
+        '      <>{"<@123456789012345678>"}<Format bold>{flag ? `<t:${id}:R>` : "ok"}</Format></>',
+        "    </TextDisplay>",
+        "  </Message>",
+        ");",
+      ].join("\n");
+
+      const result = await lintFixture(fixture);
+
+      const codes = diagnosticCodes(result).filter(
+        (code) => code === "conducord(prefer-jsx-format)",
+      );
+
+      expect(codes).toHaveLength(2);
+    });
   });
 });

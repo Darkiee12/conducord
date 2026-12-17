@@ -12,7 +12,10 @@ import {
   findAttribute,
   recordImportDeclaration,
   resolveJsxElementName,
+  unwrapExpression,
 } from "./imports.ts";
+
+type ImportTracker = ReturnType<typeof createImportTracker>;
 
 const RAW_MENTION_PATTERN = /<@!?\d{15,22}>|<@&\d{15,22}>|<#\d{15,22}>/;
 const RAW_TIMESTAMP_PATTERN = /<t:-?\d+(?::[tTdDfFR])?>/;
@@ -44,7 +47,7 @@ const detectTemplateLiteralSuggestion = (node: ESTree.TemplateLiteral): Option.O
   for (let index = 0; index < quasis.length; index += 1) {
     const current = quasis[index];
 
-    if (current === undefined) {
+    if (Predicate.isUndefined(current)) {
       continue;
     }
 
@@ -57,7 +60,7 @@ const detectTemplateLiteralSuggestion = (node: ESTree.TemplateLiteral): Option.O
 
     const next = quasis[index + 1];
 
-    if (next === undefined) {
+    if (Predicate.isUndefined(next)) {
       continue;
     }
 
@@ -85,20 +88,62 @@ const detectTemplateLiteralSuggestion = (node: ESTree.TemplateLiteral): Option.O
   return Option.none();
 };
 
-const detectExpressionSuggestion = (expr: ESTree.Expression): Option.Option<string> => {
-  if (expr.type === "Literal" && Predicate.isString(expr.value)) {
-    return detectRawMarkupSuggestion(expr.value);
-  }
+const checkExpression = (
+  ctx: Effect.Success<typeof RuleContext>,
+  tracker: ImportTracker,
+  rawExpr: ESTree.Expression,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const expr = unwrapExpression(rawExpr);
 
-  if (expr.type === "TemplateLiteral") {
-    return detectTemplateLiteralSuggestion(expr);
-  }
+    if (expr.type === "Literal" && Predicate.isString(expr.value)) {
+      const suggestion = detectRawMarkupSuggestion(expr.value);
 
-  return Option.none();
-};
+      if (Option.isSome(suggestion)) {
+        yield* ctx.report(Diagnostic.make({ node: expr, message: suggestion.value }));
+      }
+
+      return;
+    }
+
+    if (expr.type === "TemplateLiteral") {
+      const suggestion = detectTemplateLiteralSuggestion(expr);
+
+      if (Option.isSome(suggestion)) {
+        yield* ctx.report(Diagnostic.make({ node: expr, message: suggestion.value }));
+      }
+
+      return;
+    }
+
+    if (expr.type === "ConditionalExpression") {
+      yield* checkExpression(ctx, tracker, expr.consequent);
+      yield* checkExpression(ctx, tracker, expr.alternate);
+
+      return;
+    }
+
+    if (expr.type === "LogicalExpression") {
+      yield* checkExpression(ctx, tracker, expr.left);
+      yield* checkExpression(ctx, tracker, expr.right);
+
+      return;
+    }
+
+    if (expr.type === "JSXFragment") {
+      yield* checkJsxChildren(ctx, tracker, expr.children);
+
+      return;
+    }
+
+    if (expr.type === "JSXElement" && resolveJsxElementName(tracker, expr) === "Format") {
+      yield* checkJsxChildren(ctx, tracker, expr.children);
+    }
+  });
 
 const checkJsxChildren = (
   ctx: Effect.Success<typeof RuleContext>,
+  tracker: ImportTracker,
   children: ReadonlyArray<ESTree.JSXChild>,
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
@@ -113,27 +158,36 @@ const checkJsxChildren = (
         continue;
       }
 
+      if (child.type === "JSXFragment") {
+        yield* checkJsxChildren(ctx, tracker, child.children);
+
+        continue;
+      }
+
+      if (child.type === "JSXElement" && resolveJsxElementName(tracker, child) === "Format") {
+        yield* checkJsxChildren(ctx, tracker, child.children);
+
+        continue;
+      }
+
       if (
         child.type === "JSXExpressionContainer" &&
         child.expression.type !== "JSXEmptyExpression"
       ) {
-        const suggestion = detectExpressionSuggestion(child.expression);
-
-        if (Option.isSome(suggestion)) {
-          yield* ctx.report(Diagnostic.make({ node: child.expression, message: suggestion.value }));
-        }
+        yield* checkExpression(ctx, tracker, child.expression);
       }
     }
   });
 
 const checkMessageContentAttr = (
   ctx: Effect.Success<typeof RuleContext>,
+  tracker: ImportTracker,
   node: ESTree.JSXElement,
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
     const contentAttr = findAttribute(node, "content");
 
-    if (contentAttr === undefined || contentAttr.value === null) {
+    if (Predicate.isUndefined(contentAttr) || Predicate.isNull(contentAttr.value)) {
       return;
     }
 
@@ -151,13 +205,7 @@ const checkMessageContentAttr = (
       contentAttr.value.type === "JSXExpressionContainer" &&
       contentAttr.value.expression.type !== "JSXEmptyExpression"
     ) {
-      const suggestion = detectExpressionSuggestion(contentAttr.value.expression);
-
-      if (Option.isSome(suggestion)) {
-        yield* ctx.report(
-          Diagnostic.make({ node: contentAttr.value.expression, message: suggestion.value }),
-        );
-      }
+      yield* checkExpression(ctx, tracker, contentAttr.value.expression);
     }
   });
 
@@ -182,13 +230,13 @@ export const preferJsxFormatRule: CreateRule = Rule.define({
           const component = resolveJsxElementName(tracker, node);
 
           if (component === "TextDisplay" || component === "EmbedDescription") {
-            yield* checkJsxChildren(ctx, node.children);
+            yield* checkJsxChildren(ctx, tracker, node.children);
 
             return;
           }
 
           if (component === "Message") {
-            yield* checkMessageContentAttr(ctx, node);
+            yield* checkMessageContentAttr(ctx, tracker, node);
           }
         }),
       ),

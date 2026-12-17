@@ -36,7 +36,7 @@ const dmInv = TestInvocation.slash({
 });
 ```
 
-All 6 builders accept the same shared base options (`guildId`, `inDm`, `channelId`, `userId`, `username`, `globalName`, `roles`, `permissions`, `locale`, `guildLocale`) plus variant-specific fields:
+All 6 builders are backed by Effect v4 `Schema.Struct` + `Option` normalization and accept the same shared base options (`guildId`, `inDm`, `channelId`, `userId`, `username`, `globalName`, `roles`, `permissions`, `locale`, `guildLocale`) plus variant-specific fields (`options` and `fields` accept `HashMap`, `ReadonlyMap`, or plain object records):
 
 - `TestInvocation.slash({ commandName?, subcommandGroup?, subcommand?, routeKey?, options?, ... })`
 - `TestInvocation.autocomplete({ commandName?, focusedOptionName?, focusedOptionValue?, options?, ... })`
@@ -101,5 +101,13 @@ const result = await Effect.runPromise(
   ),
 );
 expect(result.nextCalled).toBe(true);
-expect(result.value).toBeTruthy();
+expect(Option.isSome(result.value)).toBe(true);
 ```
+
+`result.value` is an Effect `Option.Option<A>` (`Option.some(value)` when `nextEffect` runs, `Option.none()` when a middleware short-circuits without calling `next`). Both single middlewares and ordered `MiddlewareStack`s propagate their provided services into `nextEffect` at compile time.
+
+## Low-Level Fixtures (`TestFixtures` & `ContextMenuTarget`)
+
+When you need raw decoded `effecord` interaction models directly, use the `TestFixtures` namespace and the `ContextMenuTarget` `Data.TaggedEnum` (`ContextMenuTarget.User({ targetId })` / `ContextMenuTarget.Message({ targetId })`).
+
+See [Middleware & Guards](/conducord/core/middleware/) for `MiddlewareStack`, `GuardMiddleware`, `Guards.*`, and `Invocation.*` accessors.
