@@ -1,6 +1,6 @@
 {
   "name": "conducord",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Effect v4-native, full-stack Discord framework for edge Workers and Bun/Node VPS deployments.",
   "keywords": [
     "bun",
@@ -95,6 +95,10 @@
       "types": "./dist/tasks/*.d.ts",
       "default": "./dist/tasks/*.js"
     },
+    "#testing/*": {
+      "types": "./dist/testing/*.d.ts",
+      "default": "./dist/testing/*.js"
+    },
     "#ui/*": {
       "types": "./dist/ui/*.d.ts",
       "default": "./dist/ui/*.js"
@@ -179,6 +183,12 @@
       "types": "./dist/prefix/index.d.ts",
       "node": "./dist/prefix/index.js",
       "default": "./dist/prefix/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "workerd": "./dist/testing/index.js",
+      "node": "./dist/testing/index.js",
+      "default": "./dist/testing/index.js"
     }
   },
   "scripts": {

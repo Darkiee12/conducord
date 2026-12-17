@@ -65,8 +65,10 @@ export class CommandHierarchyError extends Data.TaggedError("CommandHierarchyErr
 
 export type GuardErrorCode =
   | "GUILD_ONLY"
+  | "GUILD_NOT_ALLOWED"
   | "DM_ONLY"
   | "MISSING_PERMISSIONS"
+  | "MISSING_ROLES"
   | "OWNERS_ONLY"
   | "RATE_LIMITED"
   | (string & {});

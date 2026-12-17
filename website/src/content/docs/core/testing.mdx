@@ -1,0 +1,113 @@
+---
+title: Testing (conducord/testing)
+description: Build cast-free, schema-valid Discord invocations and unit-test middlewares and guards with conducord/testing.
+---
+
+`conducord/testing` provides zero-cast, schema-valid Discord interaction builders and middleware runners so you can unit-test custom guards, `Middleware.make` definitions, and `MiddlewareStack` pipelines without hand-crafting raw Discord wire JSON or importing `effecord` internals.
+
+It contains zero `node:*` or `effecord/gateway` imports and works in Bun, Node, Deno, and Cloudflare Workers (`workerd`) test suites.
+
+## `TestInvocation`
+
+`TestInvocation` constructs decoded `effecord` interaction models wrapped in the corresponding `Invocation` variant (`SlashInvocation`, `AutocompleteInvocation`, `ComponentInvocation`, `ModalInvocation`, `UserMenuInvocation`, `MessageMenuInvocation`):
+
+```ts
+import { TestInvocation } from "conducord/testing";
+import { SlashOptionValue } from "conducord";
+
+// Guild slash invocation with roles and computed permission bitfield
+const adminInv = TestInvocation.slash({
+  commandName: "genesis",
+  subcommand: "status",
+  guildId: "300000000000000010",
+  userId: "500000000000000001",
+  username: "darkie",
+  roles: ["900000000000000010"],
+  permissions: ["Administrator"],
+  options: {
+    target: SlashOptionValue.String({ value: "all" }),
+  },
+});
+
+// Direct-message invocation (omits guild_id and member)
+const dmInv = TestInvocation.slash({
+  commandName: "ping",
+  inDm: true,
+});
+```
+
+All 6 builders are backed by Effect v4 `Schema.Struct` + `Option` normalization and accept the same shared base options (`guildId`, `inDm`, `channelId`, `userId`, `username`, `globalName`, `roles`, `permissions`, `locale`, `guildLocale`) plus variant-specific fields (`options` and `fields` accept `HashMap`, `ReadonlyMap`, or plain object records):
+
+- `TestInvocation.slash({ commandName?, subcommandGroup?, subcommand?, routeKey?, options?, ... })`
+- `TestInvocation.autocomplete({ commandName?, focusedOptionName?, focusedOptionValue?, options?, ... })`
+- `TestInvocation.component({ customId?, routeKey?, rawParams?, componentType?, values?, ... })`
+- `TestInvocation.modal({ customId?, routeKey?, rawParams?, fields?, ... })`
+- `TestInvocation.userMenu({ commandName?, routeKey?, targetUserId?, targetUsername?, ... })`
+- `TestInvocation.messageMenu({ commandName?, routeKey?, targetMessageId?, targetContent?, ... })`
+
+## `TestMiddleware`
+
+Use `TestMiddleware.run` to assert whether a guard or `MiddlewareStack` allows execution or fails with a `GuardError`, and `TestMiddleware.runWith` to verify services provided to downstream handlers:
+
+```ts
+import { describe, expect, it } from "bun:test";
+import { Effect, Layer } from "effect";
+import { GuardError, Guards, type GuardMiddleware } from "conducord";
+import { TestInvocation, TestMiddleware } from "conducord/testing";
+
+const staffGuard: GuardMiddleware<AppConfig> = Guards.any(
+  [
+    Guards.requirePermissions(["Administrator"]),
+    Guards.requireRoles(Effect.map(AppConfig, (cfg) => [cfg.staffRoleId])),
+  ],
+  "Staff or Administrator required.",
+);
+
+describe("staffGuard", () => {
+  it("allows administrators and rejects regular members", async () => {
+    const configLayer = Layer.succeed(AppConfig, { staffRoleId });
+
+    const allowed = await Effect.runPromise(
+      TestMiddleware.run(staffGuard, TestInvocation.slash({ permissions: ["Administrator"] })).pipe(
+        Effect.provide(configLayer),
+      ),
+    );
+    expect(allowed.nextCalled).toBe(true);
+
+    const denied = await Effect.runPromise(
+      TestMiddleware.run(staffGuard, TestInvocation.slash()).pipe(
+        Effect.provide(configLayer),
+        Effect.flip,
+      ),
+    );
+    expect(denied).toBeInstanceOf(GuardError);
+  });
+});
+```
+
+### Checking Provided Services with `TestMiddleware.runWith`
+
+`TestMiddleware.runWith(middlewareOrStack, invocation, nextEffect)` takes 3 arguments and runs `nextEffect` inside the middleware's provided context:
+
+```ts
+const result = await Effect.runPromise(
+  TestMiddleware.runWith(
+    provideTraceMiddleware,
+    TestInvocation.slash({ guildId: "300000000000000010" }),
+    Effect.gen(function* () {
+      const trace = yield* RequestTrace;
+      return trace.id;
+    }),
+  ),
+);
+expect(result.nextCalled).toBe(true);
+expect(Option.isSome(result.value)).toBe(true);
+```
+
+`result.value` is an Effect `Option.Option<A>` (`Option.some(value)` when `nextEffect` runs, `Option.none()` when a middleware short-circuits without calling `next`). Both single middlewares and ordered `MiddlewareStack`s propagate their provided services into `nextEffect` at compile time.
+
+## Low-Level Fixtures (`TestFixtures` & `ContextMenuTarget`)
+
+When you need raw decoded `effecord` interaction models directly, use the `TestFixtures` namespace and the `ContextMenuTarget` `Data.TaggedEnum` (`ContextMenuTarget.User({ targetId })` / `ContextMenuTarget.Message({ targetId })`).
+
+See [Middleware & Guards](/conducord/core/middleware/) for `MiddlewareStack`, `GuardMiddleware`, `Guards.*`, and `Invocation.*` accessors.

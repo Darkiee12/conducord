@@ -4,6 +4,27 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-17
+
+### Added
+
+- **Zero-Effecord `Invocation` Accessors (`conducord`)**:
+  - Added typed helper accessors on the `Invocation` namespace (`Invocation.guildId`, `Invocation.channelId`, `Invocation.user`, `Invocation.userId`, `Invocation.member`, `Invocation.memberRoles`, `Invocation.memberPermissions`, `Invocation.hasRole`, `Invocation.hasPermission`) so route handlers and middleware read interaction metadata without importing `effecord` helpers directly.
+- **Composable Guild & Role Guards (`conducord`)**:
+  - Added `GuardMiddleware` type alias alongside `Guards.requireGuild(guildId, message?)`, `Guards.requireRoles(roles, options?)` (`mode: "any" | "all"`, failing closed on empty role lists), and `Guards.any(guards, message?)` for pre-ack execute guard composition.
+- **Effect v4 Testing Subpath (`conducord/testing`)**:
+  - Added edge-safe, Gateway-free `conducord/testing` subpath with namespace-first builders and runners: `TestFixtures` (`decodeBase`, `makeUser`, `makeMember`, `buildInteraction`, `buildContextMenuInteraction`), `TestInvocation` (`slash`, `button`, `select`, `modal`, `userMenu`, `messageMenu`), `ContextMenuTarget` (`Data.TaggedEnum` ADT for User/Message context menus), and `TestMiddleware` (`run`, `runWith` supporting single `AnyMiddleware` and left-to-right `MiddlewareStack`).
+  - Uses Effect v4 `Schema.Struct` composition, `Option.Option` optional fields (`Schema.OptionFromOptional` / `Schema.OptionFromOptionalNullOr`), and `HashMap` / `ReadonlyMap` / `Record.ReadonlyRecord` map inputs.
+- **JSX Formatting Lint Rule (`conducord/lint`)**:
+  - Added `conducord/prefer-jsx-format` (12th rule in `recommendedRules` / `recommended.json`), warning on raw Discord mentions, timestamps, fenced code blocks, and template-literal backticks inside `<TextDisplay>`, `<EmbedDescription>`, `<Message content={...} />`, and nested `<Format>` / fragments / conditional & logical expressions.
+
+### Fixed
+
+- **`HttpEdge` Middleware Context Inference (`conducord/http`)**:
+  - Applied `NoInfer<HR>` on `HttpEdgeAppMiddleware` so `HttpEdge.httpFromApp` rejects middleware requiring services absent from `appLayer`, while allowing `CloudflareEnv | CloudflareExecutionContext` on `HttpEdge.fromApp`.
+- **Agent Skills, Docs & `llms.txt` Accuracy**:
+  - Synced `.agents/skills/conducord/SKILL.md`, `llms.txt`, `README.md`, and Starlight docs (`testing`, `middleware`, `responders`, `linting`, `installation`, `ai-agents`, `index`) to reflect `v0.5.1` APIs (`conducord/testing`, `Task.make` `schema`/`execute`, `TaskScheduler.scheduleOnce`/`scheduleDelay`, `AnalyticsDrivers.memory()`, `Invocation.*`, and all 12 lint rules).
+
 ## [0.5.0] - 2026-12-16
 
 ### Breaking Changes

@@ -70,7 +70,27 @@ All 11 Modal V2 controls (all take `field`):
 
 ## Rich Text, Embeds & Polls
 
-- Inline formatting (inside `<Message content={...} />` or `<TextDisplay>`): `<Format bold? italic? underline? strikethrough? code? spoiler? link? heading? quote? />`, `<CodeBlock language?>`, `<Mention target={{ user }} | {{ role }} | {{ channel }} | "everyone" | "here" />`, `<Timestamp value={Date | DateTime | number} style?: "t" | "T" | "d" | "D" | "f" | "F" | "R" />`.
+- Inline formatting (inside `<Message content={...} />` or `<TextDisplay>`): `<Format bold? italic? underline? strikethrough? code? spoiler? link? heading? quote? />`, `<CodeBlock language?>`, `<Mention target={{ user }} | {{ role }} | {{ channel }} | "everyone" | "here" />`, `<Timestamp value={Date | DateTime | number} style?: "t" | "T" | "d" | "D" | "f" | "F" | "R" />`. (`user`, `role`, and `channel` IDs are branded `bigint` Snowflakes from `effecord/model`, e.g. `Schema.decodeUnknownSync(RoleId)(raw)`).
+- Prefer these JSX primitives over raw Discord markdown (`<@...>`, `<t:...>`, template-literal backticks, or fenced code blocks); `conducord/prefer-jsx-format` warns on raw markup in text slots.
+
+```tsx
+import { CodeBlock, Format, Mention, Message, TextDisplay, Timestamp } from "conducord/ui";
+
+<Message ephemeral>
+  <TextDisplay>
+    <Format heading={3}>Guild Status</Format>
+    {"\n"}
+    Guild: <Format code>{String(guildId)}</Format>
+    {"\n"}
+    Staff: <Mention target={{ role: staffRoleId }} />
+    {"\n"}
+    Updated: <Timestamp value={updatedAt} style="R" />
+  </TextDisplay>
+  <TextDisplay>
+    <CodeBlock language="json">{JSON.stringify(summary, null, 2)}</CodeBlock>
+  </TextDisplay>
+</Message>
+```
 - `<Embed color? title? description? url? timestamp?>` with `<EmbedTitle>`, `<EmbedAuthor>`, `<EmbedDescription>`, `<EmbedField name value inline? />`, `<EmbedFooter>`, `<EmbedImage>`, `<EmbedThumbnail>`.
 - `<Poll duration? allowMultiselect?>` with `<PollQuestion>` and 1–10 `<PollAnswer>` children (cannot be used on edit/update responders).
 

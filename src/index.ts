@@ -83,13 +83,19 @@ export {
 
 export { Event, type EventMakeOptions, type EventRouteDefinition } from "#bot/event";
 
-export { Guards, type GuardDenyOptions } from "#bot/guards";
+export {
+  Guards,
+  type GuardDenyOptions,
+  type GuardMiddleware,
+  type RequireRolesOptions,
+} from "#bot/guards";
 
 export {
   Invocation,
   invocationInstallMetadata,
   SlashOptionValue,
   type InvocationInstallMetadata,
+  type InvocationMember,
   type SlashOptionMap,
 } from "#bot/invocation";
 

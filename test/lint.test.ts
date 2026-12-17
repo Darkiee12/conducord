@@ -139,6 +139,7 @@ describe("conducord/lint", () => {
       "no-duplicate-static-custom-id",
       "no-invalid-child",
       "no-v2-with-content",
+      "prefer-jsx-format",
       "text-limits",
       "valid-modal-label",
       "valid-responder-root",
@@ -156,10 +157,14 @@ describe("conducord/lint", () => {
       "conducord/component-bounds": "error",
       "conducord/dynamic-component-bounds": "warn",
       "conducord/text-limits": "error",
+      "conducord/prefer-jsx-format": "warn",
     });
     expect(
       conducordLintPlugin.configs.recommended.rules["conducord/dynamic-component-bounds"],
     ).toBe("warn");
+    expect(conducordLintPlugin.configs.recommended.rules["conducord/prefer-jsx-format"]).toBe(
+      "warn",
+    );
     expect(conducordLintPlugin.configs.recommended.jsPlugins).toEqual([
       { name: "conducord", specifier: "conducord/lint" },
     ]);
@@ -758,6 +763,63 @@ describe("conducord/lint", () => {
       );
 
       expect(codes).toHaveLength(4);
+    });
+  });
+
+  describe("conducord/prefer-jsx-format", () => {
+    it("warns on raw Discord mentions, timestamps, fenced code blocks, and template-literal backticks while allowing plain prose", async () => {
+      const fixture = [
+        'import { Embed, EmbedDescription, Format, Mention, Message, TextDisplay, Timestamp } from "conducord/ui";',
+        "",
+        "export const bad = (userId: string, guildId: string, ts: number) => (",
+        "  <Message content={`Hello <@${userId}>`}>",
+        '    <TextDisplay>{"Ping <@123456789012345678> at <t:1700000000:R>"}</TextDisplay>',
+        "    <TextDisplay>{`Guild: \\`${guildId}\\``}</TextDisplay>",
+        "    <TextDisplay>{`Expires <t:${ts}:R>`}</TextDisplay>",
+        "    <Embed>",
+        '      <EmbedDescription>{"```ts\\nconst x = 1;\\n```"}</EmbedDescription>',
+        "    </Embed>",
+        "  </Message>",
+        ");",
+        "",
+        "export const good = (userId: string, guildId: string, date: Date) => (",
+        '  <Message content="Plain **bold** prose stays clean">',
+        "    <TextDisplay>",
+        "      Hello <Mention userId={userId} /> in <Format code>{guildId}</Format> at <Timestamp date={date} />",
+        "    </TextDisplay>",
+        "  </Message>",
+        ");",
+      ].join("\n");
+
+      const result = await lintFixture(fixture);
+
+      const codes = diagnosticCodes(result).filter(
+        (code) => code === "conducord(prefer-jsx-format)",
+      );
+
+      expect(codes).toHaveLength(5);
+    });
+
+    it("warns through parenthesized expressions, conditionals, fragments, and nested Format children", async () => {
+      const fixture = [
+        'import { Format, Message, TextDisplay } from "conducord/ui";',
+        "",
+        "export const wrapped = (flag: boolean, id: string) => (",
+        "  <Message>",
+        "    <TextDisplay>",
+        '      <>{"<@123456789012345678>"}<Format bold>{flag ? `<t:${id}:R>` : "ok"}</Format></>',
+        "    </TextDisplay>",
+        "  </Message>",
+        ");",
+      ].join("\n");
+
+      const result = await lintFixture(fixture);
+
+      const codes = diagnosticCodes(result).filter(
+        (code) => code === "conducord(prefer-jsx-format)",
+      );
+
+      expect(codes).toHaveLength(2);
     });
   });
 });
