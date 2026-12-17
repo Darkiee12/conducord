@@ -104,6 +104,12 @@ Responders are enforced statically by Effect requirements (`R`). `InitialRespond
   export const app = Conducord.make({
     routes: botRoutes,
     appLayer: Observability.layer({ mode: "dev" }),
+    daemons: [{ name: "reconcile", startAfter: "ready", run: reconcileLoop }],
+    onError: ({ cause, routeKey }) =>
+      Effect.logError("Interaction failed", cause).pipe(
+        Effect.annotateLogs({ route: routeKey }),
+        Effect.as({ content: "Something went wrong.", ephemeral: true }),
+      ),
   });
 
   const built = Effect.runSync(app);

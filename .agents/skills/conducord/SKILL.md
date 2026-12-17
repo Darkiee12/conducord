@@ -54,6 +54,14 @@ export default Command.slash({
   registration: "guild", // discriminated union: "guild" rejects integrationTypes: ["user"] / UserInstall
   options: {
     target: CommandOption.user({ description: "User to greet", required: false }),
+    tone: CommandOption.string({
+      description: "Greeting tone",
+      required: true,
+      choices: [
+        { name: "Casual", value: "casual" },
+        { name: "Formal", value: "formal" },
+      ], // inferred as "casual" | "formal" (no manual re-decoding needed)
+    }),
   },
   ackPolicy: "Immediate", // default; or "Defer" | "DeferEphemeral" | "DeferUpdate" | (inv) => Effect<AckPolicy>
   middleware: Middleware.from(Guards.guildOnly()),
@@ -168,6 +176,36 @@ export const AppStateLive = Layer.sync(AppState, () => ({ count: Effect.succeed(
   - `FollowupResponder`: `followup` / `followupUi` / `editFollowup` / `editFollowupUi` / `getFollowup` (return `Message`), and `deleteFollowup(messageId, options?)`.
 
 ### `Conducord.make`, Lifecycle & Runtimes
+```tsx
+import { Effect } from "effect";
+import { DiscordClient } from "effecord";
+import { BotRunner, Conducord } from "conducord";
+import { Container, Message, TextDisplay, Ui } from "conducord/ui";
+import { botRoutes } from "./conducord.bot.gen";
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: AppStateLive,
+  daemons: [
+    { name: "reconcile", startAfter: "ready", run: reconcileLoop }, // shares runner.memoMap & Scope
+  ],
+  // Auto-delivers ephemeral reply (Immediate/pre-ack) or editReply (Defer*):
+  onError: ({ cause, routeKey }) =>
+    Effect.gen(function* () {
+      yield* Effect.logError("Interaction failed", cause).pipe(Effect.annotateLogs({ route: routeKey }));
+      return yield* Ui.make(
+        <Message ephemeral>
+          <Container accentColor={0xef4444}>
+            <TextDisplay>Something went wrong. Please try again.</TextDisplay>
+          </Container>
+        </Message>,
+      ).pipe(Effect.orDie);
+    }),
+});
+
+const runner = BotRunner.make(Effect.runSync(app));
+void DiscordClient.run(runner.start, { eventTypes: runner.requiredGatewayEvents });
+```
 - `Conducord.make({ routes: botRoutes, plugins?, middleware?, ingressInterceptors?, rpcGroup?, rpcGroups?, rawRoutes?, daemons?, commandDefaults?, defaultAllowedMentions?, validateUi?, appLayer, onError? })` accepts heterogeneous route tuples/arrays directly, composes `plugins` layers left-to-right via `Layer.provideMerge` (so later plugins can depend on `appLayer` or earlier plugins), merges top-level `daemons` with plugin daemons, and validates top-level `rpcGroup`/`rpcGroups`/`rawRoutes` collisions eagerly.
 - `IngressInterceptor` (`{ name?, onInteraction?, onGatewayEvent? }`) returns `IngressDecision` (`Allow`/`Deny`, helpers `allow`, `deny`, `denyEphemeral`, `denyRaw`) with `IngressDenyResponse` (`Default`/`Ephemeral`/`Raw`), supported on `Conducord.make`, `Plugin.make`, `InteractionDispatcher.make`, and `BotRunner.make`.
 - `onError: ({ cause, traceId, interaction, routeKey, invocation, locale, guildLocale }) => Effect<InteractionResponseInput>`: central error boundary for all commands, actions, and middleware. Automatically delivers an ephemeral initial reply on `Immediate` / pre-ack failures and `editReply` on `Defer*` failures — so handlers never need repetitive `Effect.catch` blocks. Returns any `InteractionResponseInput`, including Components V2 JSX via `Ui.make(<Message><Container accentColor={0xef4444}>...</Container></Message>).pipe(Effect.orDie)`.

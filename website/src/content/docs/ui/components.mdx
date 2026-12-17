@@ -122,7 +122,32 @@ yield* InitialResponder.replyUi(
 
 ### Reusable Text Lists & Safe Truncation
 
-`<TextDisplay>` accepts full `TextChild` trees — strings, numbers, nested arrays, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>`, and userland JSX helper components returning them. When rendering dynamic lists that may approach Discord's character limits, truncate at the **item level** before rendering (for example, taking the first *N* items and appending `"...and M more"`) rather than slicing raw serialized markdown, which can break mentions, timestamps, code blocks, or spoilers.
+`<TextDisplay>` accepts full `TextChild` trees — strings, numbers, nested arrays, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>`, and userland JSX helper components returning them. When rendering dynamic lists that may approach Discord's character limits, truncate at the **item level** before rendering rather than slicing raw serialized markdown (which can break mentions, timestamps, code blocks, or spoilers):
+
+```tsx
+import { Format, TextDisplay } from "conducord/ui";
+
+const ItemList = ({
+  items,
+  limit = 10,
+}: {
+  readonly items: ReadonlyArray<string>;
+  readonly limit?: number;
+}) => {
+  const shown = items.slice(0, limit);
+  const overflow = items.length - shown.length;
+  return (
+    <TextDisplay>
+      {shown.map((item, i) => (
+        <Format key={item}>
+          {i > 0 ? "\n" : ""}• <Format code>{item}</Format>
+        </Format>
+      ))}
+      {overflow > 0 ? `\n…and ${String(overflow)} more` : ""}
+    </TextDisplay>
+  );
+};
+```
 
 ## Select Menus
 
