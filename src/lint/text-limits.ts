@@ -42,6 +42,12 @@ const MAX_TEXT_DISPLAY_CONTENT = 4_000;
 const MAX_MEDIA_DESCRIPTION = 1_024;
 const MAX_POLL_QUESTION = 300;
 const MAX_POLL_ANSWER = 55;
+const MAX_COLLAPSIBLE_ITEM_LABEL = 100;
+const MAX_COLLAPSIBLE_ITEM_DESCRIPTION = 100;
+const MAX_OVERFLOW_MENU_GROUP_LABEL = 80;
+const MAX_MENU_ACTION_ITEM_LABEL = 80;
+const MAX_MENU_ACTION_ITEM_DESCRIPTION = 100;
+const MAX_MENU_ACTION_ITEM_URL = 512;
 
 const EFFECORD_BUILDER_SOURCES: ReadonlySet<string> = new Set(["effecord", "effecord/builders"]);
 
@@ -83,6 +89,16 @@ const EFFECORD_HELPER_NAMES = [
   "checkbox",
   "label",
   "textDisplay",
+  "menuActionItem",
+  "defaultMenuActionItem",
+  "dangerMenuActionItem",
+  "linkMenuActionItem",
+  "overflowMenuGroup",
+  "overflowMenuGroupOf",
+  "collapsibleItem",
+  "collapsibleItemOf",
+  "colorPicker",
+  "colorPickerOf",
 ] as const;
 
 type EffecordHelperName = (typeof EFFECORD_HELPER_NAMES)[number];
@@ -93,6 +109,7 @@ const EFFECORD_HELPER_MAP: ReadonlyMap<string, EffecordHelperName> = new Map(
 
 const UNSAFE_CUSTOM_ID_HELPERS: ReadonlySet<string> = new Set([
   "unsafeButton",
+  "unsafeMenuItem",
   "unsafeSelect",
   "unsafeModal",
 ]);
@@ -169,6 +186,25 @@ const CUSTOM_ID_ONLY_HELPER_NAMES: ReadonlySet<EffecordHelperName> = new Set([
   "checkboxGroup",
   "checkboxGroupOf",
   "checkbox",
+  "colorPicker",
+  "colorPickerOf",
+]);
+
+const MENU_ACTION_ITEM_HELPER_NAMES: ReadonlySet<EffecordHelperName> = new Set([
+  "menuActionItem",
+  "defaultMenuActionItem",
+  "dangerMenuActionItem",
+  "linkMenuActionItem",
+]);
+
+const OVERFLOW_MENU_GROUP_HELPER_NAMES: ReadonlySet<EffecordHelperName> = new Set([
+  "overflowMenuGroup",
+  "overflowMenuGroupOf",
+]);
+
+const COLLAPSIBLE_ITEM_HELPER_NAMES: ReadonlySet<EffecordHelperName> = new Set([
+  "collapsibleItem",
+  "collapsibleItemOf",
 ]);
 
 interface EffecordImportTracker {
@@ -480,7 +516,12 @@ const computeJsxTextDisplaysMinChars = (
   for (const child of collectDirectConducordChildren(tracker, children)) {
     if (child.component === "TextDisplay") {
       total += extractJsxChildrenMinLength(tracker, child.node.children);
-    } else if (child.component === "Container" || child.component === "Section") {
+    } else if (
+      child.component === "Container" ||
+      child.component === "Section" ||
+      child.component === "Collapsible" ||
+      child.component === "CollapsibleItem"
+    ) {
       total += computeJsxTextDisplaysMinChars(tracker, child.node.children);
     }
   }
@@ -653,6 +694,27 @@ const checkJsxControlFamily = (
     return true;
   }
 
+  if (component === "MenuActionItem") {
+    checkJsxAttrLimit(out, node, "label", "MenuActionItem label", MAX_MENU_ACTION_ITEM_LABEL);
+    checkJsxAttrLimit(
+      out,
+      node,
+      "description",
+      "MenuActionItem description",
+      MAX_MENU_ACTION_ITEM_DESCRIPTION,
+    );
+    checkJsxAttrLimit(out, node, "url", "MenuActionItem url", MAX_MENU_ACTION_ITEM_URL);
+    checkJsxAttrLimit(out, node, "customId", "MenuActionItem customId", MAX_CUSTOM_ID);
+
+    return true;
+  }
+
+  if (component === "ColorPicker") {
+    checkJsxAttrLimit(out, node, "field", "ColorPicker field", MAX_CUSTOM_ID);
+
+    return true;
+  }
+
   if (CUSTOM_ID_ONLY_JSX_COMPONENTS.has(component)) {
     checkJsxAttrLimit(out, node, "customId", `${component} customId`, MAX_CUSTOM_ID);
 
@@ -678,6 +740,25 @@ const checkJsxMiscFamily = (
   if (component === "Label") {
     checkJsxAttrLimit(out, node, "label", "Label text", MAX_LABEL_TEXT);
     checkJsxAttrLimit(out, node, "description", "Label description", MAX_LABEL_DESCRIPTION);
+
+    return;
+  }
+
+  if (component === "CollapsibleItem") {
+    checkJsxAttrLimit(out, node, "label", "CollapsibleItem label", MAX_COLLAPSIBLE_ITEM_LABEL);
+    checkJsxAttrLimit(
+      out,
+      node,
+      "description",
+      "CollapsibleItem description",
+      MAX_COLLAPSIBLE_ITEM_DESCRIPTION,
+    );
+
+    return;
+  }
+
+  if (component === "OverflowMenuGroup") {
+    checkJsxAttrLimit(out, node, "label", "OverflowMenuGroup label", MAX_OVERFLOW_MENU_GROUP_LABEL);
 
     return;
   }
@@ -1479,6 +1560,46 @@ const inspectLabelHelper = (
   }
 };
 
+const inspectCollapsibleItemHelper = (
+  out: Array<TextLimitDiagnostic>,
+  helper: EffecordHelperName,
+  args: ReadonlyArray<ESTree.Expression | ESTree.SpreadElement>,
+  first: ESTree.Expression,
+): void => {
+  if (first.type === "ObjectExpression") {
+    checkObjectPropLimit(out, first, "label", `${helper} label`, MAX_COLLAPSIBLE_ITEM_LABEL);
+    checkObjectPropLimit(
+      out,
+      first,
+      "description",
+      `${helper} description`,
+      MAX_COLLAPSIBLE_ITEM_DESCRIPTION,
+    );
+
+    return;
+  }
+
+  checkLimit(
+    out,
+    first,
+    `${helper} label`,
+    extractMinStringLength(first),
+    MAX_COLLAPSIBLE_ITEM_LABEL,
+  );
+
+  const third = getExprArg(args, 2);
+
+  if (third !== undefined && third.type === "ObjectExpression") {
+    checkObjectPropLimit(
+      out,
+      third,
+      "description",
+      `${helper} description`,
+      MAX_COLLAPSIBLE_ITEM_DESCRIPTION,
+    );
+  }
+};
+
 const inspectEffecordHelperCall = (
   out: Array<TextLimitDiagnostic>,
   helper: EffecordHelperName,
@@ -1533,6 +1654,33 @@ const inspectEffecordHelperCall = (
 
   if (CUSTOM_ID_ONLY_HELPER_NAMES.has(helper) && first.type === "ObjectExpression") {
     checkObjectPropLimit(out, first, "customId", `${helper} customId`, MAX_CUSTOM_ID);
+
+    return;
+  }
+
+  if (MENU_ACTION_ITEM_HELPER_NAMES.has(helper) && first.type === "ObjectExpression") {
+    checkObjectPropLimit(out, first, "label", `${helper} label`, MAX_MENU_ACTION_ITEM_LABEL);
+    checkObjectPropLimit(out, first, "customId", `${helper} customId`, MAX_CUSTOM_ID);
+    checkObjectPropLimit(
+      out,
+      first,
+      "description",
+      `${helper} description`,
+      MAX_MENU_ACTION_ITEM_DESCRIPTION,
+    );
+    checkObjectPropLimit(out, first, "url", `${helper} url`, MAX_MENU_ACTION_ITEM_URL);
+
+    return;
+  }
+
+  if (OVERFLOW_MENU_GROUP_HELPER_NAMES.has(helper) && first.type === "ObjectExpression") {
+    checkObjectPropLimit(out, first, "label", `${helper} label`, MAX_OVERFLOW_MENU_GROUP_LABEL);
+
+    return;
+  }
+
+  if (COLLAPSIBLE_ITEM_HELPER_NAMES.has(helper)) {
+    inspectCollapsibleItemHelper(out, helper, args, first);
 
     return;
   }

@@ -2,6 +2,7 @@ import type { ESTree } from "effect-oxlint";
 import {
   CONDUCORD_UI_COMPONENTS,
   CONDUCORD_UI_SOURCES,
+  V2_COMPONENTS,
   type ConducordUiComponentName,
 } from "#ui/grammar";
 
@@ -400,4 +401,25 @@ export const collectExpressionConducordElements = (
   collectFromExpression(tracker, expr, out);
 
   return out;
+};
+
+export const isV2TopLevelElement = (
+  tracker: ConducordImportTracker,
+  node: ESTree.JSXElement,
+  component: ConducordUiComponentName | undefined = resolveJsxElementName(tracker, node),
+): boolean => {
+  if (component === undefined) {
+    return false;
+  }
+
+  if (V2_COMPONENTS.has(component)) {
+    return true;
+  }
+
+  return (
+    component === "ActionRow" &&
+    collectDirectConducordChildren(tracker, node.children).some(
+      (rowChild) => rowChild.component === "OverflowMenu",
+    )
+  );
 };

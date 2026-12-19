@@ -470,12 +470,16 @@ export type SelectKind = typeof SelectKind.Type;
 
 export type ButtonCustomId = string & Brand.Brand<"ButtonCustomId">;
 
+export type MenuItemCustomId = string & Brand.Brand<"MenuItemCustomId">;
+
 export type SelectCustomId<Kind extends SelectKind = SelectKind> = string &
   Brand.Brand<`SelectCustomId:${Kind}`>;
 
 export type ModalCustomId = string & Brand.Brand<"ModalCustomId">;
 
 const brandButtonCustomId = Brand.nominal<ButtonCustomId>();
+
+const brandMenuItemCustomId = Brand.nominal<MenuItemCustomId>();
 
 type AnySelectCustomIdBrand = string &
   Brand.Brand<"SelectCustomId:string"> &
@@ -500,6 +504,7 @@ export const CustomId = {
   escape: escapeCustomIdSegment,
   unescape: unescapeCustomIdSegment,
   unsafeButton: (id: string): ButtonCustomId => brandButtonCustomId(id),
+  unsafeMenuItem: (id: string): MenuItemCustomId => brandMenuItemCustomId(id),
   unsafeSelect,
   unsafeModal: (id: string): ModalCustomId => brandModalCustomId(id),
 } as const;

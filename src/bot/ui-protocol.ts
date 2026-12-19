@@ -74,7 +74,8 @@ export type ModalFieldKind =
   | "fileUpload"
   | "radio"
   | "checkboxGroup"
-  | "checkbox";
+  | "checkbox"
+  | "colorPicker";
 
 export type ModalFieldHandle<
   Key extends string = string,

@@ -135,6 +135,10 @@ const isEmbedNode = UiNode.$is("Embed");
 const isPollNode = UiNode.$is("Poll");
 const isFileNode = UiNode.$is("File");
 const isContainerNode = UiNode.$is("Container");
+const isCollapsibleNode = UiNode.$is("Collapsible");
+const isCollapsibleItemNode = UiNode.$is("CollapsibleItem");
+const isOverflowMenuNode = UiNode.$is("OverflowMenu");
+const isOverflowMenuGroupNode = UiNode.$is("OverflowMenuGroup");
 const isActionRowNode = UiNode.$is("ActionRow");
 const isTextDisplayNode = UiNode.$is("TextDisplay");
 const isSeparatorNode = UiNode.$is("Separator");
@@ -197,11 +201,27 @@ const flattenFragments = (nodes: ReadonlyArray<UiNode>): ReadonlyArray<UiNode> =
 
 const isV2Node = (node: UiNode): boolean =>
   isContainerNode(node) ||
+  isCollapsibleNode(node) ||
+  isOverflowMenuNode(node) ||
+  (isActionRowNode(node) && flattenFragments(node.children).some(isOverflowMenuNode)) ||
   isSectionNode(node) ||
   isTextDisplayNode(node) ||
   isSeparatorNode(node) ||
   isMediaGalleryNode(node) ||
   isFileNode(node);
+
+const previewComponentUnsupportedError = (
+  componentName: string,
+  componentType: number,
+  path: string,
+): UiValidationError =>
+  new UiValidationError({
+    code: "BUILDER_VALIDATION",
+    path,
+    limit: Option.none(),
+    actual: Option.none(),
+    message: `${componentName} serialization requires an Effecord release supporting ComponentType ${String(componentType)}.`,
+  });
 
 const checkNodeNoNestedMessageSync = (
   node: UiNode,
@@ -235,6 +255,10 @@ const checkNodeNoNestedMessageSync = (
   if (
     isActionRowNode(node) ||
     isContainerNode(node) ||
+    isCollapsibleNode(node) ||
+    isCollapsibleItemNode(node) ||
+    isOverflowMenuNode(node) ||
+    isOverflowMenuGroupNode(node) ||
     isModalNode(node) ||
     isEmbedNode(node) ||
     isPollNode(node) ||
@@ -1027,6 +1051,10 @@ const buildActionRowComponentSync = (
 
     const childPath = `${path}.children[${String(index)}]`;
 
+    if (isOverflowMenuNode(child)) {
+      return Result.fail(previewComponentUnsupportedError("OverflowMenu", 25, childPath));
+    }
+
     if (isButtonNode(child)) {
       const btn = buildButtonComponentSync(child, childPath);
 
@@ -1276,6 +1304,10 @@ const buildSectionAccessorySync = (
     return buildButtonComponentSync(accessory, path);
   }
 
+  if (isOverflowMenuNode(accessory)) {
+    return Result.fail(previewComponentUnsupportedError("OverflowMenu", 25, path));
+  }
+
   if (isMessageNode(accessory)) {
     return Result.fail(
       new UiValidationError({
@@ -1419,6 +1451,10 @@ const buildContainerChildSync = (
     );
   }
 
+  if (isCollapsibleNode(child)) {
+    return Result.fail(previewComponentUnsupportedError("Collapsible", 24, childPath));
+  }
+
   return Result.fail(
     new UiValidationError({
       code: "BUILDER_VALIDATION",
@@ -1512,6 +1548,10 @@ const buildTopLevelComponentSync = (
 
   if (isFileNode(node)) {
     return Result.succeed(buildFileComponent(node));
+  }
+
+  if (isCollapsibleNode(node)) {
+    return Result.fail(previewComponentUnsupportedError("Collapsible", 24, path));
   }
 
   if (isMessageNode(node)) {
@@ -2132,6 +2172,12 @@ const UI_NODE_TAGS = new Set<string>([
   "File",
   "Separator",
   "Container",
+  "Collapsible",
+  "CollapsibleItem",
+  "OverflowMenu",
+  "OverflowMenuGroup",
+  "MenuActionItem",
+  "ColorPicker",
   "Modal",
   "Label",
   "FileUpload",

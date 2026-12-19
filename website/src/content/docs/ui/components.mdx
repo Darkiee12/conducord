@@ -85,7 +85,7 @@ yield* InitialResponder.replyUi(
 
 ## Components v2
 
-Rendering any v2 component (`<Container>`, `<Section>`, `<TextDisplay>`, `<Separator>`, `<MediaGallery>`, `<File>`) automatically sets Discord's `IsComponentsV2` flag. Never combine v2 components with `<Message content={...}>` or `<Embed>`.
+Rendering any v2 component (`<Container>`, `<Collapsible>`, `<OverflowMenu>`, `<Section>`, `<TextDisplay>`, `<Separator>`, `<MediaGallery>`, `<File>`) automatically sets Discord's `IsComponentsV2` flag. Never combine v2 components with `<Message content={...}>` or `<Embed>`.
 
 ```tsx
 import {
@@ -117,6 +117,64 @@ yield* InitialResponder.replyUi(
       </ActionRow>
     </Container>
   </Message>,
+);
+```
+
+### Collapsibles, Overflow Menus & Thumbnail Sizes (Preview)
+
+Conducord's JSX runtime, `Action.menuItem` router (`component_type: 26`), and `conducord/lint` rules already support Discord's newer Components v2 primitives (runtime wire serialization activates once `effecord` publishes the corresponding wire schemas):
+
+- `<Thumbnail url description? spoiler? size?: "large-responsive" | "large" | "medium-responsive" | "medium" | "small" />`
+- `<Collapsible>` (top-level or inside `<Container>`, never nested inside another `<Collapsible>`): wraps 1–10 `<CollapsibleItem label description? expanded?>` items containing `ActionRow`, `Section`, `TextDisplay`, `MediaGallery`, `File`, or `Separator`.
+- `<OverflowMenu>` (inside `<ActionRow>` sharing the 5-item cap with `<Button>`, or as `Section.accessory`): wraps 1–8 `<OverflowMenuGroup label?>` groups containing 1–8 total `<MenuActionItem>`s (`customId: MenuItemCustomId` from `Action.menuItem` / `ActionLinks` with `style?: "default" | "danger"`, or `url` with `style?: "link"`).
+
+```tsx
+import { CustomId } from "conducord";
+import {
+  Collapsible,
+  CollapsibleItem,
+  Container,
+  MenuActionItem,
+  Message,
+  OverflowMenu,
+  OverflowMenuGroup,
+  Section,
+  TextDisplay,
+  Thumbnail,
+} from "conducord/ui";
+
+const preview = (
+  <Message>
+    <Container>
+      <Section accessory={<Thumbnail url="https://example.com/icon.png" size="medium" />}>
+        <TextDisplay>### Release Notes</TextDisplay>
+      </Section>
+      <Collapsible>
+        <CollapsibleItem label="Breaking Changes" description="Plain text only" expanded>
+          <TextDisplay>None in this release.</TextDisplay>
+        </CollapsibleItem>
+      </Collapsible>
+      <Section
+        accessory={
+          <OverflowMenu>
+            <OverflowMenuGroup label="Manage">
+              <MenuActionItem customId={CustomId.unsafeMenuItem("item:edit")} label="Edit" />
+              <MenuActionItem
+                customId={CustomId.unsafeMenuItem("item:delete")}
+                label="Delete"
+                style="danger"
+              />
+            </OverflowMenuGroup>
+            <OverflowMenuGroup>
+              <MenuActionItem url="https://docs.discord.com" label="Discord Docs" />
+            </OverflowMenuGroup>
+          </OverflowMenu>
+        }
+      >
+        <TextDisplay>Item actions</TextDisplay>
+      </Section>
+    </Container>
+  </Message>
 );
 ```
 
@@ -157,7 +215,7 @@ All five select components require a matching branded `SelectCustomId<Kind>`:
 
 ## Modal V2 (`<Modal>` & `<Label>`)
 
-Conducord supports Discord Modal V2 with `<Label>` wrappers and 11 typed modal controls (`<ShortInput>`, `<ParagraphInput>`, `<ModalStringSelect>`, `<ModalUserSelect>`, `<ModalRoleSelect>`, `<ModalChannelSelect>`, `<ModalMentionableSelect>`, `<FileUpload>`, `<Checkbox>`, `<CheckboxGroup>` + `<CheckboxGroupOption>`, `<RadioGroup>` + `<RadioGroupOption>`):
+Conducord supports Discord Modal V2 with `<Label>` wrappers and 12 typed modal controls (`<ShortInput>`, `<ParagraphInput>`, `<ModalStringSelect>`, `<ModalUserSelect>`, `<ModalRoleSelect>`, `<ModalChannelSelect>`, `<ModalMentionableSelect>`, `<FileUpload>`, `<Checkbox>`, `<CheckboxGroup>` + `<CheckboxGroupOption>`, `<RadioGroup>` + `<RadioGroupOption>`, and preview `<ColorPicker field required? default? />` awaiting Effecord's ComponentType 28 serializer):
 
 ```tsx
 import {

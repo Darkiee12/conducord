@@ -338,3 +338,21 @@ export const RadioGroup = (props: RadioGroupProps): SubNode =>
       }),
     }),
   });
+
+export interface ColorPickerProps {
+  readonly field: ModalFieldHandle<string, "colorPicker"> | string;
+  readonly required?: boolean;
+  readonly default?: number;
+  readonly disabled?: never;
+}
+
+export const ColorPicker = (props: ColorPickerProps): SubNode =>
+  UiNode.SubNode({
+    part: UiPart.ModalControl({
+      part: ModalControlPart.ColorPicker({
+        field: props.field,
+        required: Option.fromUndefinedOr(props.required),
+        default: Option.fromUndefinedOr(props.default),
+      }),
+    }),
+  });

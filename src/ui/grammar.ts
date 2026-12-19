@@ -6,6 +6,9 @@ export const CONDUCORD_UI_COMPONENT_NAMES = [
   "CheckboxGroup",
   "CheckboxGroupOption",
   "CodeBlock",
+  "Collapsible",
+  "CollapsibleItem",
+  "ColorPicker",
   "Container",
   "DefaultValue",
   "Embed",
@@ -25,6 +28,7 @@ export const CONDUCORD_UI_COMPONENT_NAMES = [
   "MediaGalleryItem",
   "Mention",
   "MentionableSelect",
+  "MenuActionItem",
   "Message",
   "Modal",
   "ModalChannelSelect",
@@ -32,6 +36,8 @@ export const CONDUCORD_UI_COMPONENT_NAMES = [
   "ModalRoleSelect",
   "ModalStringSelect",
   "ModalUserSelect",
+  "OverflowMenu",
+  "OverflowMenuGroup",
   "ParagraphInput",
   "Poll",
   "PollAnswer",
@@ -64,6 +70,8 @@ export const CONDUCORD_UI_SOURCES: ReadonlySet<string> = new Set([
 
 export const V2_COMPONENTS: ReadonlySet<ConducordUiComponentName> = new Set([
   "Container",
+  "Collapsible",
+  "OverflowMenu",
   "Section",
   "TextDisplay",
   "Separator",
@@ -92,6 +100,7 @@ export const ENTITY_SELECT_COMPONENTS: ReadonlySet<ConducordUiComponentName> = n
 
 export const ACTION_ROW_MESSAGE_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
   "Button",
+  "OverflowMenu",
   "StringSelect",
   "UserSelect",
   "RoleSelect",
@@ -108,10 +117,12 @@ export const SECTION_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
 export const SECTION_ACCESSORIES: ReadonlySet<ConducordUiComponentName> = new Set([
   "Button",
   "Thumbnail",
+  "OverflowMenu",
 ]);
 
 export const CONTAINER_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
   "ActionRow",
+  "Collapsible",
   "TextDisplay",
   "Section",
   "MediaGallery",
@@ -131,6 +142,7 @@ export const MODAL_CONTROL_COMPONENTS: ReadonlySet<ConducordUiComponentName> = n
   "Checkbox",
   "CheckboxGroup",
   "RadioGroup",
+  "ColorPicker",
 ]);
 
 export const MODAL_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
@@ -149,6 +161,7 @@ export const MESSAGE_TOP_LEVEL_CHILDREN: ReadonlySet<ConducordUiComponentName> =
   "MediaGallery",
   "File",
   "Section",
+  "Collapsible",
   "Container",
   "Embed",
   "Poll",
@@ -189,6 +202,27 @@ export const RADIO_GROUP_CHILDREN: ReadonlySet<ConducordUiComponentName> = new S
   "RadioGroupOption",
 ]);
 
+export const COLLAPSIBLE_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
+  "CollapsibleItem",
+]);
+
+export const COLLAPSIBLE_ITEM_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
+  "ActionRow",
+  "Section",
+  "TextDisplay",
+  "MediaGallery",
+  "File",
+  "Separator",
+]);
+
+export const OVERFLOW_MENU_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
+  "OverflowMenuGroup",
+]);
+
+export const OVERFLOW_MENU_GROUP_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
+  "MenuActionItem",
+]);
+
 export const TEXT_SLOT_COMPONENTS: ReadonlySet<ConducordUiComponentName> = new Set([
   "TextDisplay",
   "EmbedDescription",
@@ -211,6 +245,7 @@ export const INLINE_TEXT_SLOT_ALLOWED_CHILDREN: ReadonlySet<ConducordUiComponent
 
 export const STATIC_CUSTOM_ID_COMPONENTS: ReadonlySet<ConducordUiComponentName> = new Set([
   "Button",
+  "MenuActionItem",
   "StringSelect",
   "UserSelect",
   "RoleSelect",
