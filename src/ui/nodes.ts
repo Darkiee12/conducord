@@ -59,6 +59,24 @@ export const SeparatorSize = Schema.Literals(["small", "large"]);
 
 export type SeparatorSize = typeof SeparatorSize.Type;
 
+export const ThumbnailSize = Schema.Literals([
+  "large-responsive",
+  "large",
+  "medium-responsive",
+  "medium",
+  "small",
+]);
+
+export type ThumbnailSize = typeof ThumbnailSize.Type;
+
+export const InteractiveMenuActionItemStyle = Schema.Literals(["default", "danger"]);
+
+export type InteractiveMenuActionItemStyle = typeof InteractiveMenuActionItemStyle.Type;
+
+export const LinkMenuActionItemStyle = Schema.Literals(["link"]);
+
+export type LinkMenuActionItemStyle = typeof LinkMenuActionItemStyle.Type;
+
 export type UiEmojiInput =
   | string
   | {
@@ -105,6 +123,24 @@ export type ButtonKind = Data.TaggedEnum<{
 }>;
 
 export const ButtonKind = Data.taggedEnum<ButtonKind>();
+
+export type MenuActionItemKind = Data.TaggedEnum<{
+  readonly Interactive: {
+    readonly style: InteractiveMenuActionItemStyle;
+    readonly customId: string;
+    readonly label: string;
+    readonly description: Option.Option<string>;
+    readonly emoji: Option.Option<UiEmoji>;
+  };
+  readonly Link: {
+    readonly url: string;
+    readonly label: string;
+    readonly description: Option.Option<string>;
+    readonly emoji: Option.Option<UiEmoji>;
+  };
+}>;
+
+export const MenuActionItemKind = Data.taggedEnum<MenuActionItemKind>();
 
 export interface SelectOptionInput {
   readonly label: string;
@@ -168,6 +204,7 @@ export type ThumbnailAccessory = Data.TaggedEnum<{
     readonly url: string;
     readonly description: Option.Option<string>;
     readonly spoiler: Option.Option<boolean>;
+    readonly size: Option.Option<ThumbnailSize>;
   };
 }>;
 
@@ -323,6 +360,11 @@ export type ModalControlPart = Data.TaggedEnum<{
     readonly children: ReadonlyArray<UiNode>;
     readonly required: Option.Option<boolean>;
   };
+  readonly ColorPicker: {
+    readonly field: string;
+    readonly required: Option.Option<boolean>;
+    readonly default: Option.Option<number>;
+  };
 }>;
 
 export const ModalControlPart = Data.taggedEnum<ModalControlPart>();
@@ -469,6 +511,26 @@ export type UiNode = Data.TaggedEnum<{
     readonly spoiler: Option.Option<boolean>;
     readonly children: ReadonlyArray<UiNode>;
   };
+  readonly Collapsible: {
+    readonly children: ReadonlyArray<UiNode>;
+  };
+  readonly CollapsibleItem: {
+    readonly label: string;
+    readonly description: Option.Option<string>;
+    readonly expanded: Option.Option<boolean>;
+    readonly children: ReadonlyArray<UiNode>;
+  };
+  readonly OverflowMenu: {
+    readonly children: ReadonlyArray<UiNode>;
+  };
+  readonly OverflowMenuGroup: {
+    readonly label: Option.Option<string>;
+    readonly children: ReadonlyArray<UiNode>;
+  };
+  readonly MenuActionItem: {
+    readonly variant: MenuActionItemKind;
+    readonly disabled: Option.Option<boolean>;
+  };
   readonly Message: {
     readonly content: Option.Option<TextContent>;
     readonly embeds: Option.Option<ReadonlyArray<Embed>>;
@@ -536,6 +598,16 @@ export type FileNode = Extract<UiNode, { readonly _tag: "File" }>;
 export type SectionNode = Extract<UiNode, { readonly _tag: "Section" }>;
 
 export type ContainerNode = Extract<UiNode, { readonly _tag: "Container" }>;
+
+export type CollapsibleNode = Extract<UiNode, { readonly _tag: "Collapsible" }>;
+
+export type CollapsibleItemNode = Extract<UiNode, { readonly _tag: "CollapsibleItem" }>;
+
+export type OverflowMenuNode = Extract<UiNode, { readonly _tag: "OverflowMenu" }>;
+
+export type OverflowMenuGroupNode = Extract<UiNode, { readonly _tag: "OverflowMenuGroup" }>;
+
+export type MenuActionItemNode = Extract<UiNode, { readonly _tag: "MenuActionItem" }>;
 
 export type MessageNode = Extract<UiNode, { readonly _tag: "Message" }>;
 

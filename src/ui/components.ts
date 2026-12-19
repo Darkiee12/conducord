@@ -1,5 +1,10 @@
 import { Option, Predicate } from "effect";
-import type { ButtonCustomId, ModalCustomId, SelectCustomId } from "#custom-id/codec";
+import type {
+  ButtonCustomId,
+  MenuItemCustomId,
+  ModalCustomId,
+  SelectCustomId,
+} from "#custom-id/codec";
 import type { KnownChannelType } from "effecord/model/channel";
 import type {
   AllowedMentions,
@@ -10,6 +15,7 @@ import type {
 import type { PartialAttachment, UploadFile } from "effecord/rest";
 import {
   ButtonKind,
+  MenuActionItemKind,
   OptionPart,
   ThumbnailAccessory,
   UiNode,
@@ -20,15 +26,22 @@ import {
   type ActionRowNode,
   type ButtonNode,
   type ChannelSelectNode,
+  type CollapsibleItemNode,
+  type CollapsibleNode,
   type ContainerNode,
   type FileNode,
   type InteractiveButtonStyle,
+  type InteractiveMenuActionItemStyle,
   type LinkButtonStyle,
+  type LinkMenuActionItemStyle,
   type MediaGalleryEntry,
   type MediaGalleryNode,
   type MentionableSelectNode,
+  type MenuActionItemNode,
   type MessageNode,
   type ModalNode,
+  type OverflowMenuGroupNode,
+  type OverflowMenuNode,
   type PremiumButtonStyle,
   type RoleSelectNode,
   type SectionNode,
@@ -43,6 +56,7 @@ import {
   type TextDisplayNode,
   type TextInputNode,
   type TextInputVariant,
+  type ThumbnailSize,
   type UiChild,
   type UiEmojiInput,
   type UserSelectNode,
@@ -416,6 +430,7 @@ export interface ThumbnailProps {
   readonly url: string;
   readonly description?: string;
   readonly spoiler?: boolean;
+  readonly size?: ThumbnailSize;
 }
 
 export const Thumbnail = (props: ThumbnailProps): SubNode =>
@@ -425,6 +440,7 @@ export const Thumbnail = (props: ThumbnailProps): SubNode =>
         url: props.url,
         description: Option.fromUndefinedOr(props.description),
         spoiler: Option.fromUndefinedOr(props.spoiler),
+        size: Option.fromUndefinedOr(props.size),
       }),
     }),
   });
@@ -456,6 +472,102 @@ export const Container = (props: ContainerProps): ContainerNode =>
       children: normalizeChildren(props.children),
     }),
   );
+
+export interface CollapsibleProps {
+  readonly children?: UiChild | ReadonlyArray<UiChild>;
+}
+
+export const Collapsible = (props: CollapsibleProps): CollapsibleNode =>
+  attachUiSerializer(
+    UiNode.Collapsible({
+      children: normalizeChildren(props.children),
+    }),
+  );
+
+export interface CollapsibleItemProps {
+  readonly label: string;
+  readonly description?: string;
+  readonly expanded?: boolean;
+  readonly children?: UiChild | ReadonlyArray<UiChild>;
+}
+
+export const CollapsibleItem = (props: CollapsibleItemProps): CollapsibleItemNode =>
+  UiNode.CollapsibleItem({
+    label: props.label,
+    description: Option.fromUndefinedOr(props.description),
+    expanded: Option.fromUndefinedOr(props.expanded),
+    children: normalizeChildren(props.children),
+  });
+
+export interface OverflowMenuProps {
+  readonly children?: UiChild | ReadonlyArray<UiChild>;
+}
+
+export const OverflowMenu = (props: OverflowMenuProps): OverflowMenuNode =>
+  UiNode.OverflowMenu({
+    children: normalizeChildren(props.children),
+  });
+
+export interface OverflowMenuGroupProps {
+  readonly label?: string;
+  readonly children?: UiChild | ReadonlyArray<UiChild>;
+}
+
+export const OverflowMenuGroup = (props: OverflowMenuGroupProps): OverflowMenuGroupNode =>
+  UiNode.OverflowMenuGroup({
+    label: Option.fromUndefinedOr(props.label),
+    children: normalizeChildren(props.children),
+  });
+
+export interface InteractiveMenuActionItemProps {
+  readonly style?: InteractiveMenuActionItemStyle;
+  readonly customId: MenuItemCustomId;
+  readonly label: string;
+  readonly description?: string;
+  readonly emoji?: UiEmojiInput;
+  readonly url?: never;
+  readonly disabled?: boolean;
+}
+
+export interface LinkMenuActionItemProps {
+  readonly style?: LinkMenuActionItemStyle;
+  readonly url: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly emoji?: UiEmojiInput;
+  readonly customId?: never;
+  readonly disabled?: boolean;
+}
+
+export type MenuActionItemProps = InteractiveMenuActionItemProps | LinkMenuActionItemProps;
+
+const isLinkMenuActionItemProps = (props: MenuActionItemProps): props is LinkMenuActionItemProps =>
+  Predicate.isString(props.url);
+
+const toMenuActionItemKind = (props: MenuActionItemProps): MenuActionItemKind => {
+  if (isLinkMenuActionItemProps(props)) {
+    return MenuActionItemKind.Link({
+      url: props.url,
+      label: props.label,
+      description: Option.fromUndefinedOr(props.description),
+      emoji: Option.map(Option.fromUndefinedOr(props.emoji), normalizeEmoji),
+    });
+  }
+
+  return MenuActionItemKind.Interactive({
+    style: props.style ?? "default",
+    customId: props.customId,
+    label: props.label,
+    description: Option.fromUndefinedOr(props.description),
+    emoji: Option.map(Option.fromUndefinedOr(props.emoji), normalizeEmoji),
+  });
+};
+
+export const MenuActionItem = (props: MenuActionItemProps): MenuActionItemNode =>
+  UiNode.MenuActionItem({
+    variant: toMenuActionItemKind(props),
+    disabled: Option.fromUndefinedOr(props.disabled),
+  });
 
 export interface MessageProps {
   readonly content?: TextContent;

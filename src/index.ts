@@ -292,6 +292,7 @@ export {
   unescapeCustomIdSegment,
   type ButtonCustomId,
   type DecodedCustomId,
+  type MenuItemCustomId,
   type ModalCustomId,
   type SelectCustomId,
   SelectKind,

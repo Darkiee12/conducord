@@ -135,6 +135,10 @@ const isEmbedNode = UiNode.$is("Embed");
 const isPollNode = UiNode.$is("Poll");
 const isFileNode = UiNode.$is("File");
 const isContainerNode = UiNode.$is("Container");
+const isCollapsibleNode = UiNode.$is("Collapsible");
+const isCollapsibleItemNode = UiNode.$is("CollapsibleItem");
+const isOverflowMenuNode = UiNode.$is("OverflowMenu");
+const isOverflowMenuGroupNode = UiNode.$is("OverflowMenuGroup");
 const isActionRowNode = UiNode.$is("ActionRow");
 const isTextDisplayNode = UiNode.$is("TextDisplay");
 const isSeparatorNode = UiNode.$is("Separator");
@@ -197,6 +201,8 @@ const flattenFragments = (nodes: ReadonlyArray<UiNode>): ReadonlyArray<UiNode> =
 
 const isV2Node = (node: UiNode): boolean =>
   isContainerNode(node) ||
+  isCollapsibleNode(node) ||
+  isOverflowMenuNode(node) ||
   isSectionNode(node) ||
   isTextDisplayNode(node) ||
   isSeparatorNode(node) ||
@@ -235,6 +241,10 @@ const checkNodeNoNestedMessageSync = (
   if (
     isActionRowNode(node) ||
     isContainerNode(node) ||
+    isCollapsibleNode(node) ||
+    isCollapsibleItemNode(node) ||
+    isOverflowMenuNode(node) ||
+    isOverflowMenuGroupNode(node) ||
     isModalNode(node) ||
     isEmbedNode(node) ||
     isPollNode(node) ||
@@ -2132,6 +2142,12 @@ const UI_NODE_TAGS = new Set<string>([
   "File",
   "Separator",
   "Container",
+  "Collapsible",
+  "CollapsibleItem",
+  "OverflowMenu",
+  "OverflowMenuGroup",
+  "MenuActionItem",
+  "ColorPicker",
   "Modal",
   "Label",
   "FileUpload",

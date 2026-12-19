@@ -42,6 +42,12 @@ const MAX_TEXT_DISPLAY_CONTENT = 4_000;
 const MAX_MEDIA_DESCRIPTION = 1_024;
 const MAX_POLL_QUESTION = 300;
 const MAX_POLL_ANSWER = 55;
+const MAX_COLLAPSIBLE_ITEM_LABEL = 100;
+const MAX_COLLAPSIBLE_ITEM_DESCRIPTION = 100;
+const MAX_OVERFLOW_MENU_GROUP_LABEL = 80;
+const MAX_MENU_ACTION_ITEM_LABEL = 80;
+const MAX_MENU_ACTION_ITEM_DESCRIPTION = 100;
+const MAX_MENU_ACTION_ITEM_URL = 512;
 
 const EFFECORD_BUILDER_SOURCES: ReadonlySet<string> = new Set(["effecord", "effecord/builders"]);
 
@@ -93,6 +99,7 @@ const EFFECORD_HELPER_MAP: ReadonlyMap<string, EffecordHelperName> = new Map(
 
 const UNSAFE_CUSTOM_ID_HELPERS: ReadonlySet<string> = new Set([
   "unsafeButton",
+  "unsafeMenuItem",
   "unsafeSelect",
   "unsafeModal",
 ]);
@@ -480,7 +487,12 @@ const computeJsxTextDisplaysMinChars = (
   for (const child of collectDirectConducordChildren(tracker, children)) {
     if (child.component === "TextDisplay") {
       total += extractJsxChildrenMinLength(tracker, child.node.children);
-    } else if (child.component === "Container" || child.component === "Section") {
+    } else if (
+      child.component === "Container" ||
+      child.component === "Section" ||
+      child.component === "Collapsible" ||
+      child.component === "CollapsibleItem"
+    ) {
       total += computeJsxTextDisplaysMinChars(tracker, child.node.children);
     }
   }
@@ -653,6 +665,27 @@ const checkJsxControlFamily = (
     return true;
   }
 
+  if (component === "MenuActionItem") {
+    checkJsxAttrLimit(out, node, "label", "MenuActionItem label", MAX_MENU_ACTION_ITEM_LABEL);
+    checkJsxAttrLimit(
+      out,
+      node,
+      "description",
+      "MenuActionItem description",
+      MAX_MENU_ACTION_ITEM_DESCRIPTION,
+    );
+    checkJsxAttrLimit(out, node, "url", "MenuActionItem url", MAX_MENU_ACTION_ITEM_URL);
+    checkJsxAttrLimit(out, node, "customId", "MenuActionItem customId", MAX_CUSTOM_ID);
+
+    return true;
+  }
+
+  if (component === "ColorPicker") {
+    checkJsxAttrLimit(out, node, "field", "ColorPicker field", MAX_CUSTOM_ID);
+
+    return true;
+  }
+
   if (CUSTOM_ID_ONLY_JSX_COMPONENTS.has(component)) {
     checkJsxAttrLimit(out, node, "customId", `${component} customId`, MAX_CUSTOM_ID);
 
@@ -678,6 +711,25 @@ const checkJsxMiscFamily = (
   if (component === "Label") {
     checkJsxAttrLimit(out, node, "label", "Label text", MAX_LABEL_TEXT);
     checkJsxAttrLimit(out, node, "description", "Label description", MAX_LABEL_DESCRIPTION);
+
+    return;
+  }
+
+  if (component === "CollapsibleItem") {
+    checkJsxAttrLimit(out, node, "label", "CollapsibleItem label", MAX_COLLAPSIBLE_ITEM_LABEL);
+    checkJsxAttrLimit(
+      out,
+      node,
+      "description",
+      "CollapsibleItem description",
+      MAX_COLLAPSIBLE_ITEM_DESCRIPTION,
+    );
+
+    return;
+  }
+
+  if (component === "OverflowMenuGroup") {
+    checkJsxAttrLimit(out, node, "label", "OverflowMenuGroup label", MAX_OVERFLOW_MENU_GROUP_LABEL);
 
     return;
   }

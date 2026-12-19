@@ -822,6 +822,17 @@ const serializeModalControlSync = (
 
       return Result.succeed(component);
     },
+    ColorPicker: () =>
+      Result.fail(
+        new UiValidationError({
+          code: "BUILDER_VALIDATION",
+          path,
+          limit: Option.none(),
+          actual: Option.none(),
+          message:
+            "ColorPicker serialization requires an Effecord release supporting ComponentType 28 (Color Picker).",
+        }),
+      ),
   });
 
 const serializeModalLabelSync = (

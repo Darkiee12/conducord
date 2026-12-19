@@ -8,6 +8,7 @@ import {
   type ESTree,
 } from "effect-oxlint";
 import {
+  COLLAPSIBLE_ITEM_CHILDREN,
   CONTAINER_CHILDREN,
   ENTITY_SELECT_COMPONENTS,
   MODAL_CHILDREN,
@@ -261,6 +262,8 @@ const countArrayProp = (node: ESTree.JSXElement, propName: string): CountInterva
 const COMPONENT_COUNTED_IN_V2: ReadonlySet<ConducordUiComponentName> = new Set([
   "ActionRow",
   "Button",
+  "OverflowMenu",
+  "MenuActionItem",
   "StringSelect",
   "UserSelect",
   "RoleSelect",
@@ -273,6 +276,7 @@ const COMPONENT_COUNTED_IN_V2: ReadonlySet<ConducordUiComponentName> = new Set([
   "File",
   "Separator",
   "Container",
+  "Collapsible",
 ]);
 
 const countV2Attribute = (
@@ -588,6 +592,7 @@ const checkMessageBounds = (
 
 const ACTION_ROW_ALL_CHILDREN: ReadonlySet<ConducordUiComponentName> = new Set([
   "Button",
+  "OverflowMenu",
   "StringSelect",
   "UserSelect",
   "RoleSelect",
@@ -993,6 +998,141 @@ const checkChoiceOptionIntegrity = (
   return out;
 };
 
+const countOverflowMenuItemElement = (
+  tracker: ConducordImportTracker,
+  node: ESTree.JSXElement,
+): CountInterval => {
+  const component = resolveJsxElementName(tracker, node);
+
+  if (component === "Fragment" || component === "OverflowMenuGroup") {
+    return countOverflowMenuItemChildren(tracker, node.children);
+  }
+
+  if (component === undefined) {
+    return WRAPPER_INTERVAL;
+  }
+
+  return component === "MenuActionItem" ? ONE_INTERVAL : ZERO_INTERVAL;
+};
+
+const countOverflowMenuItemArray = (
+  tracker: ConducordImportTracker,
+  arrayExpr: ESTree.ArrayExpression,
+): CountInterval => {
+  let acc = ZERO_INTERVAL;
+
+  for (const elem of arrayExpr.elements) {
+    if (elem === null) {
+      continue;
+    }
+
+    if (elem.type === "SpreadElement") {
+      acc = sumIntervals(acc, DYNAMIC_INTERVAL);
+    } else {
+      acc = sumIntervals(acc, countOverflowMenuItemExpression(tracker, elem));
+    }
+  }
+
+  return acc;
+};
+
+const countOverflowMenuItemExpression = (
+  tracker: ConducordImportTracker,
+  expr: ESTree.Expression,
+): CountInterval => {
+  const unwrapped = unwrapExpression(expr);
+
+  if (isIgnorableLiteral(unwrapped) || isUndefinedIdentifier(unwrapped)) {
+    return ZERO_INTERVAL;
+  }
+
+  if (unwrapped.type === "JSXElement") {
+    return countOverflowMenuItemElement(tracker, unwrapped);
+  }
+
+  if (unwrapped.type === "JSXFragment") {
+    return countOverflowMenuItemChildren(tracker, unwrapped.children);
+  }
+
+  if (unwrapped.type === "ArrayExpression") {
+    return countOverflowMenuItemArray(tracker, unwrapped);
+  }
+
+  if (unwrapped.type === "LogicalExpression") {
+    if (unwrapped.operator === "&&") {
+      return optionalInterval(countOverflowMenuItemExpression(tracker, unwrapped.right));
+    }
+
+    return unionIntervals(
+      countOverflowMenuItemExpression(tracker, unwrapped.left),
+      countOverflowMenuItemExpression(tracker, unwrapped.right),
+    );
+  }
+
+  if (unwrapped.type === "ConditionalExpression") {
+    return unionIntervals(
+      countOverflowMenuItemExpression(tracker, unwrapped.consequent),
+      countOverflowMenuItemExpression(tracker, unwrapped.alternate),
+    );
+  }
+
+  return DYNAMIC_INTERVAL;
+};
+
+const countOverflowMenuItemChildren = (
+  tracker: ConducordImportTracker,
+  children: ReadonlyArray<ESTree.JSXChild>,
+): CountInterval => {
+  let acc = ZERO_INTERVAL;
+
+  for (const child of children) {
+    if (child.type === "JSXElement") {
+      acc = sumIntervals(acc, countOverflowMenuItemElement(tracker, child));
+    } else if (child.type === "JSXFragment") {
+      acc = sumIntervals(acc, countOverflowMenuItemChildren(tracker, child.children));
+    } else if (child.type === "JSXSpreadChild") {
+      acc = sumIntervals(acc, DYNAMIC_INTERVAL);
+    } else if (
+      child.type === "JSXExpressionContainer" &&
+      child.expression.type !== "JSXEmptyExpression"
+    ) {
+      acc = sumIntervals(acc, countOverflowMenuItemExpression(tracker, child.expression));
+    }
+  }
+
+  return acc;
+};
+
+const checkOverflowMenuBounds = (
+  tracker: ConducordImportTracker,
+  node: ESTree.JSXElement,
+): ReadonlyArray<BoundsDiagnostic> => {
+  const out: Array<BoundsDiagnostic> = [];
+
+  const groups = countMatchingChildren(
+    tracker,
+    node.children,
+    (tag) => tag === "OverflowMenuGroup",
+  );
+
+  const groupsDiag = evaluateBounds("OverflowMenu groups", groups, 1, 8);
+
+  if (groupsDiag !== undefined) {
+    out.push(groupsDiag);
+  }
+
+  if (groups.max > 0 || groups.isDynamic || groups.hasWrapper) {
+    const totalItems = countOverflowMenuItemChildren(tracker, node.children);
+    const itemsDiag = evaluateBounds("OverflowMenu items", totalItems, 1, 8);
+
+    if (itemsDiag !== undefined) {
+      out.push(itemsDiag);
+    }
+  }
+
+  return out;
+};
+
 const checkSelectOrCollectionBounds = (
   tracker: ConducordImportTracker,
   node: ESTree.JSXElement,
@@ -1094,6 +1234,37 @@ const collectNodeBoundsDiagnostics = (
       countMatchingChildren(tracker, node.children, (tag) => CONTAINER_CHILDREN.has(tag)),
       1,
       10,
+    );
+  }
+
+  if (component === "Collapsible") {
+    return evaluateSingleBounds(
+      "Collapsible items",
+      countMatchingChildren(tracker, node.children, (tag) => tag === "CollapsibleItem"),
+      1,
+      10,
+    );
+  }
+
+  if (component === "CollapsibleItem") {
+    return evaluateSingleBounds(
+      "CollapsibleItem children",
+      countMatchingChildren(tracker, node.children, (tag) => COLLAPSIBLE_ITEM_CHILDREN.has(tag)),
+      1,
+      40,
+    );
+  }
+
+  if (component === "OverflowMenu") {
+    return checkOverflowMenuBounds(tracker, node);
+  }
+
+  if (component === "OverflowMenuGroup") {
+    return evaluateSingleBounds(
+      "OverflowMenuGroup items",
+      countMatchingChildren(tracker, node.children, (tag) => tag === "MenuActionItem"),
+      1,
+      8,
     );
   }
 
