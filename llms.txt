@@ -171,15 +171,15 @@ Serialize JSX trees with `const payload = yield* Ui.serialize(<Message>...</Mess
 - **Components v2 (sets `IsComponentsV2` flag automatically):**
   - `<TextDisplay>Hello {name}</TextDisplay>` (accepts `TextChild` children — strings, numbers, nested arrays, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>`, or userland JSX components returning them — OR `content` prop, mutually exclusive; truncate dynamic lists at the item level before rendering rather than slicing raw markdown).
   - `<Container accentColor? spoiler?>{children}</Container>`
-  - `<Collapsible><CollapsibleItem label description? expanded?>{children}</CollapsibleItem></Collapsible>` (1–10 items; top-level or inside `<Container>`, never nested inside `<Collapsible>`; preview awaiting Effecord wire schema)
-  - `<OverflowMenu><OverflowMenuGroup label?><MenuActionItem customId|url label description? emoji? style? disabled? /></OverflowMenuGroup></OverflowMenu>` (1–8 groups, 1–8 total items across groups; inside `<ActionRow>` or `Section.accessory`; preview awaiting Effecord wire schema)
+  - `<Collapsible><CollapsibleItem label description? expanded?>{children}</CollapsibleItem></Collapsible>` (1–10 items; top-level or inside `<Container>`, never nested inside `<Collapsible>`)
+  - `<OverflowMenu><OverflowMenuGroup label?><MenuActionItem customId|url label description? emoji? style? disabled? /></OverflowMenuGroup></OverflowMenu>` (1–8 groups, 1–8 total items across groups; inside `<ActionRow>` or `Section.accessory`)
   - `<Section accessory={Button | Thumbnail | OverflowMenu}>{TextDisplay children}</Section>`
   - `<Thumbnail url description? spoiler? size?: "large-responsive" | "large" | "medium-responsive" | "medium" | "small" />`
   - `<Separator divider? spacing?: "small" | "large" />`
   - `<MediaGallery items={[{ url, description?, spoiler? }]} />`
   - `<File url="attachment://report.pdf" spoiler? />`
 - **Modals (Modal V2):**
-  - `<Modal customId title><Label label="Summary"><ShortInput field={modalAction.fields.summary} required maxLength={100} /></Label></Modal>` (requires branded `ModalCustomId`). All 12 Modal V2 controls (`ShortInput`, `ParagraphInput`, `ModalStringSelect`, `ModalUserSelect`, `ModalRoleSelect`, `ModalChannelSelect`, `ModalMentionableSelect`, `FileUpload`, `Checkbox`, `CheckboxGroup`, `RadioGroup`, `ColorPicker` [preview awaiting Effecord wire schema]) accept `field={modalAction.fields.<name>}` (or string field ID) — never `customId` — and must each be wrapped in a `<Label label="...">`.
+  - `<Modal customId title><Label label="Summary"><ShortInput field={modalAction.fields.summary} required maxLength={100} /></Label></Modal>` (requires branded `ModalCustomId`). All 12 Modal V2 controls (`ShortInput`, `ParagraphInput`, `ModalStringSelect`, `ModalUserSelect`, `ModalRoleSelect`, `ModalChannelSelect`, `ModalMentionableSelect`, `FileUpload`, `Checkbox`, `CheckboxGroup`, `RadioGroup`, `ColorPicker`) accept `field={modalAction.fields.<name>}` (or string field ID) — never `customId` — and must each be wrapped in a `<Label label="...">`.
 - **Discord Limits (validated statically by `conducord/lint` and at runtime by `Ui.serialize`):**
   - Max 5 `<Button>`s per `<ActionRow>`.
   - Max 1 select menu per `<ActionRow>`; never mix buttons and selects in the same `<ActionRow>`.

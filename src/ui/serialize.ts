@@ -3,20 +3,30 @@ import type { InteractionResponseMessageOptions } from "effecord/interactions";
 import {
   ButtonStyle,
   ComponentType,
+  MenuActionItemStyle,
   MessageBitSet,
   MessageComponent,
   SeparatorSpacing,
+  ThumbnailSize as EffecordThumbnailSize,
   type ActionRowComponent,
   type ButtonComponent,
   type ChannelSelectComponent,
+  type CollapsibleComponent,
+  type CollapsibleItem,
+  type CollapsibleItemChildComponent,
   type ContainerChildComponent,
   type ContainerComponent,
   type Embed,
   type FileComponent,
+  type InteractiveMenuActionItemComponent,
+  type LinkMenuActionItemComponent,
   type MediaGalleryComponent,
   type MediaGalleryItem,
   type MentionableSelectComponent,
+  type MenuActionItemComponent,
   type MessageFlag,
+  type OverflowMenuComponent,
+  type OverflowMenuGroup,
   type PartialComponentEmoji,
   type PollCreateRequest,
   type RoleSelectComponent,
@@ -44,6 +54,7 @@ import { UiValidationError } from "#errors";
 import { serializeTextChildrenSync, serializeTextContentSync } from "#ui/format";
 import {
   ButtonKind,
+  MenuActionItemKind,
   OptionPart,
   ThumbnailAccessory,
   UiEmoji,
@@ -54,14 +65,20 @@ import {
   type ActionRowNode,
   type ButtonNode,
   type ChannelSelectNode,
+  type CollapsibleItemNode,
+  type CollapsibleNode,
   type ContainerNode,
   type EmbedNode,
   type FileNode,
   type InteractiveButtonStyle,
+  type InteractiveMenuActionItemStyle,
   type MediaGalleryEntry,
   type MediaGalleryNode,
   type MentionableSelectNode,
+  type MenuActionItemNode,
   type MessageNode,
+  type OverflowMenuGroupNode,
+  type OverflowMenuNode,
   type PollNode,
   type RoleSelectNode,
   type SectionNode,
@@ -70,6 +87,7 @@ import {
   type SeparatorSize,
   type StringSelectNode,
   type TextDisplayNode,
+  type ThumbnailSize,
   type UserSelectNode,
 } from "#ui/nodes";
 import { serializeEmbedNode, serializeEmbedNodesSync } from "#ui/serialize-embed";
@@ -101,6 +119,24 @@ const INTERACTIVE_BUTTON_STYLES: Readonly<
 const SEPARATOR_SPACINGS: Readonly<Record<SeparatorSize, SeparatorSpacing>> = {
   small: SeparatorSpacing.enums.Small,
   large: SeparatorSpacing.enums.Large,
+};
+
+const THUMBNAIL_SIZES: Readonly<Record<ThumbnailSize, EffecordThumbnailSize>> = {
+  "large-responsive": EffecordThumbnailSize.enums.LargeResponsive,
+  large: EffecordThumbnailSize.enums.Large,
+  "medium-responsive": EffecordThumbnailSize.enums.MediumResponsive,
+  medium: EffecordThumbnailSize.enums.Medium,
+  small: EffecordThumbnailSize.enums.Small,
+};
+
+const INTERACTIVE_MENU_ACTION_ITEM_STYLES: Readonly<
+  Record<
+    InteractiveMenuActionItemStyle,
+    typeof MenuActionItemStyle.enums.Default | typeof MenuActionItemStyle.enums.Danger
+  >
+> = {
+  default: MenuActionItemStyle.enums.Default,
+  danger: MenuActionItemStyle.enums.Danger,
 };
 
 export interface UiSerializeOptions {
@@ -139,6 +175,7 @@ const isCollapsibleNode = UiNode.$is("Collapsible");
 const isCollapsibleItemNode = UiNode.$is("CollapsibleItem");
 const isOverflowMenuNode = UiNode.$is("OverflowMenu");
 const isOverflowMenuGroupNode = UiNode.$is("OverflowMenuGroup");
+const isMenuActionItemNode = UiNode.$is("MenuActionItem");
 const isActionRowNode = UiNode.$is("ActionRow");
 const isTextDisplayNode = UiNode.$is("TextDisplay");
 const isSeparatorNode = UiNode.$is("Separator");
@@ -159,6 +196,7 @@ const isMediaGalleryItemPart = OptionPart.$is("MediaGalleryItem");
 const isThumbnailAccessory = ThumbnailAccessory.$is("Thumbnail");
 const isInteractiveButton = ButtonKind.$is("Interactive");
 const isLinkButton = ButtonKind.$is("Link");
+const isInteractiveMenuActionItem = MenuActionItemKind.$is("Interactive");
 const isUnicodeEmoji = UiEmoji.$is("Unicode");
 
 const appendFlattenedFragments = (nodes: ReadonlyArray<UiNode>, out: Array<UiNode>): void => {
@@ -209,19 +247,6 @@ const isV2Node = (node: UiNode): boolean =>
   isSeparatorNode(node) ||
   isMediaGalleryNode(node) ||
   isFileNode(node);
-
-const previewComponentUnsupportedError = (
-  componentName: string,
-  componentType: number,
-  path: string,
-): UiValidationError =>
-  new UiValidationError({
-    code: "BUILDER_VALIDATION",
-    path,
-    limit: Option.none(),
-    actual: Option.none(),
-    message: `${componentName} serialization requires an Effecord release supporting ComponentType ${String(componentType)}.`,
-  });
 
 const checkNodeNoNestedMessageSync = (
   node: UiNode,
@@ -304,13 +329,24 @@ const countComponentsRecursive = (nodes: ReadonlyArray<UiNode>): number => {
       continue;
     }
 
+    if (isCollapsibleItemNode(node) || isOverflowMenuGroupNode(node)) {
+      total += countComponentsRecursive(node.children);
+      continue;
+    }
+
     total += 1;
 
     if (isSectionNode(node)) {
-      total += 1 + countComponentsRecursive(node.children);
+      const accessoryCount = isOverflowMenuNode(node.accessory)
+        ? 1 + countComponentsRecursive(node.accessory.children)
+        : 1;
+
+      total += accessoryCount + countComponentsRecursive(node.children);
     } else if (
       isActionRowNode(node) ||
       isContainerNode(node) ||
+      isCollapsibleNode(node) ||
+      isOverflowMenuNode(node) ||
       isModalNode(node) ||
       isMessageNode(node)
     ) {
@@ -353,22 +389,13 @@ const recordInteractiveButtonCustomIdSync = (
   return undefined;
 };
 
-const checkNodeDuplicateCustomIdsSync = (
-  node: UiNode,
-  seen: Set<string>,
-  path: string,
-  index: number,
-): UiValidationError | undefined => {
+const extractDirectCustomId = (node: UiNode): string | undefined => {
   if (isButtonNode(node)) {
-    if (isInteractiveButton(node.variant)) {
-      return recordCustomIdSync(
-        node.variant.customId,
-        seen,
-        `${path}[${String(index)}]:${node._tag}`,
-      );
-    }
+    return isInteractiveButton(node.variant) ? node.variant.customId : undefined;
+  }
 
-    return undefined;
+  if (isMenuActionItemNode(node)) {
+    return isInteractiveMenuActionItem(node.variant) ? node.variant.customId : undefined;
   }
 
   if (
@@ -379,30 +406,73 @@ const checkNodeDuplicateCustomIdsSync = (
     isMentionableSelectNode(node) ||
     isTextInputNode(node)
   ) {
-    return recordCustomIdSync(node.customId, seen, `${path}[${String(index)}]:${node._tag}`);
+    return node.customId;
   }
 
-  if (isActionRowNode(node) || isContainerNode(node) || isModalNode(node) || isMessageNode(node)) {
-    return checkDuplicateCustomIdsSync(
-      node.children,
-      seen,
-      `${path}[${String(index)}]:${node._tag}`,
-    );
+  return undefined;
+};
+
+const extractChildListForCustomIds = (node: UiNode): ReadonlyArray<UiNode> | undefined => {
+  if (
+    isActionRowNode(node) ||
+    isContainerNode(node) ||
+    isCollapsibleNode(node) ||
+    isCollapsibleItemNode(node) ||
+    isOverflowMenuNode(node) ||
+    isOverflowMenuGroupNode(node) ||
+    isModalNode(node) ||
+    isMessageNode(node)
+  ) {
+    return node.children;
+  }
+
+  return undefined;
+};
+
+const checkSectionAccessoryDuplicateCustomIdsSync = (
+  accessory: SectionNode["accessory"],
+  seen: Set<string>,
+  path: string,
+): UiValidationError | undefined => {
+  if (isButtonNode(accessory)) {
+    return recordInteractiveButtonCustomIdSync(accessory, seen, path);
+  }
+
+  if (isOverflowMenuNode(accessory)) {
+    return checkDuplicateCustomIdsSync(accessory.children, seen, path);
+  }
+
+  return undefined;
+};
+
+const checkNodeDuplicateCustomIdsSync = (
+  node: UiNode,
+  seen: Set<string>,
+  path: string,
+  index: number,
+): UiValidationError | undefined => {
+  const nodePath = `${path}[${String(index)}]:${node._tag}`;
+  const directCustomId = extractDirectCustomId(node);
+
+  if (directCustomId !== undefined) {
+    return recordCustomIdSync(directCustomId, seen, nodePath);
+  }
+
+  const children = extractChildListForCustomIds(node);
+
+  if (children !== undefined) {
+    return checkDuplicateCustomIdsSync(children, seen, nodePath);
   }
 
   if (isSectionNode(node)) {
-    const nodePath = `${path}[${String(index)}]:${node._tag}`;
+    const accErr = checkSectionAccessoryDuplicateCustomIdsSync(
+      node.accessory,
+      seen,
+      `${nodePath}.accessory`,
+    );
 
-    if (isButtonNode(node.accessory)) {
-      const accErr = recordInteractiveButtonCustomIdSync(
-        node.accessory,
-        seen,
-        `${nodePath}.accessory`,
-      );
-
-      if (accErr !== undefined) {
-        return accErr;
-      }
+    if (accErr !== undefined) {
+      return accErr;
     }
 
     return checkDuplicateCustomIdsSync(node.children, seen, nodePath);
@@ -447,7 +517,7 @@ const collectUploadsFromNodes = (nodes: ReadonlyArray<UiNode>, out: Array<Upload
 
     if (isFileNode(node) && Option.isSome(node.upload)) {
       out.push(node.upload.value);
-    } else if (isContainerNode(node)) {
+    } else if (isContainerNode(node) || isCollapsibleNode(node) || isCollapsibleItemNode(node)) {
       collectUploadsFromNodes(node.children, out);
     }
   }
@@ -1021,6 +1091,229 @@ const buildActionRowSelectChildSync = (
   );
 };
 
+const MAX_OVERFLOW_MENU_GROUPS = 8;
+const MAX_OVERFLOW_MENU_ITEMS = 8;
+const MAX_COLLAPSIBLE_ITEMS = 10;
+
+const buildMenuActionItemComponentSync = (
+  node: MenuActionItemNode,
+  path: string,
+): Result.Result<MenuActionItemComponent, UiValidationError> => {
+  const variant = node.variant;
+
+  if (isInteractiveMenuActionItem(variant)) {
+    const item: Types.Mutable<InteractiveMenuActionItemComponent> = {
+      type: ComponentType.enums.MenuActionItem,
+      style: INTERACTIVE_MENU_ACTION_ITEM_STYLES[variant.style],
+      customId: variant.customId,
+      label: variant.label,
+    };
+
+    if (Option.isSome(variant.description)) {
+      item.description = variant.description.value;
+    }
+
+    if (Option.isSome(variant.emoji)) {
+      const emoji = decodeEmojiSync(variant.emoji.value, `${path}.emoji`);
+
+      if (Result.isFailure(emoji)) {
+        return Result.fail(emoji.failure);
+      }
+
+      item.emoji = emoji.success;
+    }
+
+    if (Option.isSome(node.disabled)) {
+      item.disabled = node.disabled.value;
+    }
+
+    return Result.succeed(item);
+  }
+
+  const linkItem: Types.Mutable<LinkMenuActionItemComponent> = {
+    type: ComponentType.enums.MenuActionItem,
+    style: MenuActionItemStyle.enums.Link,
+    url: variant.url,
+    label: variant.label,
+  };
+
+  if (Option.isSome(variant.description)) {
+    linkItem.description = variant.description.value;
+  }
+
+  if (Option.isSome(variant.emoji)) {
+    const emoji = decodeEmojiSync(variant.emoji.value, `${path}.emoji`);
+
+    if (Result.isFailure(emoji)) {
+      return Result.fail(emoji.failure);
+    }
+
+    linkItem.emoji = emoji.success;
+  }
+
+  if (Option.isSome(node.disabled)) {
+    linkItem.disabled = node.disabled.value;
+  }
+
+  return Result.succeed(linkItem);
+};
+
+const buildOverflowMenuGroupSync = (
+  node: OverflowMenuGroupNode,
+  path: string,
+): Result.Result<OverflowMenuGroup, UiValidationError> => {
+  const flat = flattenFragments(node.children);
+
+  if (flat.length === 0 || flat.length > MAX_OVERFLOW_MENU_ITEMS) {
+    return Result.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(flat.length === 0 ? 1 : MAX_OVERFLOW_MENU_ITEMS),
+        actual: Option.some(flat.length),
+        message: `OverflowMenuGroup must contain between 1 and ${String(MAX_OVERFLOW_MENU_ITEMS)} MenuActionItem children; received ${String(flat.length)}.`,
+      }),
+    );
+  }
+
+  const items: Array<MenuActionItemComponent> = [];
+
+  for (let index = 0; index < flat.length; index += 1) {
+    const child = flat[index];
+
+    if (child === undefined) {
+      continue;
+    }
+
+    const childPath = `${path}.children[${String(index)}]`;
+
+    if (isMessageNode(child)) {
+      return Result.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message:
+            "Message must be the root component and cannot be nested inside OverflowMenuGroup.",
+        }),
+      );
+    }
+
+    if (!isMenuActionItemNode(child)) {
+      return Result.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `OverflowMenuGroup only accepts MenuActionItem children; received "${child._tag}".`,
+        }),
+      );
+    }
+
+    const built = buildMenuActionItemComponentSync(child, childPath);
+
+    if (Result.isFailure(built)) {
+      return Result.fail(built.failure);
+    }
+
+    items.push(built.success);
+  }
+
+  const group: Types.Mutable<OverflowMenuGroup> = {
+    components: items,
+  };
+
+  if (Option.isSome(node.label)) {
+    group.label = node.label.value;
+  }
+
+  return Result.succeed(group);
+};
+
+const buildOverflowMenuComponentSync = (
+  node: OverflowMenuNode,
+  path: string,
+): Result.Result<OverflowMenuComponent, UiValidationError> => {
+  const flat = flattenFragments(node.children);
+
+  if (flat.length === 0 || flat.length > MAX_OVERFLOW_MENU_GROUPS) {
+    return Result.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(flat.length === 0 ? 1 : MAX_OVERFLOW_MENU_GROUPS),
+        actual: Option.some(flat.length),
+        message: `OverflowMenu must contain between 1 and ${String(MAX_OVERFLOW_MENU_GROUPS)} OverflowMenuGroup children; received ${String(flat.length)}.`,
+      }),
+    );
+  }
+
+  const groups: Array<OverflowMenuGroup> = [];
+  let totalItems = 0;
+
+  for (let index = 0; index < flat.length; index += 1) {
+    const child = flat[index];
+
+    if (child === undefined) {
+      continue;
+    }
+
+    const childPath = `${path}.children[${String(index)}]`;
+
+    if (isMessageNode(child)) {
+      return Result.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Message must be the root component and cannot be nested inside OverflowMenu.",
+        }),
+      );
+    }
+
+    if (!isOverflowMenuGroupNode(child)) {
+      return Result.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `OverflowMenu only accepts OverflowMenuGroup children; received "${child._tag}".`,
+        }),
+      );
+    }
+
+    const built = buildOverflowMenuGroupSync(child, childPath);
+
+    if (Result.isFailure(built)) {
+      return Result.fail(built.failure);
+    }
+
+    totalItems += built.success.components.length;
+    groups.push(built.success);
+  }
+
+  if (totalItems > MAX_OVERFLOW_MENU_ITEMS) {
+    return Result.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(MAX_OVERFLOW_MENU_ITEMS),
+        actual: Option.some(totalItems),
+        message: `OverflowMenu can contain at most ${String(MAX_OVERFLOW_MENU_ITEMS)} total MenuActionItem children across all groups; received ${String(totalItems)}.`,
+      }),
+    );
+  }
+
+  return Result.succeed({
+    type: ComponentType.enums.OverflowMenu,
+    groups,
+  });
+};
+
 const buildActionRowComponentSync = (
   node: ActionRowNode,
   path: string,
@@ -1039,7 +1332,7 @@ const buildActionRowComponentSync = (
     );
   }
 
-  const buttons: Array<ButtonComponent> = [];
+  const buttonLikes: Array<ButtonComponent | OverflowMenuComponent> = [];
   const selects: Array<ActionRowSelectComponent> = [];
 
   for (let index = 0; index < children.length; index += 1) {
@@ -1051,10 +1344,6 @@ const buildActionRowComponentSync = (
 
     const childPath = `${path}.children[${String(index)}]`;
 
-    if (isOverflowMenuNode(child)) {
-      return Result.fail(previewComponentUnsupportedError("OverflowMenu", 25, childPath));
-    }
-
     if (isButtonNode(child)) {
       const btn = buildButtonComponentSync(child, childPath);
 
@@ -1062,7 +1351,15 @@ const buildActionRowComponentSync = (
         return Result.fail(btn.failure);
       }
 
-      buttons.push(btn.success);
+      buttonLikes.push(btn.success);
+    } else if (isOverflowMenuNode(child)) {
+      const menu = buildOverflowMenuComponentSync(child, childPath);
+
+      if (Result.isFailure(menu)) {
+        return Result.fail(menu.failure);
+      }
+
+      buttonLikes.push(menu.success);
     } else {
       const sel = buildActionRowSelectChildSync(child, childPath);
 
@@ -1074,14 +1371,14 @@ const buildActionRowComponentSync = (
     }
   }
 
-  if (buttons.length > 0 && selects.length > 0) {
+  if (buttonLikes.length > 0 && selects.length > 0) {
     return Result.fail(
       new UiValidationError({
         code: "MIXED_ROW_CHILDREN",
         path,
         limit: Option.none(),
         actual: Option.none(),
-        message: "ActionRow cannot mix buttons and select menus.",
+        message: "ActionRow cannot mix buttons/overflow menus and select menus.",
       }),
     );
   }
@@ -1098,21 +1395,21 @@ const buildActionRowComponentSync = (
     );
   }
 
-  if (buttons.length > MAX_BUTTONS_PER_ROW) {
+  if (buttonLikes.length > MAX_BUTTONS_PER_ROW) {
     return Result.fail(
       new UiValidationError({
         code: "MAX_BUTTONS_PER_ROW",
         path,
         limit: Option.some(MAX_BUTTONS_PER_ROW),
-        actual: Option.some(buttons.length),
-        message: `ActionRow can contain at most ${String(MAX_BUTTONS_PER_ROW)} buttons.`,
+        actual: Option.some(buttonLikes.length),
+        message: `ActionRow can contain at most ${String(MAX_BUTTONS_PER_ROW)} buttons or overflow menus.`,
       }),
     );
   }
 
   return Result.succeed({
     type: ComponentType.enums.ActionRow,
-    components: buttons.length > 0 ? buttons : selects,
+    components: buttonLikes.length > 0 ? buttonLikes : selects,
   });
 };
 
@@ -1297,6 +1594,10 @@ const buildSectionAccessorySync = (
       thumb.spoiler = thumbnail.spoiler.value;
     }
 
+    if (Option.isSome(thumbnail.size)) {
+      thumb.size = THUMBNAIL_SIZES[thumbnail.size.value];
+    }
+
     return Result.succeed(thumb);
   }
 
@@ -1305,7 +1606,7 @@ const buildSectionAccessorySync = (
   }
 
   if (isOverflowMenuNode(accessory)) {
-    return Result.fail(previewComponentUnsupportedError("OverflowMenu", 25, path));
+    return buildOverflowMenuComponentSync(accessory, path);
   }
 
   if (isMessageNode(accessory)) {
@@ -1411,6 +1712,177 @@ const buildSectionComponentSync = (
   });
 };
 
+const buildCollapsibleItemChildSync = (
+  child: UiNode,
+  childPath: string,
+): Result.Result<CollapsibleItemChildComponent, UiValidationError> => {
+  if (isActionRowNode(child)) {
+    return buildActionRowComponentSync(child, childPath);
+  }
+
+  if (isTextDisplayNode(child)) {
+    return buildTextDisplayComponentSync(child, childPath);
+  }
+
+  if (isSeparatorNode(child)) {
+    return Result.succeed(buildSeparatorComponent(child));
+  }
+
+  if (isSectionNode(child)) {
+    return buildSectionComponentSync(child, childPath);
+  }
+
+  if (isMediaGalleryNode(child)) {
+    return buildMediaGalleryComponentSync(child, childPath);
+  }
+
+  if (isFileNode(child)) {
+    return Result.succeed(buildFileComponent(child));
+  }
+
+  if (isMessageNode(child)) {
+    return Result.fail(
+      new UiValidationError({
+        code: "INVALID_NESTING",
+        path: childPath,
+        limit: Option.none(),
+        actual: Option.none(),
+        message: "Message must be the root component and cannot be nested inside CollapsibleItem.",
+      }),
+    );
+  }
+
+  return Result.fail(
+    new UiValidationError({
+      code: "BUILDER_VALIDATION",
+      path: childPath,
+      limit: Option.none(),
+      actual: Option.none(),
+      message: `CollapsibleItem does not accept child component kind "${child._tag}".`,
+    }),
+  );
+};
+
+const buildCollapsibleItemSync = (
+  node: CollapsibleItemNode,
+  path: string,
+): Result.Result<CollapsibleItem, UiValidationError> => {
+  const flat = flattenFragments(node.children);
+
+  if (flat.length === 0) {
+    return Result.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(1),
+        actual: Option.some(0),
+        message: "CollapsibleItem must contain at least 1 child component.",
+      }),
+    );
+  }
+
+  const children: Array<CollapsibleItemChildComponent> = [];
+
+  for (let index = 0; index < flat.length; index += 1) {
+    const child = flat[index];
+
+    if (child === undefined) {
+      continue;
+    }
+
+    const built = buildCollapsibleItemChildSync(child, `${path}.children[${String(index)}]`);
+
+    if (Result.isFailure(built)) {
+      return Result.fail(built.failure);
+    }
+
+    children.push(built.success);
+  }
+
+  const item: Types.Mutable<CollapsibleItem> = {
+    label: node.label,
+    components: children,
+  };
+
+  if (Option.isSome(node.description)) {
+    item.description = node.description.value;
+  }
+
+  if (Option.isSome(node.expanded)) {
+    item.expanded = node.expanded.value;
+  }
+
+  return Result.succeed(item);
+};
+
+const buildCollapsibleComponentSync = (
+  node: CollapsibleNode,
+  path: string,
+): Result.Result<CollapsibleComponent, UiValidationError> => {
+  const flat = flattenFragments(node.children);
+
+  if (flat.length === 0 || flat.length > MAX_COLLAPSIBLE_ITEMS) {
+    return Result.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(flat.length === 0 ? 1 : MAX_COLLAPSIBLE_ITEMS),
+        actual: Option.some(flat.length),
+        message: `Collapsible must contain between 1 and ${String(MAX_COLLAPSIBLE_ITEMS)} CollapsibleItem children; received ${String(flat.length)}.`,
+      }),
+    );
+  }
+
+  const items: Array<CollapsibleItem> = [];
+
+  for (let index = 0; index < flat.length; index += 1) {
+    const child = flat[index];
+
+    if (child === undefined) {
+      continue;
+    }
+
+    const childPath = `${path}.children[${String(index)}]`;
+
+    if (isMessageNode(child)) {
+      return Result.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: "Message must be the root component and cannot be nested inside Collapsible.",
+        }),
+      );
+    }
+
+    if (!isCollapsibleItemNode(child)) {
+      return Result.fail(
+        new UiValidationError({
+          code: "INVALID_NESTING",
+          path: childPath,
+          limit: Option.none(),
+          actual: Option.none(),
+          message: `Collapsible only accepts CollapsibleItem children; received "${child._tag}".`,
+        }),
+      );
+    }
+
+    const built = buildCollapsibleItemSync(child, childPath);
+
+    if (Result.isFailure(built)) {
+      return Result.fail(built.failure);
+    }
+
+    items.push(built.success);
+  }
+
+  return Result.succeed({
+    type: ComponentType.enums.Collapsible,
+    items,
+  });
+};
+
 const buildContainerChildSync = (
   child: UiNode,
   childPath: string,
@@ -1452,7 +1924,7 @@ const buildContainerChildSync = (
   }
 
   if (isCollapsibleNode(child)) {
-    return Result.fail(previewComponentUnsupportedError("Collapsible", 24, childPath));
+    return buildCollapsibleComponentSync(child, childPath);
   }
 
   return Result.fail(
@@ -1551,7 +2023,7 @@ const buildTopLevelComponentSync = (
   }
 
   if (isCollapsibleNode(node)) {
-    return Result.fail(previewComponentUnsupportedError("Collapsible", 24, path));
+    return buildCollapsibleComponentSync(node, path);
   }
 
   if (isMessageNode(node)) {

@@ -204,6 +204,14 @@ export const TestInvocation = {
     });
   },
 
+  menuItem: (
+    options?: Omit<TestComponentInvocationOptions, "componentType">,
+  ): ComponentInvocationValue =>
+    TestInvocation.component({
+      ...options,
+      componentType: 26,
+    }),
+
   modal: (options?: TestModalInvocationOptions): ModalInvocationValue => {
     const normalized = decodeModalOptions(
       Option.getOrElse(Option.fromUndefinedOr(options), () => ({})),

@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { Cause, Data, Effect, Exit, Layer, Option, Schema } from "effect";
 import { InteractionCallbackType, Interaction, InteractionType } from "effecord/model/interaction";
+import { ComponentType, MenuActionItemStyle, ThumbnailSize } from "effecord/model/message";
+import { TestInvocation } from "../src/testing/index";
 import {
   Action,
   ActionKind,
@@ -23,6 +25,7 @@ import {
   CollapsibleItem,
   ColorPicker,
   Container,
+  File,
   Label,
   MenuActionItem,
   Message,
@@ -227,7 +230,7 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
     );
 
     const exit = await Effect.runPromiseExit(Ui.makeModal(modal));
-    expect(exit._tag).toBe("Failure");
+    expect(Exit.isSuccess(exit)).toBe(true);
   });
 
   it("passes oxlint with zero diagnostics on valid Collapsible, OverflowMenu, ColorPicker, and Thumbnail.size trees", async () => {
@@ -794,45 +797,174 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
     expect(result.diagnostics.some((d) => d.message.includes("same-color"))).toBe(true);
   });
 
-  it("reports explicit preview errors and V2+content conflicts at runtime for Collapsible and OverflowMenu", async () => {
-    const collapsibleExit = await Effect.runPromiseExit(
+  it("serializes Collapsible, OverflowMenu, Thumbnail.size, and ColorPicker end-to-end with effecord 0.4.0", async () => {
+    const upload = {
+      filename: "report.txt",
+      data: new Blob(["ok"]),
+    };
+
+    const serialized = await Effect.runPromise(
       Ui.make(
         <Message>
-          <Collapsible>
-            <CollapsibleItem label="Info">
-              <TextDisplay>Body</TextDisplay>
-            </CollapsibleItem>
-          </Collapsible>
-        </Message>,
-      ),
-    );
-
-    expect(Exit.isFailure(collapsibleExit)).toBe(true);
-
-    if (Exit.isFailure(collapsibleExit)) {
-      expect(String(Cause.squash(collapsibleExit.cause))).toContain("ComponentType 24");
-    }
-
-    const overflowExit = await Effect.runPromiseExit(
-      Ui.make(
-        <Message>
+          <Container accentColor={0x5865f2}>
+            <Collapsible>
+              <CollapsibleItem label="Details" description="Expand for info" expanded>
+                <Section
+                  accessory={
+                    <Thumbnail
+                      url="https://example.com/thumb.png"
+                      description="Preview"
+                      size="medium-responsive"
+                    />
+                  }
+                >
+                  <TextDisplay>Inside collapsible</TextDisplay>
+                </Section>
+                <File file={upload} />
+              </CollapsibleItem>
+            </Collapsible>
+          </Container>
           <ActionRow>
+            <Button customId={CustomId.unsafeButton("btn:ok")} label="Primary" />
             <OverflowMenu>
+              <OverflowMenuGroup label="Actions">
+                <MenuActionItem
+                  customId={CustomId.unsafeMenuItem("mi:edit")}
+                  label="Edit"
+                  description="Modify item"
+                  emoji="✏️"
+                />
+                <MenuActionItem
+                  style="danger"
+                  customId={CustomId.unsafeMenuItem("mi:delete")}
+                  label="Delete"
+                  disabled
+                />
+              </OverflowMenuGroup>
               <OverflowMenuGroup>
-                <MenuActionItem customId={CustomId.unsafeMenuItem("m:1")} label="One" />
+                <MenuActionItem url="https://example.com/docs" label="Docs" />
               </OverflowMenuGroup>
             </OverflowMenu>
           </ActionRow>
+          <Section
+            accessory={
+              <OverflowMenu>
+                <OverflowMenuGroup>
+                  <MenuActionItem
+                    customId={CustomId.unsafeMenuItem("mi:sec")}
+                    label="Section Action"
+                  />
+                </OverflowMenuGroup>
+              </OverflowMenu>
+            }
+          >
+            <TextDisplay>Section with overflow</TextDisplay>
+          </Section>
         </Message>,
       ),
     );
 
-    expect(Exit.isFailure(overflowExit)).toBe(true);
+    expect(serialized.componentsV2).toBe(true);
+    expect(serialized.files?.map((f) => f.filename)).toEqual(["report.txt"]);
+    expect(serialized.components.length).toBe(3);
 
-    if (Exit.isFailure(overflowExit)) {
-      expect(String(Cause.squash(overflowExit.cause))).toContain("ComponentType 25");
+    expect(serialized.components[0]).toMatchObject({
+      type: ComponentType.enums.Container,
+      components: [
+        {
+          type: ComponentType.enums.Collapsible,
+          items: [
+            {
+              label: "Details",
+              description: "Expand for info",
+              expanded: true,
+              components: [
+                {
+                  type: ComponentType.enums.Section,
+                  accessory: {
+                    type: ComponentType.enums.Thumbnail,
+                    size: ThumbnailSize.enums.MediumResponsive,
+                  },
+                },
+                {
+                  type: ComponentType.enums.File,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(serialized.components[1]).toMatchObject({
+      type: ComponentType.enums.ActionRow,
+      components: [
+        { type: ComponentType.enums.Button },
+        {
+          type: ComponentType.enums.OverflowMenu,
+          groups: [
+            {
+              label: "Actions",
+              components: [
+                {
+                  type: ComponentType.enums.MenuActionItem,
+                  style: MenuActionItemStyle.enums.Default,
+                  customId: "mi:edit",
+                  label: "Edit",
+                  description: "Modify item",
+                },
+                {
+                  type: ComponentType.enums.MenuActionItem,
+                  style: MenuActionItemStyle.enums.Danger,
+                  customId: "mi:delete",
+                  label: "Delete",
+                  disabled: true,
+                },
+              ],
+            },
+            {
+              components: [
+                {
+                  type: ComponentType.enums.MenuActionItem,
+                  style: MenuActionItemStyle.enums.Link,
+                  url: "https://example.com/docs",
+                  label: "Docs",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("serializes ColorPicker inside Modal Label with effecord 0.4.0", async () => {
+    const modalData = await Effect.runPromise(
+      Ui.makeModal(
+        <Modal customId={CustomId.unsafeModal("c1:theme")} title="Theme">
+          <Label label="Accent Color" description="Pick a 24-bit RGB color">
+            <ColorPicker field="accent" required default={0x5865f2} />
+          </Label>
+        </Modal>,
+      ),
+    );
+
+    expect(modalData.components.length).toBe(1);
+    const labelComp = modalData.components[0];
+    expect(labelComp?.type).toBe(ComponentType.enums.Label);
+
+    if (labelComp?.type === ComponentType.enums.Label) {
+      expect(labelComp.component.type).toBe(ComponentType.enums.ColorPicker);
+
+      if (labelComp.component.type === ComponentType.enums.ColorPicker) {
+        expect(labelComp.component.customId).toBe("accent");
+        expect(labelComp.component.required).toBe(true);
+        expect(labelComp.component.default).toBe(0x5865f2);
+      }
     }
+  });
 
+  it("enforces runtime validation for V2+content conflict, 40-cap, duplicate customIds, OverflowMenu bounds, and ColorPicker bounds", async () => {
     const v2ConflictExit = await Effect.runPromiseExit(
       Ui.make(
         <Message content="classic">
@@ -852,6 +984,173 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
     if (Exit.isFailure(v2ConflictExit)) {
       expect(String(Cause.squash(v2ConflictExit.cause))).toContain("content");
     }
+
+    const dupInAccessoryExit = await Effect.runPromiseExit(
+      Ui.make(
+        <Message>
+          <Section
+            accessory={
+              <OverflowMenu>
+                <OverflowMenuGroup>
+                  <MenuActionItem customId={CustomId.unsafeMenuItem("dup:1")} label="A" />
+                </OverflowMenuGroup>
+              </OverflowMenu>
+            }
+          >
+            <TextDisplay>One</TextDisplay>
+          </Section>
+          <ActionRow>
+            <Button customId={CustomId.unsafeButton("dup:1")} label="B" />
+          </ActionRow>
+        </Message>,
+      ),
+    );
+
+    expect(Exit.isFailure(dupInAccessoryExit)).toBe(true);
+
+    if (Exit.isFailure(dupInAccessoryExit)) {
+      expect(String(Cause.squash(dupInAccessoryExit.cause))).toContain("Duplicate custom_id");
+    }
+
+    const tooManyOverflowItemsExit = await Effect.runPromiseExit(
+      Ui.make(
+        <Message>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId={CustomId.unsafeMenuItem("o:1")} label="1" />
+                <MenuActionItem customId={CustomId.unsafeMenuItem("o:2")} label="2" />
+                <MenuActionItem customId={CustomId.unsafeMenuItem("o:3")} label="3" />
+                <MenuActionItem customId={CustomId.unsafeMenuItem("o:4")} label="4" />
+                <MenuActionItem customId={CustomId.unsafeMenuItem("o:5")} label="5" />
+              </OverflowMenuGroup>
+              <OverflowMenuGroup>
+                <MenuActionItem customId={CustomId.unsafeMenuItem("o:6")} label="6" />
+                <MenuActionItem customId={CustomId.unsafeMenuItem("o:7")} label="7" />
+                <MenuActionItem customId={CustomId.unsafeMenuItem("o:8")} label="8" />
+                <MenuActionItem customId={CustomId.unsafeMenuItem("o:9")} label="9" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+        </Message>,
+      ),
+    );
+
+    expect(Exit.isFailure(tooManyOverflowItemsExit)).toBe(true);
+
+    const over40WithSectionAccessoryExit = await Effect.runPromiseExit(
+      Ui.make(
+        <Message>
+          {[0, 1, 2, 3].map((idx) => (
+            <Section
+              accessory={
+                <OverflowMenu>
+                  <OverflowMenuGroup>
+                    {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                      <MenuActionItem
+                        customId={CustomId.unsafeMenuItem(`s:${String(idx)}:${String(i)}`)}
+                        label={`Item ${String(i)}`}
+                      />
+                    ))}
+                  </OverflowMenuGroup>
+                </OverflowMenu>
+              }
+            >
+              <TextDisplay>{`Section ${String(idx)}`}</TextDisplay>
+            </Section>
+          ))}
+        </Message>,
+      ),
+    );
+
+    expect(Exit.isFailure(over40WithSectionAccessoryExit)).toBe(true);
+
+    if (Exit.isFailure(over40WithSectionAccessoryExit)) {
+      expect(String(Cause.squash(over40WithSectionAccessoryExit.cause))).toContain("40");
+    }
+
+    const badColorExit = await Effect.runPromiseExit(
+      Ui.makeModal(
+        <Modal customId={CustomId.unsafeModal("c1:bad-color")} title="Bad">
+          <Label label="Color">
+            <ColorPicker field="c" default={0x1000000} />
+          </Label>
+        </Modal>,
+      ),
+    );
+
+    expect(Exit.isFailure(badColorExit)).toBe(true);
+
+    if (Exit.isFailure(badColorExit)) {
+      expect(String(Cause.squash(badColorExit.cause))).toContain("0xffffff");
+    }
+  });
+
+  it("extracts ModalField.colorPicker values from ModalSubmitInteraction via effecord 0.4.0", async () => {
+    const received: Array<{ readonly primary: number; readonly secondary: Option.Option<number> }> =
+      [];
+
+    const themeModal = Action.modal({
+      id: "theme-colors",
+      fields: {
+        primary: ModalField.colorPicker(),
+        secondary: ModalField.colorPicker({ required: false }),
+      },
+      ackPolicy: "Immediate",
+      handler: ({ fields }) =>
+        Effect.gen(function* () {
+          const initial = yield* InitialResponder;
+          received.push({ primary: fields.primary, secondary: fields.secondary });
+
+          yield* initial.reply(`primary=${String(fields.primary)}`);
+        }),
+    });
+
+    const modalCustomId = await Effect.runPromise(themeModal.customId([]));
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [themeModal],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
+
+    const modalInteraction = Schema.decodeSync(Interaction)({
+      id: "100000000000000201",
+      application_id: "200000000000000099",
+      type: InteractionType.enums.ModalSubmit,
+      token: "test-color-modal-token",
+      version: 1,
+      data: {
+        custom_id: String(modalCustomId),
+        components: [
+          {
+            type: 18,
+            component: {
+              type: 28,
+              custom_id: "primary",
+              value: 0x5865f2,
+            },
+          },
+          {
+            type: 18,
+            component: {
+              type: 28,
+              custom_id: "secondary",
+              value: null,
+            },
+          },
+        ],
+      },
+    });
+
+    const res = await Effect.runPromise(dispatcher.dispatch(modalInteraction));
+    expect(res.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+    expect(received.length).toBe(1);
+    expect(received[0]?.primary).toBe(0x5865f2);
+    expect(Option.isNone(received[0]?.secondary ?? Option.some(0))).toBe(true);
   });
 
   it("supports Action.menuItem with MenuItemCustomId branding, Action.link, and componentType 26 dispatch", async () => {
@@ -975,21 +1274,16 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
       },
       data: {
         custom_id: String(id),
-        component_type: 2,
+        component_type: 26,
       },
     });
-
-    if (menuItemInteraction.type === InteractionType.enums.MessageComponent) {
-      Object.defineProperty(menuItemInteraction.data, "componentType", {
-        value: 26,
-        enumerable: true,
-        configurable: true,
-      });
-    }
 
     const okResult = await Effect.runPromise(dispatcher.dispatch(menuItemInteraction));
     expect(okResult.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
     expect(handled).toEqual(["doc-42"]);
+
+    const testInv = TestInvocation.menuItem({ customId: String(id) });
+    expect(testInv.interaction.data.componentType).toBe(26);
   });
 
   it("flags text limit overflows on Effecord v2 new component builder helpers", async () => {

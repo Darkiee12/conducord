@@ -234,9 +234,13 @@ const extractSingleModalField = (
             : Effect.succeed(false),
       });
     case "colorPicker":
-      return descriptor.required
-        ? Effect.fail(missingModalFieldError(routeKey, key, "colorPicker"))
-        : Effect.succeedNone;
+      return Option.match(modalFields.getColor(key), {
+        onSome: (val) => Effect.succeed(descriptor.required ? val : Option.some(val)),
+        onNone: () =>
+          descriptor.required
+            ? Effect.fail(missingModalFieldError(routeKey, key, "colorPicker"))
+            : Effect.succeedNone,
+      });
   }
 };
 

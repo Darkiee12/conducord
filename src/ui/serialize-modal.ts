@@ -6,6 +6,7 @@ import {
   type CheckboxComponent,
   type CheckboxGroupComponent,
   type CheckboxGroupOption,
+  type ColorPickerComponent,
   type FileUploadComponent,
   type LabelChildComponent,
   type LabelComponent,
@@ -822,17 +823,42 @@ const serializeModalControlSync = (
 
       return Result.succeed(component);
     },
-    ColorPicker: () =>
-      Result.fail(
-        new UiValidationError({
-          code: "BUILDER_VALIDATION",
-          path,
-          limit: Option.none(),
-          actual: Option.none(),
-          message:
-            "ColorPicker serialization requires an Effecord release supporting ComponentType 28 (Color Picker).",
-        }),
-      ),
+    ColorPicker: (picker) => {
+      const dupError = recordModalCustomIdSync(picker.field, seen, path);
+
+      if (dupError !== undefined) {
+        return Result.fail(dupError);
+      }
+
+      const component: Types.Mutable<ColorPickerComponent> = {
+        type: ComponentType.enums.ColorPicker,
+        customId: picker.field,
+      };
+
+      if (Option.isSome(picker.required)) {
+        component.required = picker.required.value;
+      }
+
+      if (Option.isSome(picker.default)) {
+        const value = picker.default.value;
+
+        if (!Number.isInteger(value) || value < 0 || value > 0xffffff) {
+          return Result.fail(
+            new UiValidationError({
+              code: "BUILDER_VALIDATION",
+              path: `${path}.default`,
+              limit: Option.some(0xffffff),
+              actual: Option.some(value),
+              message: `ColorPicker default must be an integer between 0 and 0xffffff (16777215); received ${String(value)}.`,
+            }),
+          );
+        }
+
+        component.default = value;
+      }
+
+      return Result.succeed(component);
+    },
   });
 
 const serializeModalLabelSync = (
@@ -864,7 +890,7 @@ const serializeModalLabelSync = (
         limit: Option.none(),
         actual: Option.none(),
         message:
-          "Label only accepts modal control children (ShortInput, ParagraphInput, Modal*Select, FileUpload, Checkbox, CheckboxGroup, RadioGroup).",
+          "Label only accepts modal control children (ShortInput, ParagraphInput, Modal*Select, FileUpload, Checkbox, CheckboxGroup, RadioGroup, ColorPicker).",
       }),
     );
   }

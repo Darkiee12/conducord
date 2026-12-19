@@ -208,7 +208,7 @@
     "prepublishOnly": "bun run validate"
   },
   "dependencies": {
-    "effecord": "^0.3.0"
+    "effecord": "^0.4.0"
   },
   "devDependencies": {
     "@effect/tsgo": "^0.76.0",
