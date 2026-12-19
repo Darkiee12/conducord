@@ -3,8 +3,19 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { Data, Effect, Option, Schema } from "effect";
-import { CustomId, ModalField } from "../src/index";
+import { Cause, Data, Effect, Layer, Option, Schema } from "effect";
+import { InteractionCallbackType, Interaction, InteractionType } from "effecord/model/interaction";
+import {
+  Action,
+  ActionKind,
+  Conducord,
+  CustomId,
+  InitialResponder,
+  InteractionDispatcher,
+  ModalField,
+  StaleInteractionError,
+  type MenuItemCustomId,
+} from "../src/index";
 import {
   ActionRow,
   Button,
@@ -547,5 +558,180 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
     expect(codes).toContain("conducord(no-duplicate-static-custom-id)");
     expect(codes).toContain("conducord(valid-text-slot)");
     expect(codes).toContain("conducord(text-limits)");
+  });
+
+  it("supports Action.menuItem with MenuItemCustomId branding, Action.link, and componentType 26 dispatch", async () => {
+    const handled: Array<string> = [];
+
+    const editItem = Action.menuItem({
+      id: "menu-edit",
+      params: [Schema.String],
+      ackPolicy: "Immediate",
+      handler: ({ params }) =>
+        Effect.gen(function* () {
+          const initial = yield* InitialResponder;
+          handled.push(params[0]);
+
+          yield* initial.reply(`edited:${params[0]}`);
+        }),
+    });
+
+    expect(ActionKind.$is("MenuItem")(editItem.actionKind)).toBe(true);
+
+    const id: MenuItemCustomId = await Effect.runPromise(editItem.customId(["doc-42"]));
+    expect(String(id)).toBe("c1:menu-edit:doc-42");
+
+    const bound = Action.bindPath(editItem, "actions/menu-edit");
+    const link = Action.link<typeof bound>("actions/menu-edit", "fallback-hash");
+    const linkedId: MenuItemCustomId = link("doc-99");
+    expect(String(linkedId)).toBe("c1:menu-edit:doc-99");
+
+    const menuNode = <MenuActionItem customId={linkedId} label="Edit" />;
+    expect(menuNode._tag).toBe("MenuActionItem");
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [editItem],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    const staleErrors: Array<StaleInteractionError> = [];
+
+    const dispatcher = InteractionDispatcher.make(app.registry, {
+      onError: ({ cause }) => {
+        const err = Cause.squash(cause);
+
+        if (err instanceof StaleInteractionError) {
+          staleErrors.push(err);
+        }
+
+        return { content: "stale" };
+      },
+    });
+
+    const baseButtonInteraction = Schema.decodeSync(Interaction)({
+      id: "100000000000000099",
+      application_id: "200000000000000099",
+      type: InteractionType.enums.MessageComponent,
+      token: "test-menu-item-token",
+      version: 1,
+      message: {
+        id: "400000000000000099",
+        channel_id: "500000000000000099",
+        author: {
+          id: "600000000000000099",
+          username: "conducord-bot",
+          discriminator: "0",
+          global_name: null,
+          avatar: null,
+        },
+        content: "",
+        timestamp: "2026-12-19T00:00:00.000Z",
+        edited_timestamp: null,
+        tts: false,
+        mention_everyone: false,
+        mentions: [],
+        mention_roles: [],
+        attachments: [],
+        embeds: [],
+        pinned: false,
+        type: 0,
+      },
+      data: {
+        custom_id: String(id),
+        component_type: 2,
+      },
+    });
+
+    const wrongTypeRes = await Effect.runPromise(dispatcher.dispatch(baseButtonInteraction));
+    expect(wrongTypeRes.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+    expect(staleErrors.length).toBe(1);
+    expect(staleErrors[0]?.expected).toBe("menu-item");
+    expect(staleErrors[0]?.actual).toBe("componentType:2");
+    expect(handled).toEqual([]);
+
+    const menuItemInteraction = Schema.decodeSync(Interaction)({
+      id: "100000000000000100",
+      application_id: "200000000000000099",
+      type: InteractionType.enums.MessageComponent,
+      token: "test-menu-item-token-26",
+      version: 1,
+      message: {
+        id: "400000000000000099",
+        channel_id: "500000000000000099",
+        author: {
+          id: "600000000000000099",
+          username: "conducord-bot",
+          discriminator: "0",
+          global_name: null,
+          avatar: null,
+        },
+        content: "",
+        timestamp: "2026-12-19T00:00:00.000Z",
+        edited_timestamp: null,
+        tts: false,
+        mention_everyone: false,
+        mentions: [],
+        mention_roles: [],
+        attachments: [],
+        embeds: [],
+        pinned: false,
+        type: 0,
+      },
+      data: {
+        custom_id: String(id),
+        component_type: 2,
+      },
+    });
+
+    if (menuItemInteraction.type === InteractionType.enums.MessageComponent) {
+      Object.defineProperty(menuItemInteraction.data, "componentType", {
+        value: 26,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+
+    const okResult = await Effect.runPromise(dispatcher.dispatch(menuItemInteraction));
+    expect(okResult.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+    expect(handled).toEqual(["doc-42"]);
+  });
+
+  it("flags text limit overflows on Effecord v2 new component builder helpers", async () => {
+    const result = await lintFixture(`
+      import {
+        collapsibleItem,
+        collapsibleItemOf,
+        colorPicker,
+        dangerMenuActionItem,
+        defaultMenuActionItem,
+        linkMenuActionItem,
+        overflowMenuGroup,
+      } from "effecord/builders";
+
+      export const badHelpers = () => [
+        defaultMenuActionItem({ label: "a".repeat(81), customId: "b".repeat(101) }),
+        dangerMenuActionItem({ label: "ok", customId: "ok", description: "d".repeat(101) }),
+        linkMenuActionItem({ label: "ok", url: "https://example.com/" + "u".repeat(500) }),
+        overflowMenuGroup({ label: "g".repeat(81), items: [] }),
+        collapsibleItem({ label: "c".repeat(101), description: "e".repeat(101), components: [] }),
+        collapsibleItemOf("f".repeat(101), [], { description: "h".repeat(101) }),
+        colorPicker({ customId: "k".repeat(101) }),
+      ];
+    `);
+
+    expect(result.exitCode).toBe(1);
+    const messages = result.diagnostics.map((d) => d.message);
+    expect(messages.some((m) => m.includes("defaultMenuActionItem label"))).toBe(true);
+    expect(messages.some((m) => m.includes("defaultMenuActionItem customId"))).toBe(true);
+    expect(messages.some((m) => m.includes("dangerMenuActionItem description"))).toBe(true);
+    expect(messages.some((m) => m.includes("linkMenuActionItem url"))).toBe(true);
+    expect(messages.some((m) => m.includes("overflowMenuGroup label"))).toBe(true);
+    expect(messages.some((m) => m.includes("collapsibleItem label"))).toBe(true);
+    expect(messages.some((m) => m.includes("collapsibleItem description"))).toBe(true);
+    expect(messages.some((m) => m.includes("collapsibleItemOf label"))).toBe(true);
+    expect(messages.some((m) => m.includes("collapsibleItemOf description"))).toBe(true);
+    expect(messages.some((m) => m.includes("colorPicker customId"))).toBe(true);
   });
 });

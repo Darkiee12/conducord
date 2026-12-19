@@ -89,6 +89,16 @@ const EFFECORD_HELPER_NAMES = [
   "checkbox",
   "label",
   "textDisplay",
+  "menuActionItem",
+  "defaultMenuActionItem",
+  "dangerMenuActionItem",
+  "linkMenuActionItem",
+  "overflowMenuGroup",
+  "overflowMenuGroupOf",
+  "collapsibleItem",
+  "collapsibleItemOf",
+  "colorPicker",
+  "colorPickerOf",
 ] as const;
 
 type EffecordHelperName = (typeof EFFECORD_HELPER_NAMES)[number];
@@ -176,6 +186,25 @@ const CUSTOM_ID_ONLY_HELPER_NAMES: ReadonlySet<EffecordHelperName> = new Set([
   "checkboxGroup",
   "checkboxGroupOf",
   "checkbox",
+  "colorPicker",
+  "colorPickerOf",
+]);
+
+const MENU_ACTION_ITEM_HELPER_NAMES: ReadonlySet<EffecordHelperName> = new Set([
+  "menuActionItem",
+  "defaultMenuActionItem",
+  "dangerMenuActionItem",
+  "linkMenuActionItem",
+]);
+
+const OVERFLOW_MENU_GROUP_HELPER_NAMES: ReadonlySet<EffecordHelperName> = new Set([
+  "overflowMenuGroup",
+  "overflowMenuGroupOf",
+]);
+
+const COLLAPSIBLE_ITEM_HELPER_NAMES: ReadonlySet<EffecordHelperName> = new Set([
+  "collapsibleItem",
+  "collapsibleItemOf",
 ]);
 
 interface EffecordImportTracker {
@@ -1531,6 +1560,46 @@ const inspectLabelHelper = (
   }
 };
 
+const inspectCollapsibleItemHelper = (
+  out: Array<TextLimitDiagnostic>,
+  helper: EffecordHelperName,
+  args: ReadonlyArray<ESTree.Expression | ESTree.SpreadElement>,
+  first: ESTree.Expression,
+): void => {
+  if (first.type === "ObjectExpression") {
+    checkObjectPropLimit(out, first, "label", `${helper} label`, MAX_COLLAPSIBLE_ITEM_LABEL);
+    checkObjectPropLimit(
+      out,
+      first,
+      "description",
+      `${helper} description`,
+      MAX_COLLAPSIBLE_ITEM_DESCRIPTION,
+    );
+
+    return;
+  }
+
+  checkLimit(
+    out,
+    first,
+    `${helper} label`,
+    extractMinStringLength(first),
+    MAX_COLLAPSIBLE_ITEM_LABEL,
+  );
+
+  const third = getExprArg(args, 2);
+
+  if (third !== undefined && third.type === "ObjectExpression") {
+    checkObjectPropLimit(
+      out,
+      third,
+      "description",
+      `${helper} description`,
+      MAX_COLLAPSIBLE_ITEM_DESCRIPTION,
+    );
+  }
+};
+
 const inspectEffecordHelperCall = (
   out: Array<TextLimitDiagnostic>,
   helper: EffecordHelperName,
@@ -1585,6 +1654,33 @@ const inspectEffecordHelperCall = (
 
   if (CUSTOM_ID_ONLY_HELPER_NAMES.has(helper) && first.type === "ObjectExpression") {
     checkObjectPropLimit(out, first, "customId", `${helper} customId`, MAX_CUSTOM_ID);
+
+    return;
+  }
+
+  if (MENU_ACTION_ITEM_HELPER_NAMES.has(helper) && first.type === "ObjectExpression") {
+    checkObjectPropLimit(out, first, "label", `${helper} label`, MAX_MENU_ACTION_ITEM_LABEL);
+    checkObjectPropLimit(out, first, "customId", `${helper} customId`, MAX_CUSTOM_ID);
+    checkObjectPropLimit(
+      out,
+      first,
+      "description",
+      `${helper} description`,
+      MAX_MENU_ACTION_ITEM_DESCRIPTION,
+    );
+    checkObjectPropLimit(out, first, "url", `${helper} url`, MAX_MENU_ACTION_ITEM_URL);
+
+    return;
+  }
+
+  if (OVERFLOW_MENU_GROUP_HELPER_NAMES.has(helper) && first.type === "ObjectExpression") {
+    checkObjectPropLimit(out, first, "label", `${helper} label`, MAX_OVERFLOW_MENU_GROUP_LABEL);
+
+    return;
+  }
+
+  if (COLLAPSIBLE_ITEM_HELPER_NAMES.has(helper)) {
+    inspectCollapsibleItemHelper(out, helper, args, first);
 
     return;
   }

@@ -43,6 +43,7 @@ import {
   encodeCustomId,
   hashRoutePathSync,
   type ButtonCustomId,
+  type MenuItemCustomId,
   type ModalCustomId,
   type SelectCustomId,
   type SelectKind,
@@ -72,6 +73,7 @@ export type InferActionParams<Params extends ReadonlyArray<ActionParamCodec<Acti
 
 export type ActionKind = Data.TaggedEnum<{
   readonly Button: {};
+  readonly MenuItem: {};
   readonly Modal: {};
   readonly Select: { readonly kind: SelectKind };
 }>;
@@ -111,6 +113,14 @@ export type ComponentInvocationValue = Extract<
 export type ModalInvocationValue = Extract<Invocation, { readonly _tag: "ModalInvocation" }>;
 
 export interface ButtonActionHandlerContext<
+  Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
+> {
+  readonly interaction: MessageComponentInteraction;
+  readonly invocation: ComponentInvocationValue;
+  readonly params: InferActionParams<Params>;
+}
+
+export interface MenuItemActionHandlerContext<
   Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
 > {
   readonly interaction: MessageComponentInteraction;
@@ -188,6 +198,7 @@ export const selectKindComponentType = (kind: SelectKind): 3 | 5 | 6 | 7 | 8 =>
 export const actionKindLabel = (actionKind: ActionKind): string =>
   Match.valueTags(actionKind, {
     Button: () => "button",
+    MenuItem: () => "menu-item",
     Modal: () => "modal",
     Select: ({ kind }) => `select:${kind}`,
   });
@@ -336,6 +347,20 @@ export interface ButtonActionMakeOptions<
   readonly handler: (context: ButtonActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
 }
 
+export interface MenuItemActionMakeOptions<
+  Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
+  Policy extends AckPolicy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  Mws extends MiddlewareInput<MwE, MwR>,
+  E,
+  R,
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
+  readonly handler: (context: MenuItemActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
+}
+
 export interface SelectActionMakeOptions<
   Kind extends SelectKind,
   Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
@@ -394,6 +419,7 @@ const explicitActionRouteKeys = new Map<string, string>();
 const boundActionParamEncoders = new Map<string, ActionParamEncoder>();
 
 type AnyActionCustomIdBrand = ButtonCustomId &
+  MenuItemCustomId &
   ModalCustomId &
   SelectCustomId<"string"> &
   SelectCustomId<"user"> &
@@ -612,6 +638,157 @@ function makeButtonAction<
   > = {
     kind: "ActionRoute",
     actionKind: ActionKind.Button(),
+    id,
+    routePath,
+    resolveAckPolicy,
+    preAckMiddleware: partitioned.preAck,
+    postAckMiddleware: partitioned.postAck,
+    routeKey,
+    customId,
+    execute,
+  };
+
+  actionPathStates.set(route, pathState);
+
+  return route;
+}
+
+const isComponentType = (componentType: number | "unknown", expected: number): boolean =>
+  componentType === expected;
+
+function makeMenuItemAction<
+  const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>> = readonly [],
+  Policy extends AckPolicy = "DeferUpdate",
+  AckE = never,
+  AckR = never,
+  MwE = unknown,
+  MwR = unknown,
+  const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+  E = never,
+  R = never,
+>(
+  config: MenuItemActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+): ActionRouteDefinition<
+  E | AckE | MiddlewareInputError<Mws>,
+  Exclude<
+    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
+    ResponderRequirementsFor<Policy>
+  >,
+  InferActionParams<Params>,
+  Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
+  MenuItemCustomId
+>;
+function makeMenuItemAction<
+  const Params extends ReadonlyArray<ActionParamCodec<ActionParamValue>>,
+  Policy extends AckPolicy,
+  AckE,
+  AckR,
+  MwE,
+  MwR,
+  const Mws extends MiddlewareInput<MwE, MwR>,
+  E,
+  R,
+>(
+  config: MenuItemActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+): ActionRouteDefinition<
+  E | AckE | MwE,
+  Exclude<R | MwR, AllResponders>,
+  InferActionParams<Params>,
+  AckR,
+  MenuItemCustomId
+> {
+  const id = Option.fromUndefinedOr(config.id);
+  const routePath = config.routePath ?? config.id ?? "action/menu-item/anonymous";
+
+  const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
+    Option.fromUndefinedOr(config.ackPolicy),
+    "DeferUpdate",
+  );
+
+  const paramCodecs = Option.fromUndefinedOr(config.params);
+
+  const middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> = resolveMiddlewareList(
+    config.middleware,
+  );
+
+  const partitioned = partitionMiddlewareByPhase(middleware);
+
+  const pathState: ActionPathState = {
+    current: routePath,
+    cachedPath: undefined,
+    cachedKey: undefined,
+    isExplicit: config.routePath !== undefined || config.id !== undefined,
+    explicitId: id,
+    encodeParams: (params) => encodeRawActionParams(paramCodecs, params),
+  };
+
+  const routeKey = makeActionRouteKey(id, pathState);
+
+  const customId = (
+    params: InferActionParams<Params>,
+  ): Effect.Effect<MenuItemCustomId, CustomIdOverflowError | CustomIdDecodeError> =>
+    Effect.gen(function* () {
+      const resolvedKey = yield* routeKey;
+      const encodedParams = yield* encodeActionParams<Params>(paramCodecs, params);
+      const raw = yield* encodeCustomId(resolvedKey, encodedParams);
+
+      return CustomId.unsafeMenuItem(raw);
+    });
+
+  const execute = (
+    invocation: Invocation,
+    rawParams: ReadonlyArray<string>,
+    responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
+  ): Effect.Effect<
+    void,
+    E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,
+    Exclude<R | MwR, AllResponders>
+  > => {
+    const terminal = Effect.gen(function* () {
+      if (
+        !Invocation.$is("ComponentInvocation")(invocation) ||
+        !isComponentType(invocation.interaction.data.componentType, 26)
+      ) {
+        return yield* new StaleInteractionError({
+          routeKey: invocation.routeKey,
+          expected: "menu-item",
+          actual: invocation._tag,
+          reason: "Expected menu action item component interaction.",
+        });
+      }
+
+      const decoded = yield* decodeActionParams<Params>(paramCodecs, rawParams);
+
+      return yield* config.handler({
+        interaction: invocation.interaction,
+        invocation,
+        params: decoded,
+      });
+    });
+
+    if (partitioned.postAck.length === 0) {
+      return provideResponders(terminal, responders);
+    }
+
+    return provideResponders(
+      runMiddlewareChain<
+        Invocation,
+        E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,
+        R | MwR
+      >(partitioned.postAck, invocation, terminal),
+      responders,
+    );
+  };
+
+  const route: ActionRouteDefinition<
+    E | AckE | MwE,
+    Exclude<R | MwR, AllResponders>,
+    InferActionParams<Params>,
+    AckR,
+    MenuItemCustomId
+  > = {
+    kind: "ActionRoute",
+    actionKind: ActionKind.MenuItem(),
     id,
     routePath,
     resolveAckPolicy,
@@ -943,6 +1120,7 @@ function makeModalAction<
 
 export const Action = {
   button: makeButtonAction,
+  menuItem: makeMenuItemAction,
   select: makeSelectAction,
   modal: makeModalAction,
   bindPath: bindActionPath,

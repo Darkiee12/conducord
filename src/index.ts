@@ -17,6 +17,7 @@ export {
   type ActionParamValue,
   type ActionRouteDefinition,
   type ButtonActionHandlerContext,
+  type MenuItemActionHandlerContext,
   type ModalActionHandlerContext,
   type ModalActionRouteDefinition,
   type ModalFieldDescriptor,

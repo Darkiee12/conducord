@@ -122,11 +122,11 @@ yield* InitialResponder.replyUi(
 
 ### Collapsibles, Overflow Menus & Thumbnail Sizes (Preview)
 
-Conducord's JSX runtime and `conducord/lint` rules already support Discord's newer Components v2 primitives (runtime wire serialization and `Action.menuItem` dispatch will activate once `effecord` ships the corresponding wire schemas):
+Conducord's JSX runtime, `Action.menuItem` router (`component_type: 26`), and `conducord/lint` rules already support Discord's newer Components v2 primitives (runtime wire serialization activates once `effecord` publishes the corresponding wire schemas):
 
 - `<Thumbnail url description? spoiler? size?: "large-responsive" | "large" | "medium-responsive" | "medium" | "small" />`
 - `<Collapsible>` (top-level or inside `<Container>`, never nested inside another `<Collapsible>`): wraps 1–10 `<CollapsibleItem label description? expanded?>` items containing `ActionRow`, `Section`, `TextDisplay`, `MediaGallery`, `File`, or `Separator`.
-- `<OverflowMenu>` (inside `<ActionRow>` sharing the 5-item cap with `<Button>`, or as `Section.accessory`): wraps 1–8 `<OverflowMenuGroup label?>` groups containing 1–8 total `<MenuActionItem>`s (`customId: MenuItemCustomId` with `style?: "default" | "danger"`, or `url` with `style?: "link"`).
+- `<OverflowMenu>` (inside `<ActionRow>` sharing the 5-item cap with `<Button>`, or as `Section.accessory`): wraps 1–8 `<OverflowMenuGroup label?>` groups containing 1–8 total `<MenuActionItem>`s (`customId: MenuItemCustomId` from `Action.menuItem` / `ActionLinks` with `style?: "default" | "danger"`, or `url` with `style?: "link"`).
 
 ```tsx
 import { CustomId } from "conducord";
