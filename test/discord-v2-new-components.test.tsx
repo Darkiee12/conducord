@@ -1069,6 +1069,69 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
       expect(String(Cause.squash(over40WithSectionAccessoryExit.cause))).toContain("40");
     }
 
+    const exact40WithWrappersExit = await Effect.runPromiseExit(
+      Ui.make(
+        <Message>
+          <Collapsible>
+            <CollapsibleItem label="Group A">
+              <ActionRow>
+                <OverflowMenu>
+                  <OverflowMenuGroup label="A1">
+                    {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                      <MenuActionItem
+                        customId={CustomId.unsafeMenuItem(`ex40:a1:${String(i)}`)}
+                        label={`A1-${String(i)}`}
+                      />
+                    ))}
+                  </OverflowMenuGroup>
+                </OverflowMenu>
+              </ActionRow>
+              <ActionRow>
+                <OverflowMenu>
+                  <OverflowMenuGroup label="A2">
+                    {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                      <MenuActionItem
+                        customId={CustomId.unsafeMenuItem(`ex40:a2:${String(i)}`)}
+                        label={`A2-${String(i)}`}
+                      />
+                    ))}
+                  </OverflowMenuGroup>
+                </OverflowMenu>
+              </ActionRow>
+            </CollapsibleItem>
+            <CollapsibleItem label="Group B">
+              <ActionRow>
+                <OverflowMenu>
+                  <OverflowMenuGroup label="B1">
+                    {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                      <MenuActionItem
+                        customId={CustomId.unsafeMenuItem(`ex40:b1:${String(i)}`)}
+                        label={`B1-${String(i)}`}
+                      />
+                    ))}
+                  </OverflowMenuGroup>
+                </OverflowMenu>
+              </ActionRow>
+              <ActionRow>
+                <OverflowMenu>
+                  <OverflowMenuGroup label="B2">
+                    {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+                      <MenuActionItem
+                        customId={CustomId.unsafeMenuItem(`ex40:b2:${String(i)}`)}
+                        label={`B2-${String(i)}`}
+                      />
+                    ))}
+                  </OverflowMenuGroup>
+                </OverflowMenu>
+              </ActionRow>
+            </CollapsibleItem>
+          </Collapsible>
+        </Message>,
+      ),
+    );
+
+    expect(Exit.isSuccess(exact40WithWrappersExit)).toBe(true);
+
     const badColorExit = await Effect.runPromiseExit(
       Ui.makeModal(
         <Modal customId={CustomId.unsafeModal("c1:bad-color")} title="Bad">
@@ -1115,42 +1178,80 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
       }),
     );
 
-    const dispatcher = InteractionDispatcher.make(app.registry);
+    const staleErrors: Array<StaleInteractionError> = [];
 
-    const modalInteraction = Schema.decodeSync(Interaction)({
-      id: "100000000000000201",
-      application_id: "200000000000000099",
-      type: InteractionType.enums.ModalSubmit,
-      token: "test-color-modal-token",
-      version: 1,
-      data: {
-        custom_id: String(modalCustomId),
-        components: [
-          {
-            type: 18,
-            component: {
-              type: 28,
-              custom_id: "primary",
-              value: 0x5865f2,
-            },
-          },
-          {
-            type: 18,
-            component: {
-              type: 28,
-              custom_id: "secondary",
-              value: null,
-            },
-          },
-        ],
+    const dispatcher = InteractionDispatcher.make(app.registry, {
+      onError: ({ cause }) => {
+        const err = Cause.squash(cause);
+
+        if (err instanceof StaleInteractionError) {
+          staleErrors.push(err);
+        }
+
+        return { content: "stale" };
       },
     });
 
-    const res = await Effect.runPromise(dispatcher.dispatch(modalInteraction));
+    const makeColorModalInteraction = (
+      id: string,
+      primaryValue: number | null,
+      secondaryValue: number | null,
+    ) =>
+      Schema.decodeSync(Interaction)({
+        id,
+        application_id: "200000000000000099",
+        type: InteractionType.enums.ModalSubmit,
+        token: `test-color-modal-token-${id}`,
+        version: 1,
+        data: {
+          custom_id: String(modalCustomId),
+          components: [
+            {
+              type: 18,
+              component: {
+                type: 28,
+                custom_id: "primary",
+                value: primaryValue,
+              },
+            },
+            {
+              type: 18,
+              component: {
+                type: 28,
+                custom_id: "secondary",
+                value: secondaryValue,
+              },
+            },
+          ],
+        },
+      });
+
+    const res = await Effect.runPromise(
+      dispatcher.dispatch(makeColorModalInteraction("100000000000000201", 0x5865f2, null)),
+    );
+
     expect(res.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
     expect(received.length).toBe(1);
     expect(received[0]?.primary).toBe(0x5865f2);
     expect(Option.isNone(received[0]?.secondary ?? Option.some(0))).toBe(true);
+
+    const resBoth = await Effect.runPromise(
+      dispatcher.dispatch(makeColorModalInteraction("100000000000000202", 0x00ff00, 0x123456)),
+    );
+
+    expect(resBoth.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+    expect(received.length).toBe(2);
+    expect(received[1]?.primary).toBe(0x00ff00);
+    expect(Option.isSome(received[1]?.secondary ?? Option.none())).toBe(true);
+    expect(Option.getOrUndefined(received[1]?.secondary ?? Option.none())).toBe(0x123456);
+
+    const resMissingRequired = await Effect.runPromise(
+      dispatcher.dispatch(makeColorModalInteraction("100000000000000203", null, null)),
+    );
+
+    expect(resMissingRequired.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+    expect(received.length).toBe(2);
+    expect(staleErrors.length).toBe(1);
   });
 
   it("supports Action.menuItem with MenuItemCustomId branding, Action.link, and componentType 26 dispatch", async () => {
@@ -1302,9 +1403,9 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
         defaultMenuActionItem({ label: "a".repeat(81), customId: "b".repeat(101) }),
         dangerMenuActionItem({ label: "ok", customId: "ok", description: "d".repeat(101) }),
         linkMenuActionItem({ label: "ok", url: "https://example.com/" + "u".repeat(500) }),
-        overflowMenuGroup({ label: "g".repeat(81), items: [] }),
+        overflowMenuGroup({ label: "g".repeat(81), components: [] }),
         collapsibleItem({ label: "c".repeat(101), description: "e".repeat(101), components: [] }),
-        collapsibleItemOf("f".repeat(101), [], { description: "h".repeat(101) }),
+        collapsibleItemOf({ label: "f".repeat(101), components: [], description: "h".repeat(101) }),
         colorPicker({ customId: "k".repeat(101) }),
       ];
     `);
