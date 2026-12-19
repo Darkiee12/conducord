@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { Cause, Data, Effect, Layer, Option, Schema } from "effect";
+import { Cause, Data, Effect, Exit, Layer, Option, Schema } from "effect";
 import { InteractionCallbackType, Interaction, InteractionType } from "effecord/model/interaction";
 import {
   Action,
@@ -458,20 +458,6 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
         </ActionRow>
       );
 
-      export const exactly40WithWrappers = () => (
-        <Message>
-          <Collapsible>
-            {Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])}
-            <CollapsibleItem label="1">
-              <TextDisplay>1</TextDisplay>
-              <TextDisplay>2</TextDisplay>
-              <TextDisplay>3</TextDisplay>
-              <TextDisplay>4</TextDisplay>
-              <TextDisplay>5</TextDisplay>
-            </CollapsibleItem>
-          </Collapsible>
-        </Message>
-      );
     `);
 
     expect(result.exitCode).toBe(1);
@@ -481,6 +467,253 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
       true,
     );
     expect(messages.some((m) => m.includes("OverflowMenu items allows at most 8"))).toBe(true);
+
+    const exact40 = await lintFixture(`
+      import {
+        ActionRow,
+        Collapsible,
+        CollapsibleItem,
+        MenuActionItem,
+        Message,
+        OverflowMenu,
+        OverflowMenuGroup,
+        TextDisplay,
+      } from "conducord/ui";
+
+      const row = (prefix: string) => (
+        <ActionRow>
+          <OverflowMenu>
+            <OverflowMenuGroup label="G1">
+              <MenuActionItem customId={prefix + "1"} label="1" />
+              <MenuActionItem customId={prefix + "2"} label="2" />
+              <MenuActionItem customId={prefix + "3"} label="3" />
+              <MenuActionItem customId={prefix + "4"} label="4" />
+            </OverflowMenuGroup>
+            <OverflowMenuGroup label="G2">
+              <MenuActionItem customId={prefix + "5"} label="5" />
+              <MenuActionItem customId={prefix + "6"} label="6" />
+              <MenuActionItem customId={prefix + "7"} label="7" />
+              <MenuActionItem customId={prefix + "8"} label="8" />
+            </OverflowMenuGroup>
+          </OverflowMenu>
+        </ActionRow>
+      );
+
+      export const exact40Tree = () => (
+        <Message>
+          <Collapsible>
+            <CollapsibleItem label="One">
+              <TextDisplay>1</TextDisplay>
+              <TextDisplay>2</TextDisplay>
+              <TextDisplay>3</TextDisplay>
+              <TextDisplay>4</TextDisplay>
+              <TextDisplay>5</TextDisplay>
+              <TextDisplay>6</TextDisplay>
+              <TextDisplay>7</TextDisplay>
+              <TextDisplay>8</TextDisplay>
+              <TextDisplay>9</TextDisplay>
+              <TextDisplay>10</TextDisplay>
+              <TextDisplay>11</TextDisplay>
+              <TextDisplay>12</TextDisplay>
+              <TextDisplay>13</TextDisplay>
+              <TextDisplay>14</TextDisplay>
+              <TextDisplay>15</TextDisplay>
+              <TextDisplay>16</TextDisplay>
+              <TextDisplay>17</TextDisplay>
+              <TextDisplay>18</TextDisplay>
+              <TextDisplay>19</TextDisplay>
+              <TextDisplay>20</TextDisplay>
+              <TextDisplay>21</TextDisplay>
+              <TextDisplay>22</TextDisplay>
+              <TextDisplay>23</TextDisplay>
+              <TextDisplay>24</TextDisplay>
+              <TextDisplay>25</TextDisplay>
+              <TextDisplay>26</TextDisplay>
+              <TextDisplay>27</TextDisplay>
+              <TextDisplay>28</TextDisplay>
+              <TextDisplay>29</TextDisplay>
+            </CollapsibleItem>
+          </Collapsible>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup label="G1">
+                <MenuActionItem customId="m1" label="1" />
+                <MenuActionItem customId="m2" label="2" />
+                <MenuActionItem customId="m3" label="3" />
+                <MenuActionItem customId="m4" label="4" />
+              </OverflowMenuGroup>
+              <OverflowMenuGroup label="G2">
+                <MenuActionItem customId="m5" label="5" />
+                <MenuActionItem customId="m6" label="6" />
+                <MenuActionItem customId="m7" label="7" />
+                <MenuActionItem customId="m8" label="8" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+        </Message>
+      );
+
+      export const sixRowsWithOverflowMenu = () => (
+        <Message>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="r0" label="More" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="r1" label="More" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="r2" label="More" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="r3" label="More" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="r4" label="More" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="r5" label="More" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+        </Message>
+      );
+
+      export const unusedHelper = row;
+    `);
+
+    expect(exact40.exitCode).toBe(0);
+    expect(exact40.diagnostics).toEqual([]);
+
+    const over40WithMenuItems = await lintFixture(`
+      import {
+        ActionRow,
+        ColorPicker,
+        Label,
+        MenuActionItem,
+        Message,
+        Modal,
+        OverflowMenu,
+        OverflowMenuGroup,
+      } from "conducord/ui";
+
+      export const fiftyViaActionRowsOnly = () => (
+        <Message>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="a1" label="1" />
+                <MenuActionItem customId="a2" label="2" />
+                <MenuActionItem customId="a3" label="3" />
+                <MenuActionItem customId="a4" label="4" />
+                <MenuActionItem customId="a5" label="5" />
+                <MenuActionItem customId="a6" label="6" />
+                <MenuActionItem customId="a7" label="7" />
+                <MenuActionItem customId="a8" label="8" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="b1" label="1" />
+                <MenuActionItem customId="b2" label="2" />
+                <MenuActionItem customId="b3" label="3" />
+                <MenuActionItem customId="b4" label="4" />
+                <MenuActionItem customId="b5" label="5" />
+                <MenuActionItem customId="b6" label="6" />
+                <MenuActionItem customId="b7" label="7" />
+                <MenuActionItem customId="b8" label="8" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="c1" label="1" />
+                <MenuActionItem customId="c2" label="2" />
+                <MenuActionItem customId="c3" label="3" />
+                <MenuActionItem customId="c4" label="4" />
+                <MenuActionItem customId="c5" label="5" />
+                <MenuActionItem customId="c6" label="6" />
+                <MenuActionItem customId="c7" label="7" />
+                <MenuActionItem customId="c8" label="8" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="d1" label="1" />
+                <MenuActionItem customId="d2" label="2" />
+                <MenuActionItem customId="d3" label="3" />
+                <MenuActionItem customId="d4" label="4" />
+                <MenuActionItem customId="d5" label="5" />
+                <MenuActionItem customId="d6" label="6" />
+                <MenuActionItem customId="d7" label="7" />
+                <MenuActionItem customId="d8" label="8" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId="e1" label="1" />
+                <MenuActionItem customId="e2" label="2" />
+                <MenuActionItem customId="e3" label="3" />
+                <MenuActionItem customId="e4" label="4" />
+                <MenuActionItem customId="e5" label="5" />
+                <MenuActionItem customId="e6" label="6" />
+                <MenuActionItem customId="e7" label="7" />
+                <MenuActionItem customId="e8" label="8" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+        </Message>
+      );
+
+      export const badColorDefaults = () => (
+        <Modal customId="bad-colors" title="Colors">
+          <Label label="Negative">
+            <ColorPicker field="c1" default={-1} />
+          </Label>
+          <Label label="TooHigh">
+            <ColorPicker field="c2" default={0x1000000} />
+          </Label>
+          <Label label="Float">
+            <ColorPicker field="c3" default={1.5} />
+          </Label>
+        </Modal>
+      );
+    `);
+
+    expect(over40WithMenuItems.exitCode).toBe(1);
+    const overMessages = over40WithMenuItems.diagnostics.map((d) => d.message);
+    expect(overMessages.some((m) => m.includes("at most 40"))).toBe(true);
+    expect(overMessages.some((m) => m.includes("received -1"))).toBe(true);
+    expect(overMessages.some((m) => m.includes("received 16777216"))).toBe(true);
+    expect(overMessages.some((m) => m.includes("received 1.5"))).toBe(true);
   });
 
   it("flags duplicate static customIds, formatted plain-text slots, and text limit overflows", async () => {
@@ -558,6 +791,67 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
     expect(codes).toContain("conducord(no-duplicate-static-custom-id)");
     expect(codes).toContain("conducord(valid-text-slot)");
     expect(codes).toContain("conducord(text-limits)");
+    expect(result.diagnostics.some((d) => d.message.includes("same-color"))).toBe(true);
+  });
+
+  it("reports explicit preview errors and V2+content conflicts at runtime for Collapsible and OverflowMenu", async () => {
+    const collapsibleExit = await Effect.runPromiseExit(
+      Ui.make(
+        <Message>
+          <Collapsible>
+            <CollapsibleItem label="Info">
+              <TextDisplay>Body</TextDisplay>
+            </CollapsibleItem>
+          </Collapsible>
+        </Message>,
+      ),
+    );
+
+    expect(Exit.isFailure(collapsibleExit)).toBe(true);
+
+    if (Exit.isFailure(collapsibleExit)) {
+      expect(String(Cause.squash(collapsibleExit.cause))).toContain("ComponentType 24");
+    }
+
+    const overflowExit = await Effect.runPromiseExit(
+      Ui.make(
+        <Message>
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId={CustomId.unsafeMenuItem("m:1")} label="One" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+        </Message>,
+      ),
+    );
+
+    expect(Exit.isFailure(overflowExit)).toBe(true);
+
+    if (Exit.isFailure(overflowExit)) {
+      expect(String(Cause.squash(overflowExit.cause))).toContain("ComponentType 25");
+    }
+
+    const v2ConflictExit = await Effect.runPromiseExit(
+      Ui.make(
+        <Message content="classic">
+          <ActionRow>
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId={CustomId.unsafeMenuItem("m:2")} label="Two" />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+        </Message>,
+      ),
+    );
+
+    expect(Exit.isFailure(v2ConflictExit)).toBe(true);
+
+    if (Exit.isFailure(v2ConflictExit)) {
+      expect(String(Cause.squash(v2ConflictExit.cause))).toContain("content");
+    }
   });
 
   it("supports Action.menuItem with MenuItemCustomId branding, Action.link, and componentType 26 dispatch", async () => {

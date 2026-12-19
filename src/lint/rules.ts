@@ -35,7 +35,6 @@ import {
   STATIC_CUSTOM_ID_COMPONENTS,
   STRING_SELECT_CHILDREN,
   TEXT_SLOT_ALLOWED_CHILDREN,
-  V2_COMPONENTS,
   type ConducordUiComponentName,
 } from "#ui/grammar";
 import {
@@ -47,6 +46,7 @@ import {
   findAttribute,
   hasDefinedProp,
   isTransparentFragment,
+  isV2TopLevelElement,
   recordImportDeclaration,
   resolveJsxElementName,
   unwrapExpression,
@@ -503,10 +503,10 @@ const countTopLevelElement = (
   }
 
   if (component === "ActionRow") {
-    return { rows: 1, hasV2: false };
+    return { rows: 1, hasV2: isV2TopLevelElement(tracker, node, component) };
   }
 
-  if (component !== undefined && V2_COMPONENTS.has(component)) {
+  if (isV2TopLevelElement(tracker, node, component)) {
     return { rows: 0, hasV2: true };
   }
 
@@ -661,13 +661,8 @@ export const noV2WithContentRule: CreateRule = Rule.define({
 
           const children = collectDirectConducordChildren(tracker, node.children);
 
-          const hasV2 = children.some(
-            (child) =>
-              V2_COMPONENTS.has(child.component) ||
-              (child.component === "ActionRow" &&
-                collectDirectConducordChildren(tracker, child.node.children).some(
-                  (rowChild) => rowChild.component === "OverflowMenu",
-                )),
+          const hasV2 = children.some((child) =>
+            isV2TopLevelElement(tracker, child.node, child.component),
           );
 
           if (!hasV2) {

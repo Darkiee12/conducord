@@ -12,7 +12,6 @@ import {
   CONTAINER_CHILDREN,
   ENTITY_SELECT_COMPONENTS,
   MODAL_CHILDREN,
-  V2_COMPONENTS,
   type ConducordUiComponentName,
 } from "#ui/grammar";
 import {
@@ -23,6 +22,7 @@ import {
   extractStaticValueKeyExpr,
   findAttribute,
   hasDefinedProp,
+  isV2TopLevelElement,
   recordImportDeclaration,
   resolveJsxElementName,
   unwrapExpression,
@@ -91,30 +91,39 @@ const isIgnorableLiteral = (expr: ESTree.Expression): boolean =>
 const isUndefinedIdentifier = (expr: ESTree.Expression): boolean =>
   expr.type === "Identifier" && expr.name === "undefined";
 
-type ElementMatcher = (component: ConducordUiComponentName) => boolean;
+type ElementMatcher = (component: ConducordUiComponentName, node: ESTree.JSXElement) => boolean;
+
+const FRAGMENT_ONLY_TRANSPARENT_TAGS: ReadonlySet<ConducordUiComponentName> = new Set(["Fragment"]);
+
+const OVERFLOW_MENU_TRANSPARENT_TAGS: ReadonlySet<ConducordUiComponentName> = new Set([
+  "Fragment",
+  "OverflowMenuGroup",
+]);
 
 const countMatchingElement = (
   tracker: ConducordImportTracker,
   node: ESTree.JSXElement,
   matches: ElementMatcher,
+  transparentTags: ReadonlySet<ConducordUiComponentName>,
 ): CountInterval => {
   const component = resolveJsxElementName(tracker, node);
 
-  if (component === "Fragment") {
-    return countMatchingChildren(tracker, node.children, matches);
+  if (component !== undefined && transparentTags.has(component)) {
+    return countMatchingChildren(tracker, node.children, matches, transparentTags);
   }
 
   if (component === undefined) {
     return WRAPPER_INTERVAL;
   }
 
-  return matches(component) ? ONE_INTERVAL : ZERO_INTERVAL;
+  return matches(component, node) ? ONE_INTERVAL : ZERO_INTERVAL;
 };
 
 const countMatchingArray = (
   tracker: ConducordImportTracker,
   arrayExpr: ESTree.ArrayExpression,
   matches: ElementMatcher,
+  transparentTags: ReadonlySet<ConducordUiComponentName>,
 ): CountInterval => {
   let acc = ZERO_INTERVAL;
 
@@ -126,7 +135,7 @@ const countMatchingArray = (
     if (elem.type === "SpreadElement") {
       acc = sumIntervals(acc, DYNAMIC_INTERVAL);
     } else {
-      acc = sumIntervals(acc, countMatchingExpression(tracker, elem, matches));
+      acc = sumIntervals(acc, countMatchingExpression(tracker, elem, matches, transparentTags));
     }
   }
 
@@ -137,6 +146,7 @@ const countMatchingExpression = (
   tracker: ConducordImportTracker,
   expr: ESTree.Expression,
   matches: ElementMatcher,
+  transparentTags: ReadonlySet<ConducordUiComponentName>,
 ): CountInterval => {
   const unwrapped = unwrapExpression(expr);
 
@@ -145,32 +155,34 @@ const countMatchingExpression = (
   }
 
   if (unwrapped.type === "JSXElement") {
-    return countMatchingElement(tracker, unwrapped, matches);
+    return countMatchingElement(tracker, unwrapped, matches, transparentTags);
   }
 
   if (unwrapped.type === "JSXFragment") {
-    return countMatchingChildren(tracker, unwrapped.children, matches);
+    return countMatchingChildren(tracker, unwrapped.children, matches, transparentTags);
   }
 
   if (unwrapped.type === "ArrayExpression") {
-    return countMatchingArray(tracker, unwrapped, matches);
+    return countMatchingArray(tracker, unwrapped, matches, transparentTags);
   }
 
   if (unwrapped.type === "LogicalExpression") {
     if (unwrapped.operator === "&&") {
-      return optionalInterval(countMatchingExpression(tracker, unwrapped.right, matches));
+      return optionalInterval(
+        countMatchingExpression(tracker, unwrapped.right, matches, transparentTags),
+      );
     }
 
     return unionIntervals(
-      countMatchingExpression(tracker, unwrapped.left, matches),
-      countMatchingExpression(tracker, unwrapped.right, matches),
+      countMatchingExpression(tracker, unwrapped.left, matches, transparentTags),
+      countMatchingExpression(tracker, unwrapped.right, matches, transparentTags),
     );
   }
 
   if (unwrapped.type === "ConditionalExpression") {
     return unionIntervals(
-      countMatchingExpression(tracker, unwrapped.consequent, matches),
-      countMatchingExpression(tracker, unwrapped.alternate, matches),
+      countMatchingExpression(tracker, unwrapped.consequent, matches, transparentTags),
+      countMatchingExpression(tracker, unwrapped.alternate, matches, transparentTags),
     );
   }
 
@@ -181,21 +193,28 @@ const countMatchingChildren = (
   tracker: ConducordImportTracker,
   children: ReadonlyArray<ESTree.JSXChild>,
   matches: ElementMatcher,
+  transparentTags: ReadonlySet<ConducordUiComponentName> = FRAGMENT_ONLY_TRANSPARENT_TAGS,
 ): CountInterval => {
   let acc = ZERO_INTERVAL;
 
   for (const child of children) {
     if (child.type === "JSXElement") {
-      acc = sumIntervals(acc, countMatchingElement(tracker, child, matches));
+      acc = sumIntervals(acc, countMatchingElement(tracker, child, matches, transparentTags));
     } else if (child.type === "JSXFragment") {
-      acc = sumIntervals(acc, countMatchingChildren(tracker, child.children, matches));
+      acc = sumIntervals(
+        acc,
+        countMatchingChildren(tracker, child.children, matches, transparentTags),
+      );
     } else if (child.type === "JSXSpreadChild") {
       acc = sumIntervals(acc, DYNAMIC_INTERVAL);
     } else if (
       child.type === "JSXExpressionContainer" &&
       child.expression.type !== "JSXEmptyExpression"
     ) {
-      acc = sumIntervals(acc, countMatchingExpression(tracker, child.expression, matches));
+      acc = sumIntervals(
+        acc,
+        countMatchingExpression(tracker, child.expression, matches, transparentTags),
+      );
     }
   }
 
@@ -568,7 +587,9 @@ const checkMessageBounds = (
     out.push(pollDiag);
   }
 
-  const v2Markers = countMatchingChildren(tracker, node.children, (tag) => V2_COMPONENTS.has(tag));
+  const v2Markers = countMatchingChildren(tracker, node.children, (tag, childNode) =>
+    isV2TopLevelElement(tracker, childNode, tag),
+  );
 
   if (v2Markers.max > 0 || v2Markers.isDynamic) {
     const total = countV2Children(tracker, node.children);
@@ -998,109 +1019,57 @@ const checkChoiceOptionIntegrity = (
   return out;
 };
 
-const countOverflowMenuItemElement = (
-  tracker: ConducordImportTracker,
+const MAX_DISCORD_COLOR = 0xffffff;
+
+const extractStaticNumberExpr = (rawExpr: ESTree.Expression): number | undefined => {
+  const expr = unwrapExpression(rawExpr);
+
+  if (expr.type === "Literal" && typeof expr.value === "number") {
+    return expr.value;
+  }
+
+  if (
+    expr.type === "UnaryExpression" &&
+    (expr.operator === "-" || expr.operator === "+") &&
+    expr.argument.type === "Literal" &&
+    typeof expr.argument.value === "number"
+  ) {
+    return expr.operator === "-" ? -expr.argument.value : expr.argument.value;
+  }
+
+  return undefined;
+};
+
+const checkColorPickerDefaultBounds = (
   node: ESTree.JSXElement,
-): CountInterval => {
-  const component = resolveJsxElementName(tracker, node);
+): ReadonlyArray<BoundsDiagnostic> => {
+  const attr = findAttribute(node, "default");
 
-  if (component === "Fragment" || component === "OverflowMenuGroup") {
-    return countOverflowMenuItemChildren(tracker, node.children);
+  if (
+    attr === undefined ||
+    attr.value === null ||
+    attr.value.type !== "JSXExpressionContainer" ||
+    attr.value.expression.type === "JSXEmptyExpression"
+  ) {
+    return [];
   }
 
-  if (component === undefined) {
-    return WRAPPER_INTERVAL;
+  const value = extractStaticNumberExpr(attr.value.expression);
+
+  if (value === undefined) {
+    return [];
   }
 
-  return component === "MenuActionItem" ? ONE_INTERVAL : ZERO_INTERVAL;
-};
-
-const countOverflowMenuItemArray = (
-  tracker: ConducordImportTracker,
-  arrayExpr: ESTree.ArrayExpression,
-): CountInterval => {
-  let acc = ZERO_INTERVAL;
-
-  for (const elem of arrayExpr.elements) {
-    if (elem === null) {
-      continue;
-    }
-
-    if (elem.type === "SpreadElement") {
-      acc = sumIntervals(acc, DYNAMIC_INTERVAL);
-    } else {
-      acc = sumIntervals(acc, countOverflowMenuItemExpression(tracker, elem));
-    }
+  if (!Number.isInteger(value) || value < 0 || value > MAX_DISCORD_COLOR) {
+    return [
+      {
+        kind: "error",
+        message: `ColorPicker default must be an integer between 0 and 0xffffff (16777215); received ${String(value)}.`,
+      },
+    ];
   }
 
-  return acc;
-};
-
-const countOverflowMenuItemExpression = (
-  tracker: ConducordImportTracker,
-  expr: ESTree.Expression,
-): CountInterval => {
-  const unwrapped = unwrapExpression(expr);
-
-  if (isIgnorableLiteral(unwrapped) || isUndefinedIdentifier(unwrapped)) {
-    return ZERO_INTERVAL;
-  }
-
-  if (unwrapped.type === "JSXElement") {
-    return countOverflowMenuItemElement(tracker, unwrapped);
-  }
-
-  if (unwrapped.type === "JSXFragment") {
-    return countOverflowMenuItemChildren(tracker, unwrapped.children);
-  }
-
-  if (unwrapped.type === "ArrayExpression") {
-    return countOverflowMenuItemArray(tracker, unwrapped);
-  }
-
-  if (unwrapped.type === "LogicalExpression") {
-    if (unwrapped.operator === "&&") {
-      return optionalInterval(countOverflowMenuItemExpression(tracker, unwrapped.right));
-    }
-
-    return unionIntervals(
-      countOverflowMenuItemExpression(tracker, unwrapped.left),
-      countOverflowMenuItemExpression(tracker, unwrapped.right),
-    );
-  }
-
-  if (unwrapped.type === "ConditionalExpression") {
-    return unionIntervals(
-      countOverflowMenuItemExpression(tracker, unwrapped.consequent),
-      countOverflowMenuItemExpression(tracker, unwrapped.alternate),
-    );
-  }
-
-  return DYNAMIC_INTERVAL;
-};
-
-const countOverflowMenuItemChildren = (
-  tracker: ConducordImportTracker,
-  children: ReadonlyArray<ESTree.JSXChild>,
-): CountInterval => {
-  let acc = ZERO_INTERVAL;
-
-  for (const child of children) {
-    if (child.type === "JSXElement") {
-      acc = sumIntervals(acc, countOverflowMenuItemElement(tracker, child));
-    } else if (child.type === "JSXFragment") {
-      acc = sumIntervals(acc, countOverflowMenuItemChildren(tracker, child.children));
-    } else if (child.type === "JSXSpreadChild") {
-      acc = sumIntervals(acc, DYNAMIC_INTERVAL);
-    } else if (
-      child.type === "JSXExpressionContainer" &&
-      child.expression.type !== "JSXEmptyExpression"
-    ) {
-      acc = sumIntervals(acc, countOverflowMenuItemExpression(tracker, child.expression));
-    }
-  }
-
-  return acc;
+  return [];
 };
 
 const checkOverflowMenuBounds = (
@@ -1122,7 +1091,13 @@ const checkOverflowMenuBounds = (
   }
 
   if (groups.max > 0 || groups.isDynamic || groups.hasWrapper) {
-    const totalItems = countOverflowMenuItemChildren(tracker, node.children);
+    const totalItems = countMatchingChildren(
+      tracker,
+      node.children,
+      (tag) => tag === "MenuActionItem",
+      OVERFLOW_MENU_TRANSPARENT_TAGS,
+    );
+
     const itemsDiag = evaluateBounds("OverflowMenu items", totalItems, 1, 8);
 
     if (itemsDiag !== undefined) {
@@ -1266,6 +1241,10 @@ const collectNodeBoundsDiagnostics = (
       1,
       8,
     );
+  }
+
+  if (component === "ColorPicker") {
+    return checkColorPickerDefaultBounds(node);
   }
 
   if (component === "Modal") {
