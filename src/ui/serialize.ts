@@ -80,7 +80,11 @@ import {
 import { serializeEmbedNode, serializeEmbedNodesSync } from "#ui/serialize-embed";
 import { serializeModalNode } from "#ui/serialize-modal";
 import { serializePollNode } from "#ui/serialize-poll";
-import { buildCollapsibleComponentSync, buildOverflowMenuComponentSync } from "#ui/serialize-v2";
+import {
+  buildCollapsibleComponentSync,
+  buildOverflowMenuComponentSync,
+  flattenFragments,
+} from "#ui/serialize-v2";
 
 const MAX_CLASSIC_ACTION_ROWS = 5;
 const MAX_BUTTONS_PER_ROW = 5;
@@ -141,7 +145,6 @@ export interface EditWebhookMessageResult {
   readonly files: ReadonlyArray<UploadFile>;
 }
 
-const isFragmentNode = UiNode.$is("Fragment");
 const isButtonNode = UiNode.$is("Button");
 const isMessageNode = UiNode.$is("Message");
 const isModalNode = UiNode.$is("Modal");
@@ -176,44 +179,6 @@ const isInteractiveButton = ButtonKind.$is("Interactive");
 const isLinkButton = ButtonKind.$is("Link");
 const isInteractiveMenuActionItem = MenuActionItemKind.$is("Interactive");
 const isUnicodeEmoji = UiEmoji.$is("Unicode");
-
-const appendFlattenedFragments = (nodes: ReadonlyArray<UiNode>, out: Array<UiNode>): void => {
-  for (let i = 0; i < nodes.length; i += 1) {
-    const node = nodes[i];
-
-    if (node === undefined) {
-      continue;
-    }
-
-    if (isFragmentNode(node)) {
-      appendFlattenedFragments(node.children, out);
-    } else {
-      out.push(node);
-    }
-  }
-};
-
-const flattenFragments = (nodes: ReadonlyArray<UiNode>): ReadonlyArray<UiNode> => {
-  let hasFragment = false;
-
-  for (let i = 0; i < nodes.length; i += 1) {
-    const node = nodes[i];
-
-    if (node !== undefined && isFragmentNode(node)) {
-      hasFragment = true;
-      break;
-    }
-  }
-
-  if (!hasFragment) {
-    return nodes;
-  }
-
-  const result: Array<UiNode> = [];
-  appendFlattenedFragments(nodes, result);
-
-  return result;
-};
 
 const isV2Node = (node: UiNode): boolean =>
   isContainerNode(node) ||

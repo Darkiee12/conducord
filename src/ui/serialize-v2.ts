@@ -62,7 +62,7 @@ const appendFlattenedFragments = (nodes: ReadonlyArray<UiNode>, out: Array<UiNod
   }
 };
 
-const flattenFragments = (nodes: ReadonlyArray<UiNode>): ReadonlyArray<UiNode> => {
+export const flattenFragments = (nodes: ReadonlyArray<UiNode>): ReadonlyArray<UiNode> => {
   let hasFragment = false;
 
   for (let i = 0; i < nodes.length; i += 1) {

@@ -160,7 +160,7 @@ const lintFixture = (source: string): Promise<LintRunResult> =>
     ),
   );
 
-describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)", () => {
+describe("Discord v2 new components (JSX AST, serialization, routing, modals, and Oxlint)", () => {
   it("constructs AST nodes for Collapsible, OverflowMenu, MenuActionItem, Thumbnail.size, and ColorPicker", async () => {
     const thumb = <Thumbnail url="https://example.com/a.png" size="medium" />;
     expect(thumb._tag).toBe("SubNode");
@@ -1033,10 +1033,17 @@ describe("Discord v2 new components (Phase A: JSX AST, branded IDs, and Oxlint)"
             </OverflowMenu>
           </ActionRow>
         </Message>,
+        { skipComponentValidation: true },
       ),
     );
 
     expect(Exit.isFailure(tooManyOverflowItemsExit)).toBe(true);
+
+    if (Exit.isFailure(tooManyOverflowItemsExit)) {
+      expect(String(Cause.squash(tooManyOverflowItemsExit.cause))).toContain(
+        "at most 8 total MenuActionItem",
+      );
+    }
 
     const over40WithSectionAccessoryExit = await Effect.runPromiseExit(
       Ui.make(
