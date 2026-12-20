@@ -1,4 +1,11 @@
 import { Predicate, Schema, SchemaTransformation } from "effect";
+import {
+  ActivityEntitlementType,
+  ActivityLayoutMode,
+  ActivityOrientationLockState,
+  ActivitySkuType,
+  ActivityThermalState,
+} from "./constants.ts";
 
 export const ActivityClientIdSchema = Schema.NonEmptyString.pipe(Schema.brand("ActivityClientId"));
 
@@ -126,47 +133,47 @@ export const ActivityChannelTypeSchema = makeExtensibleEnumSchema(Schema.Finite,
 export type ActivityChannelType = typeof ActivityChannelTypeSchema.Type;
 
 export const ActivityEntitlementTypeSchema = makeExtensibleEnumSchema(Schema.Finite, {
-  purchase: 1,
-  premiumSubscription: 2,
-  developerGift: 3,
-  testModePurchase: 4,
-  freePurchase: 5,
-  userGift: 6,
-  premiumPurchase: 7,
-  applicationSubscription: 8,
-  freeStaffPurchase: 9,
-  questReward: 10,
-  fractionalRedemption: 11,
-  virtualCurrencyRedemption: 12,
-  guildPowerup: 16,
+  purchase: ActivityEntitlementType.Purchase,
+  premiumSubscription: ActivityEntitlementType.PremiumSubscription,
+  developerGift: ActivityEntitlementType.DeveloperGift,
+  testModePurchase: ActivityEntitlementType.TestModePurchase,
+  freePurchase: ActivityEntitlementType.FreePurchase,
+  userGift: ActivityEntitlementType.UserGift,
+  premiumPurchase: ActivityEntitlementType.PremiumPurchase,
+  applicationSubscription: ActivityEntitlementType.ApplicationSubscription,
+  freeStaffPurchase: ActivityEntitlementType.FreeStaffPurchase,
+  questReward: ActivityEntitlementType.QuestReward,
+  fractionalRedemption: ActivityEntitlementType.FractionalRedemption,
+  virtualCurrencyRedemption: ActivityEntitlementType.VirtualCurrencyRedemption,
+  guildPowerup: ActivityEntitlementType.GuildPowerup,
 } as const);
 
 export type ActivityEntitlementTypeValue = typeof ActivityEntitlementTypeSchema.Type;
 
 export const ActivitySkuTypeSchema = makeExtensibleEnumSchema(Schema.Finite, {
-  application: 1,
-  dlc: 2,
-  consumable: 3,
-  bundle: 4,
-  subscription: 5,
-  subscriptionGroup: 6,
+  application: ActivitySkuType.Application,
+  dlc: ActivitySkuType.Dlc,
+  consumable: ActivitySkuType.Consumable,
+  bundle: ActivitySkuType.Bundle,
+  subscription: ActivitySkuType.Subscription,
+  subscriptionGroup: ActivitySkuType.SubscriptionGroup,
 } as const);
 
 export type ActivitySkuTypeValue = typeof ActivitySkuTypeSchema.Type;
 
 export const ActivityLayoutModeSchema = makeExtensibleEnumSchema(Schema.Finite, {
-  focused: 0,
-  pip: 1,
-  grid: 2,
+  focused: ActivityLayoutMode.Focused,
+  pip: ActivityLayoutMode.Pip,
+  grid: ActivityLayoutMode.Grid,
 } as const);
 
 export type ActivityLayoutModeValue = typeof ActivityLayoutModeSchema.Type;
 
 export const ActivityThermalStateSchema = makeExtensibleEnumSchema(Schema.Finite, {
-  nominal: 0,
-  fair: 1,
-  serious: 2,
-  critical: 3,
+  nominal: ActivityThermalState.Nominal,
+  fair: ActivityThermalState.Fair,
+  serious: ActivityThermalState.Serious,
+  critical: ActivityThermalState.Critical,
 } as const);
 
 export type ActivityThermalStateValue = typeof ActivityThermalStateSchema.Type;
@@ -178,19 +185,18 @@ export const ActivityContextPlatformSchema = makeExtensibleEnumSchema(Schema.Str
 
 export type ActivityContextPlatform = typeof ActivityContextPlatformSchema.Type;
 
-export const ActivityOrientationLockValueSchema = makeExtensibleEnumSchema(Schema.Finite, {
-  unlocked: 1,
-  portrait: 2,
-  landscape: 3,
-} as const);
+const OUTBOUND_ORIENTATION_WIRE = {
+  unlocked: ActivityOrientationLockState.Unlocked,
+  portrait: ActivityOrientationLockState.Portrait,
+  landscape: ActivityOrientationLockState.Landscape,
+} as const;
+
+export const ActivityOrientationLockValueSchema = makeExtensibleEnumSchema(
+  Schema.Finite,
+  OUTBOUND_ORIENTATION_WIRE,
+);
 
 export type ActivityOrientationLockValue = typeof ActivityOrientationLockValueSchema.Type;
-
-const OUTBOUND_ORIENTATION_WIRE = {
-  unlocked: 1,
-  portrait: 2,
-  landscape: 3,
-} as const;
 
 export const OutboundOrientationLockStateSchema = Schema.Literals([1, 2, 3]).pipe(
   Schema.decodeTo(

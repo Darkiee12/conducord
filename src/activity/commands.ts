@@ -257,25 +257,12 @@ export interface OpenExternalLinkInput {
 }
 
 export const openExternalLink = (input: OpenExternalLinkInput, options?: ActivitySendOptions) =>
-  Effect.gen(function* () {
-    const transport = yield* ActivityTransport;
-    const raw = yield* transport.send("OPEN_EXTERNAL_LINK", { url: input.url }, options);
-
-    if (raw === undefined || raw === null) {
-      return { opened: Option.none<boolean>() };
-    }
-
-    return yield* Schema.decodeEffect(OpenExternalLinkResponseSchema)(raw).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ActivityDecodeError({
-            command: "OPEN_EXTERNAL_LINK",
-            message: 'Failed to decode response for Activity command "OPEN_EXTERNAL_LINK".',
-            cause,
-          }),
-      ),
-    );
-  });
+  sendAndDecodeOption(
+    "OPEN_EXTERNAL_LINK",
+    OpenExternalLinkResponseSchema,
+    { url: input.url },
+    options,
+  ).pipe(Effect.map(Option.getOrElse(() => ({ opened: Option.none<boolean>() }))));
 
 export const openInviteDialog = (options?: ActivitySendOptions) =>
   sendVoid("OPEN_INVITE_DIALOG", undefined, options);

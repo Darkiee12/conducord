@@ -68,13 +68,6 @@ export const ActivityThermalState = {
 
 export type ActivityThermalState = (typeof ActivityThermalState)[keyof typeof ActivityThermalState];
 
-export const ActivityJoinIntent = {
-  Play: 0,
-  Spectate: 1,
-} as const;
-
-export type ActivityJoinIntent = (typeof ActivityJoinIntent)[keyof typeof ActivityJoinIntent];
-
 export const ActivityEntitlementType = {
   Purchase: 1,
   PremiumSubscription: 2,

@@ -785,4 +785,191 @@ describe("conducord/activity", () => {
     const resolved = resolveRpcServerSource(hostWindow);
     expect(Option.getOrUndefined(resolved)?.[0]).toBe(throwingParent);
   });
+
+  it("enforces post-close send/subscribe guards, idempotent close(), UNSUBSCRIBE suppression, and lazy memory send", async () => {
+    const fake = makeFakeHost();
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const subFiber = yield* Effect.forkChild(
+            Activity.events.layoutModeUpdate.pipe(Stream.take(1), Stream.runCollect),
+          );
+
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const subMsg = fake.posted.find(
+            (entry) =>
+              entry.message[0] === ActivityOpcode.Frame && entry.message[1].cmd === "SUBSCRIBE",
+          );
+
+          expect(subMsg).toBeDefined();
+
+          if (subMsg !== undefined && subMsg.message[0] === ActivityOpcode.Frame) {
+            fake.dispatchMessage("https://discord.com", [
+              ActivityOpcode.Frame,
+              {
+                cmd: "SUBSCRIBE",
+                evt: null,
+                nonce: subMsg.message[1].nonce ?? null,
+                data: { evt: "ACTIVITY_LAYOUT_MODE_UPDATE" },
+              },
+            ]);
+          }
+
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          yield* Activity.close();
+          yield* Activity.close();
+
+          const closeFrames = fake.posted.filter(
+            (entry) => entry.message[0] === ActivityOpcode.Close,
+          );
+
+          expect(closeFrames).toHaveLength(1);
+
+          const countAfterClose = fake.posted.length;
+          const sendErr = yield* Effect.flip(Activity.openInviteDialog());
+          expect(sendErr).toBeInstanceOf(ActivityCloseError);
+          expect(fake.posted.length).toBe(countAfterClose);
+
+          const subErr = yield* Effect.flip(
+            Activity.subscribe("READY", Schema.Unknown).pipe(Stream.runCollect),
+          );
+
+          expect(subErr).toBeInstanceOf(ActivityCloseError);
+
+          yield* Fiber.join(subFiber);
+
+          const unsubFrames = fake.posted.filter(
+            (entry) =>
+              entry.message[0] === ActivityOpcode.Frame && entry.message[1].cmd === "UNSUBSCRIBE",
+          );
+
+          expect(unsubFrames).toHaveLength(0);
+        }).pipe(
+          Effect.provide(
+            ActivityTransport.live({
+              clientId: "1234567890",
+              hostWindow: fake.hostWindow,
+            }),
+          ),
+        ),
+      ),
+    );
+
+    const memory = ActivityTransport.memory({
+      handlers: {
+        OPEN_INVITE_DIALOG: () => Effect.succeed(null),
+      },
+    });
+
+    const lazyEffect = Activity.openInviteDialog().pipe(Effect.provide(memory.layer));
+    expect(memory.sentCommands()).toHaveLength(0);
+
+    await Effect.runPromise(lazyEffect);
+    await Effect.runPromise(lazyEffect);
+    expect(memory.sentCommands()).toHaveLength(2);
+  });
+
+  it("single-flights concurrent SUBSCRIBE calls and rolls back all waiters when SUBSCRIBE fails", async () => {
+    const fake = makeFakeHost();
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fiberA = yield* Effect.forkChild(
+            Effect.flip(Activity.events.layoutModeUpdate.pipe(Stream.take(1), Stream.runCollect)),
+          );
+
+          const fiberB = yield* Effect.forkChild(
+            Effect.flip(Activity.events.layoutModeUpdate.pipe(Stream.take(1), Stream.runCollect)),
+          );
+
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const firstSubFrames = fake.posted.filter(
+            (entry) =>
+              entry.message[0] === ActivityOpcode.Frame && entry.message[1].cmd === "SUBSCRIBE",
+          );
+
+          expect(firstSubFrames).toHaveLength(1);
+
+          const firstSub = firstSubFrames[0];
+
+          if (firstSub !== undefined && firstSub.message[0] === ActivityOpcode.Frame) {
+            fake.dispatchMessage("https://discord.com", [
+              ActivityOpcode.Frame,
+              {
+                cmd: "SUBSCRIBE",
+                evt: "ERROR",
+                nonce: firstSub.message[1].nonce ?? null,
+                data: { code: 4004, message: "Invalid event" },
+              },
+            ]);
+          }
+
+          const errA = yield* Fiber.join(fiberA);
+          const errB = yield* Fiber.join(fiberB);
+
+          expect(errA).toBeInstanceOf(ActivityRpcError);
+          expect(errB).toBeInstanceOf(ActivityRpcError);
+
+          const fiberC = yield* Effect.forkChild(
+            Activity.events.layoutModeUpdate.pipe(Stream.take(1), Stream.runCollect),
+          );
+
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const retrySubFrames = fake.posted.filter(
+            (entry) =>
+              entry.message[0] === ActivityOpcode.Frame && entry.message[1].cmd === "SUBSCRIBE",
+          );
+
+          expect(retrySubFrames).toHaveLength(2);
+
+          const secondSub = retrySubFrames[1];
+
+          if (secondSub !== undefined && secondSub.message[0] === ActivityOpcode.Frame) {
+            fake.dispatchMessage("https://discord.com", [
+              ActivityOpcode.Frame,
+              {
+                cmd: "SUBSCRIBE",
+                evt: null,
+                nonce: secondSub.message[1].nonce ?? null,
+                data: { evt: "ACTIVITY_LAYOUT_MODE_UPDATE" },
+              },
+            ]);
+          }
+
+          yield* Effect.yieldNow;
+
+          fake.dispatchMessage("https://discord.com", [
+            ActivityOpcode.Frame,
+            {
+              cmd: "DISPATCH",
+              evt: "ACTIVITY_LAYOUT_MODE_UPDATE",
+              nonce: null,
+              data: { layout_mode: ActivityLayoutMode.Pip },
+            },
+          ]);
+
+          const events = yield* Fiber.join(fiberC);
+          expect(events).toHaveLength(1);
+          expect(events[0]?.layout_mode).toBe("pip");
+        }).pipe(
+          Effect.provide(
+            ActivityTransport.live({
+              clientId: "1234567890",
+              hostWindow: fake.hostWindow,
+            }),
+          ),
+        ),
+      ),
+    );
+  });
 });

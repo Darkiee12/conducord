@@ -269,36 +269,75 @@ const buildLiveTransport = (
         ? Duration.fromInputUnsafe(options.commandTimeout)
         : DEFAULT_COMMAND_TIMEOUT;
 
-    const readyDeferred = yield* Deferred.make<ActivityReadyPayload, ActivityCloseError>();
-    const pending = new Map<string, PendingEntry>();
-    const eventSubscribers = new Map<string, Set<Queue.Queue<unknown, Cause.Done>>>();
-    const subscriptionRefCounts = new Map<string, number>();
-    let closedError: Option.Option<ActivityCloseError> = Option.none();
+    type OpenTransportState = {
+      readonly status: "open";
+      readonly pending: Map<string, PendingEntry>;
+      readonly eventSubscribers: Map<string, Set<Queue.Queue<unknown, Cause.Done>>>;
+      readonly subscriptionRefCounts: Map<string, number>;
+      readonly inFlightSubscribes: Map<
+        string,
+        Deferred.Deferred<void, ActivityRpcError | ActivityTimeoutError | ActivityCloseError>
+      >;
+    };
 
-    const failAllPending = (closeErr: ActivityCloseError): void => {
-      if (Option.isNone(closedError)) {
-        closedError = Option.some(closeErr);
+    type LiveTransportState =
+      | OpenTransportState
+      | {
+          readonly status: "closed";
+          readonly error: ActivityCloseError;
+        };
+
+    const readyDeferred = yield* Deferred.make<ActivityReadyPayload, ActivityCloseError>();
+
+    let state: LiveTransportState = {
+      status: "open",
+      pending: new Map(),
+      eventSubscribers: new Map(),
+      subscriptionRefCounts: new Map(),
+      inFlightSubscribes: new Map(),
+    };
+
+    const transitionToClosed = (closeErr: ActivityCloseError): boolean => {
+      if (state.status === "closed") {
+        return false;
       }
+
+      const prev = state;
+      state = { status: "closed", error: closeErr };
 
       Deferred.doneUnsafe(readyDeferred, Exit.fail(closeErr));
 
-      for (const [, entry] of pending) {
+      for (const [, entry] of prev.pending) {
         Deferred.doneUnsafe(entry.deferred, Exit.fail(closeErr));
       }
 
-      pending.clear();
+      prev.pending.clear();
 
-      for (const [, queues] of eventSubscribers) {
+      for (const [, inflight] of prev.inFlightSubscribes) {
+        Deferred.doneUnsafe(inflight, Exit.fail(closeErr));
+      }
+
+      prev.inFlightSubscribes.clear();
+
+      for (const [, queues] of prev.eventSubscribers) {
         for (const queue of queues) {
           Queue.endUnsafe(queue);
         }
       }
 
-      eventSubscribers.clear();
-      subscriptionRefCounts.clear();
+      prev.eventSubscribers.clear();
+      prev.subscriptionRefCounts.clear();
+
+      return true;
     };
 
     const handleFrameEnvelope = (envelope: IncomingFrameEnvelope): void => {
+      if (state.status === "closed") {
+        return;
+      }
+
+      const openState = state;
+
       if (envelope.cmd === "DISPATCH" && Option.isSome(envelope.evt)) {
         const eventName = envelope.evt.value;
 
@@ -312,7 +351,7 @@ const buildLiveTransport = (
           );
         }
 
-        const queues = eventSubscribers.get(eventName);
+        const queues = openState.eventSubscribers.get(eventName);
 
         if (queues !== undefined) {
           for (const queue of queues) {
@@ -328,13 +367,13 @@ const buildLiveTransport = (
           return;
         }
 
-        const entry = pending.get(envelope.nonce.value);
+        const entry = state.pending.get(envelope.nonce.value);
 
         if (entry === undefined) {
           return;
         }
 
-        pending.delete(envelope.nonce.value);
+        state.pending.delete(envelope.nonce.value);
         const errData = decodeRpcErrorData(envelope.data);
 
         const code = Option.isSome(errData)
@@ -363,13 +402,13 @@ const buildLiveTransport = (
         return;
       }
 
-      const entry = pending.get(envelope.nonce.value);
+      const entry = state.pending.get(envelope.nonce.value);
 
       if (entry === undefined) {
         return;
       }
 
-      pending.delete(envelope.nonce.value);
+      state.pending.delete(envelope.nonce.value);
       Deferred.doneUnsafe(entry.deferred, Exit.succeed(envelope.data));
     };
 
@@ -402,7 +441,7 @@ const buildLiveTransport = (
           ? (decoded.value.message ?? "Discord Activity IPC closed")
           : "Discord Activity IPC closed";
 
-        failAllPending(new ActivityCloseError({ code, message }));
+        transitionToClosed(new ActivityCloseError({ code, message }));
 
         return;
       }
@@ -425,7 +464,7 @@ const buildLiveTransport = (
       () =>
         Effect.sync(() => {
           host.removeEventListener("message", handleMessage);
-          failAllPending(
+          transitionToClosed(
             new ActivityCloseError({
               code: RpcCloseCode.CloseNormal,
               message: "ActivityTransport scope closed",
@@ -440,13 +479,14 @@ const buildLiveTransport = (
       sendOptions?: ActivitySendOptions,
     ): Effect.Effect<unknown, ActivityRpcError | ActivityTimeoutError | ActivityCloseError> =>
       Effect.gen(function* () {
-        if (Option.isSome(closedError)) {
-          return yield* closedError.value;
+        if (state.status === "closed") {
+          return yield* state.error;
         }
 
+        const openState = state;
         const nonce = nextNonce();
         const deferred = yield* Deferred.make<unknown, ActivityRpcError | ActivityCloseError>();
-        pending.set(nonce, { command, deferred });
+        openState.pending.set(nonce, { command, deferred });
 
         const timeout =
           sendOptions?.timeout !== undefined
@@ -460,7 +500,7 @@ const buildLiveTransport = (
           Effect.timeoutOption(timeout),
           Effect.ensuring(
             Effect.sync(() => {
-              pending.delete(nonce);
+              openState.pending.delete(nonce);
             }),
           ),
         );
@@ -499,6 +539,35 @@ const buildLiveTransport = (
       return sendFrame(frame, command, sendOptions);
     };
 
+    const removeSubscriberEntry = (
+      openState: OpenTransportState,
+      event: string,
+      subKey: string,
+      queue: Queue.Queue<unknown, Cause.Done>,
+    ): number => {
+      const set = openState.eventSubscribers.get(event);
+
+      if (set !== undefined) {
+        set.delete(queue);
+
+        if (set.size === 0) {
+          openState.eventSubscribers.delete(event);
+        }
+      }
+
+      const current = openState.subscriptionRefCounts.get(subKey) ?? 0;
+
+      if (current <= 1) {
+        openState.subscriptionRefCounts.delete(subKey);
+      } else {
+        openState.subscriptionRefCounts.set(subKey, current - 1);
+      }
+
+      Queue.endUnsafe(queue);
+
+      return current;
+    };
+
     const subscribe: ActivityTransportService["subscribe"] = (event, args) =>
       Stream.unwrap(
         Effect.gen(function* () {
@@ -507,43 +576,63 @@ const buildLiveTransport = (
 
           yield* Effect.acquireRelease(
             Effect.gen(function* () {
-              let set = eventSubscribers.get(event);
+              if (state.status === "closed") {
+                Queue.endUnsafe(queue);
+
+                return yield* state.error;
+              }
+
+              const openState = state;
+              let set = openState.eventSubscribers.get(event);
 
               if (set === undefined) {
                 set = new Set();
-                eventSubscribers.set(event, set);
+                openState.eventSubscribers.set(event, set);
               }
 
-              const activeSet = set;
-              activeSet.add(queue);
+              set.add(queue);
 
-              const prevCount = subscriptionRefCounts.get(subKey) ?? 0;
-              subscriptionRefCounts.set(subKey, prevCount + 1);
+              const prevCount = openState.subscriptionRefCounts.get(subKey) ?? 0;
+              openState.subscriptionRefCounts.set(subKey, prevCount + 1);
 
-              if (prevCount === 0 && event !== "READY") {
+              const rollback = Effect.sync(() => {
+                removeSubscriberEntry(openState, event, subKey, queue);
+              });
+
+              if (event === "READY") {
+                return;
+              }
+
+              const existingInFlight = openState.inFlightSubscribes.get(subKey);
+
+              if (existingInFlight !== undefined) {
+                yield* Deferred.await(existingInFlight).pipe(Effect.onError(() => rollback));
+
+                return;
+              }
+
+              if (prevCount === 0) {
+                const inflight = yield* Deferred.make<
+                  void,
+                  ActivityRpcError | ActivityTimeoutError | ActivityCloseError
+                >();
+
+                openState.inFlightSubscribes.set(subKey, inflight);
+
                 const frame: ActivityWireFrame =
                   args !== undefined
                     ? { cmd: "SUBSCRIBE", evt: event, args }
                     : { cmd: "SUBSCRIBE", evt: event };
 
                 yield* sendFrame(frame, `SUBSCRIBE:${event}`).pipe(
-                  Effect.tapError(() =>
-                    Effect.sync(() => {
-                      activeSet.delete(queue);
+                  Effect.onExit((exit) =>
+                    Effect.gen(function* () {
+                      openState.inFlightSubscribes.delete(subKey);
+                      yield* Deferred.done(inflight, Exit.asVoid(exit));
 
-                      if (activeSet.size === 0) {
-                        eventSubscribers.delete(event);
+                      if (Exit.isFailure(exit)) {
+                        yield* rollback;
                       }
-
-                      const current = subscriptionRefCounts.get(subKey) ?? 0;
-
-                      if (current <= 1) {
-                        subscriptionRefCounts.delete(subKey);
-                      } else {
-                        subscriptionRefCounts.set(subKey, current - 1);
-                      }
-
-                      Queue.endUnsafe(queue);
                     }),
                   ),
                 );
@@ -551,34 +640,22 @@ const buildLiveTransport = (
             }),
             () =>
               Effect.sync(() => {
-                const set = eventSubscribers.get(event);
+                if (state.status === "closed") {
+                  Queue.endUnsafe(queue);
 
-                if (set !== undefined) {
-                  set.delete(queue);
-
-                  if (set.size === 0) {
-                    eventSubscribers.delete(event);
-                  }
+                  return;
                 }
 
-                const current = subscriptionRefCounts.get(subKey) ?? 0;
+                const prevCount = removeSubscriberEntry(state, event, subKey, queue);
 
-                if (current <= 1) {
-                  subscriptionRefCounts.delete(subKey);
+                if (prevCount === 1 && event !== "READY") {
+                  const frame: ActivityWireFrame =
+                    args !== undefined
+                      ? { cmd: "UNSUBSCRIBE", evt: event, args, nonce: nextNonce() }
+                      : { cmd: "UNSUBSCRIBE", evt: event, nonce: nextNonce() };
 
-                  if (current === 1 && event !== "READY" && Option.isNone(closedError)) {
-                    const frame: ActivityWireFrame =
-                      args !== undefined
-                        ? { cmd: "UNSUBSCRIBE", evt: event, args, nonce: nextNonce() }
-                        : { cmd: "UNSUBSCRIBE", evt: event, nonce: nextNonce() };
-
-                    target.postMessage([ActivityOpcode.Frame, frame], targetOrigin);
-                  }
-                } else {
-                  subscriptionRefCounts.set(subKey, current - 1);
+                  target.postMessage([ActivityOpcode.Frame, frame], targetOrigin);
                 }
-
-                Queue.endUnsafe(queue);
               }),
           );
 
@@ -591,10 +668,13 @@ const buildLiveTransport = (
       message = "Activity closed",
     ) =>
       Effect.sync(() => {
+        if (!transitionToClosed(new ActivityCloseError({ code, message }))) {
+          return;
+        }
+
         host.removeEventListener("message", handleMessage);
         const nonce = nextNonce();
         target.postMessage([ActivityOpcode.Close, { code, message, nonce }], targetOrigin);
-        failAllPending(new ActivityCloseError({ code, message }));
       });
 
     if (options.waitForReady === true) {
@@ -707,22 +787,23 @@ export const memoryActivityTransport = (
             context,
             config: Option.fromUndefinedOr(options?.readyConfig),
           }),
-    send: (command, args) => {
-      sent.push({ cmd: command, args });
-      const handler = handlers[command];
+    send: (command, args) =>
+      Effect.suspend(() => {
+        sent.push({ cmd: command, args });
+        const handler = handlers[command];
 
-      if (handler !== undefined) {
-        return handler(args);
-      }
+        if (handler !== undefined) {
+          return handler(args);
+        }
 
-      return Effect.fail(
-        new ActivityRpcError({
-          command,
-          code: RpcErrorCode.InvalidCommand,
-          message: `No test handler registered for command "${command}".`,
-        }),
-      );
-    },
+        return Effect.fail(
+          new ActivityRpcError({
+            command,
+            code: RpcErrorCode.InvalidCommand,
+            message: `No test handler registered for command "${command}".`,
+          }),
+        );
+      }),
     subscribe: createMemorySubscribe(subscribers, refCounts, sent),
     close: (code = RpcCloseCode.CloseNormal, message = "Activity closed") =>
       Effect.sync(() => {

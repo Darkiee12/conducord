@@ -68,7 +68,6 @@ import {
 
 export {
   ActivityEntitlementType,
-  ActivityJoinIntent,
   ActivityLayoutMode,
   ActivityOpcode,
   ActivityOrientationLockState,
