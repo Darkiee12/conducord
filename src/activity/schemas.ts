@@ -253,7 +253,12 @@ export const ActivityGuildMemberRpcSchema = Schema.Struct({
 
 export type ActivityGuildMemberRpc = typeof ActivityGuildMemberRpcSchema.Type;
 
-export const ActivityPermissionsSchema = Schema.Union([Schema.BigInt, Schema.String]);
+const NumericPermissionsStringSchema = Schema.String.pipe(Schema.check(Schema.isPattern(/^\d+$/)));
+
+export const ActivityPermissionsSchema = Schema.Union([
+  Schema.BigInt,
+  NumericPermissionsStringSchema,
+]);
 
 export type ActivityPermissions = typeof ActivityPermissionsSchema.Type;
 
@@ -416,32 +421,6 @@ export const ActivityRelationshipSchema = Schema.Struct({
 
 export type ActivityRelationship = typeof ActivityRelationshipSchema.Type;
 
-const KnownContextSurfaceWireSchema = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal(0),
-    channel_id: Schema.optional(Schema.String),
-    guild_id: Schema.optional(Schema.String),
-  }),
-  Schema.Struct({
-    type: Schema.Literal(1),
-    channel_id: Schema.String,
-    guild_id: Schema.optional(Schema.String),
-  }),
-  Schema.Struct({
-    type: Schema.Literal(2),
-    channel_id: Schema.String,
-    guild_id: Schema.optional(Schema.String),
-  }),
-  Schema.Struct({
-    type: Schema.Literal(3),
-    channel_id: Schema.String,
-    guild_id: Schema.optional(Schema.String),
-  }),
-  Schema.Struct({
-    type: Schema.Literal(4),
-  }),
-]);
-
 const KnownContextSurfaceSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal(0),
@@ -472,18 +451,20 @@ const UnknownContextSurfaceSchema = Schema.TaggedStruct("Unknown", {
   raw: Schema.Unknown,
 });
 
-const isKnownContextSurfaceWire = Schema.is(KnownContextSurfaceWireSchema);
-
-export const ActivityContextSurfaceSchema = Schema.Unknown.pipe(
+const UnknownContextSurfaceFromRaw = Schema.Unknown.pipe(
   Schema.decodeTo(
-    Schema.Union([KnownContextSurfaceSchema, UnknownContextSurfaceSchema]),
+    UnknownContextSurfaceSchema,
     SchemaTransformation.transform({
-      decode: (value) =>
-        isKnownContextSurfaceWire(value) ? value : UnknownContextSurfaceSchema.make({ raw: value }),
-      encode: (value) => value,
+      decode: (raw) => UnknownContextSurfaceSchema.make({ raw }),
+      encode: (value) => value.raw,
     }),
   ),
 );
+
+export const ActivityContextSurfaceSchema = Schema.Union([
+  KnownContextSurfaceSchema,
+  UnknownContextSurfaceFromRaw,
+]);
 
 export type ActivityContextSurface = typeof ActivityContextSurfaceSchema.Type;
 

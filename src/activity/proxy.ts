@@ -173,7 +173,7 @@ const PatchHandle = Data.taggedEnum<PatchHandle>();
 type DescriptorOwner = ActivityPatchTarget | ActivityPatchXhrPrototype;
 
 const DEFAULT_PROXY_PREFIX = "/.proxy";
-const SUBSTITUTION_REGEX = /\{([a-z]+)\}/g;
+const SUBSTITUTION_PATTERN = "\\{([a-z]+)\\}";
 const SUBSTITUTION_TEST_REGEX = /\{[a-z]+\}/;
 const REGEX_META_REGEX = /[.*+?^${}()|[\]\\]/g;
 const PROTOCOL_PREFIX_REGEX = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -241,7 +241,7 @@ const compileSegmentPattern = (
   let pattern = "";
   let lastIndex = 0;
 
-  for (const match of segment.matchAll(SUBSTITUTION_REGEX)) {
+  for (const match of segment.matchAll(new RegExp(SUBSTITUTION_PATTERN, "g"))) {
     const index = match.index;
     const name = match[1];
 
@@ -266,7 +266,7 @@ const compilePrefix = (template: string): CompiledPrefix => {
   const params: Array<string> = [];
   let lastIndex = 0;
 
-  for (const match of template.matchAll(SUBSTITUTION_REGEX)) {
+  for (const match of template.matchAll(new RegExp(SUBSTITUTION_PATTERN, "g"))) {
     const name = match[1];
 
     if (name === undefined) {
@@ -593,32 +593,22 @@ const cloneRequestWithUrl = async (
   return new Request(remappedUrl, init);
 };
 
-interface ScriptReplacementCapabilities {
-  readonly tagName: string;
-  readonly createElement: (tagName: string) => ActivityPatchElementLike;
-  readonly after: (node: ActivityPatchElementLike) => void;
-  readonly remove: () => void;
-}
-
-const resolveScriptReplacement = (
+const tryReplaceScriptElement = (
   doc: ActivityPatchDocumentLike,
   element: ActivityPatchElementLike,
-): Option.Option<ScriptReplacementCapabilities> =>
-  Option.all({
-    tagName: Option.fromUndefinedOr(element.tagName).pipe(
-      Option.filter((tag) => tag.toLowerCase() === "script"),
-    ),
-    createElement: Option.fromUndefinedOr(doc.createElement),
-    after: Option.fromUndefinedOr(element.after),
-    remove: Option.fromUndefinedOr(element.remove),
-  });
-
-const applyScriptReplacement = (
-  element: ActivityPatchElementLike,
-  capabilities: ScriptReplacementCapabilities,
   nextSrc: string,
-): void => {
-  const replacement = capabilities.createElement(capabilities.tagName);
+): boolean => {
+  if (
+    element.tagName === undefined ||
+    element.tagName.toLowerCase() !== "script" ||
+    doc.createElement === undefined ||
+    element.after === undefined ||
+    element.remove === undefined
+  ) {
+    return false;
+  }
+
+  const replacement = doc.createElement(element.tagName);
 
   if (element.innerHTML !== undefined && element.innerHTML.length > 0) {
     replacement.innerHTML = element.innerHTML;
@@ -635,8 +625,10 @@ const applyScriptReplacement = (
   }
 
   replacement.setAttribute("src", nextSrc);
-  capabilities.after(replacement);
-  capabilities.remove();
+  element.after(replacement);
+  element.remove();
+
+  return true;
 };
 
 const safeRewriteHref = Option.liftThrowable(
@@ -667,14 +659,9 @@ const patchElementSrc = (
 
   const nextSrc = nextSrcOption.value;
 
-  Option.match(resolveScriptReplacement(doc, element), {
-    onNone: () => {
-      element.setAttribute("src", nextSrc);
-    },
-    onSome: (capabilities) => {
-      applyScriptReplacement(element, capabilities, nextSrc);
-    },
-  });
+  if (!tryReplaceScriptElement(doc, element, nextSrc)) {
+    element.setAttribute("src", nextSrc);
+  }
 };
 
 const patchElementSubtree = (

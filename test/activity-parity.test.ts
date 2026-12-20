@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { Effect, Exit, Fiber, Option, Schema, Scope, Stream } from "effect";
 import {
   Activity,
+  ActivityContextSurfaceSchema,
+  ActivityPermissionsSchema,
   ActivityEntitlementType,
   ActivityOrientationLockState,
   ActivityPermission,
@@ -871,10 +873,18 @@ describe("ActivityProxy.rewriteUrl and Scope-managed patchUrlMappings", () => {
       },
       hasAttribute: (name) => scriptAttrs.has(name),
       querySelectorAll: () => [],
-      after: (node) => {
+      after(node) {
+        if (this !== scriptNode) {
+          throw new TypeError("Illegal invocation");
+        }
+
         insertedAfter = node;
       },
-      remove: () => {
+      remove() {
+        if (this !== scriptNode) {
+          throw new TypeError("Illegal invocation");
+        }
+
         removed = true;
       },
     };
@@ -896,7 +906,13 @@ describe("ActivityProxy.rewriteUrl and Scope-managed patchUrlMappings", () => {
 
     const doc: ActivityPatchDocumentLike = {
       querySelectorAll: () => [scriptNode],
-      createElement: () => createdElement,
+      createElement() {
+        if (this !== doc) {
+          throw new TypeError("Illegal invocation");
+        }
+
+        return createdElement;
+      },
     };
 
     const MockObserver: ActivityPatchMutationObserverConstructor = class {
@@ -937,5 +953,39 @@ describe("ActivityProxy.rewriteUrl and Scope-managed patchUrlMappings", () => {
       ["async", "true"],
       ["src", "https://123456.discordsays.com/.proxy/cdn/engine.js"],
     ]);
+  });
+
+  it("round-trips known ActivityContextSurface variants (0..4) and Unknown raw payloads, and rejects non-numeric permission strings", () => {
+    const knownWireFixtures = [
+      { type: 0, channel_id: "ch-0", guild_id: "g-0" },
+      { type: 0 },
+      { type: 1, channel_id: "ch-1", guild_id: "g-1" },
+      { type: 2, channel_id: "ch-2" },
+      { type: 3, channel_id: "ch-3", guild_id: "g-3" },
+      { type: 4 },
+    ] as const;
+
+    const decodeSurface = Schema.decodeUnknownSync(ActivityContextSurfaceSchema);
+    const encodeSurface = Schema.encodeSync(ActivityContextSurfaceSchema);
+
+    for (const fixture of knownWireFixtures) {
+      const decoded = decodeSurface(fixture);
+
+      expect(encodeSurface(decoded)).toEqual(fixture);
+    }
+
+    const unknownWire = { type: 99, future_flag: true };
+    const decodedUnknown = decodeSurface(unknownWire);
+
+    expect(decodedUnknown).toEqual(UnknownRaw.make({ raw: unknownWire }));
+    expect(encodeSurface(decodedUnknown)).toEqual(unknownWire);
+
+    const decodePerms = Schema.decodeUnknownOption(ActivityPermissionsSchema);
+
+    expect(Option.isSome(decodePerms("2147483656"))).toBe(true);
+    expect(Option.isSome(decodePerms(8n))).toBe(true);
+    expect(Option.isNone(decodePerms("abc"))).toBe(true);
+    expect(Option.isNone(decodePerms(""))).toBe(true);
+    expect(Option.isNone(decodePerms("-1"))).toBe(true);
   });
 });
