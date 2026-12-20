@@ -217,3 +217,26 @@ yield* Analytics.withNoAnalytics(Analytics.track(lfgPosted, { roomId: "r-2", slo
 - `AnalyticsFlushStrategy.Auto()` activates `Buffered` mode via a `BotRunner` boot daemon (draining queued events on shutdown) and stays in `PerRequest` mode on `WorkerHandler` (flushing via `result.followup` / `waitUntil` and `scheduled()`).
 - For `Hashed` privacy on Cloudflare Workers, override the HMAC secret per request via `AnalyticsHmacSecret` in `requestLayer`.
 - In custom `AnalyticsDrivers.callback` handlers, decode custom events safely with `AnalyticsEvent.decodeOption(lfgPosted, envelope)`.
+
+## `conducord/activity` (Browser / SSR-Safe, Zero Zod)
+
+Effect v4-native Discord Embedded App (Activity) `postMessage` IPC client — zero `zod`, zero `effecord`, zero `node:*`:
+
+```ts
+import { Effect } from "effect";
+import { Activity, ActivityProxy, ActivityTransport } from "conducord/activity";
+
+const authorizeFlow = Effect.scoped(
+  Effect.gen(function* () {
+    const ready = yield* Activity.ready;
+    const { code } = yield* Activity.authorize({ scope: ["identify", "guilds"], prompt: "none" });
+    const url = ActivityProxy.url("/api/auth/activity/token");
+    return { ready, code, url };
+  }).pipe(Effect.provide(ActivityTransport.live({ clientId: "YOUR_APP_ID" }))),
+);
+```
+
+- **Commands**: `Activity.ready`, `Activity.context`, `Activity.authorize`, `Activity.authenticate`, `Activity.openExternalLink`, `Activity.openInviteDialog`, `Activity.shareLink`, `Activity.getChannel`, `Activity.getInstanceConnectedParticipants`, `Activity.captureLog`, `Activity.sendRaw`, `Activity.close`.
+- **Event Streams** (ref-counted `SUBSCRIBE`/`UNSUBSCRIBE`): `Activity.events.participantsUpdate`, `Activity.events.currentUserUpdate`, `Activity.events.layoutModeUpdate`, `Activity.subscribe(event, schema, args?)`.
+- **Errors** (`Data.TaggedError`): `ActivityNotEmbeddedError`, `ActivityTimeoutError`, `ActivityRpcError`, `ActivityCloseError`, `ActivityDecodeError`.
+- **Testing**: `ActivityTransport.memory({ handlers, context })` (`layer`, `emit`, `sentCommands`, `activeSubscriptions`) and `ActivityTransport.test(...)`.

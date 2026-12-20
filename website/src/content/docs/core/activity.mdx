@@ -1,0 +1,162 @@
+---
+title: Activities (conducord/activity)
+description: Effect v4-native Discord Embedded App (Activity) postMessage IPC transport, tree-shakeable commands, typed event streams, and /.proxy URL helper with zero Zod.
+---
+
+`conducord/activity` is a pure Effect v4-native replacement for `@discord/embedded-app-sdk`. It implements Discord's Embedded App `postMessage` IPC wire protocol directly on top of Effect `Schema`, `Context.Service`, `Layer`, `Deferred`, `Stream`, and `Data.TaggedError` — with **zero `zod`**, **zero `effecord` runtime imports**, and **zero `node:*` imports**.
+
+## Why `conducord/activity`?
+
+- **Zero Zod / Zero Security Audit Traps**: Decodes all incoming IPC envelopes, query parameters, and command/event payloads with Effect v4 `Schema`.
+- **Tree-Shakeable by Construction**: Commands are standalone data-first functions over a thin `ActivityTransport` service, so unused command schemas tree-shake out of client bundles.
+- **SSR-Safe & Browser-Safe**: Never throws synchronously on import or construction outside a Discord iframe; surfaces a typed `ActivityNotEmbeddedError` instead.
+- **Structured Concurrency & Deterministic Testing**: Scoped `message` listener lifecycle, automatic nonce cleanup on fiber interruption, `TestClock`-compatible timeouts, and `ActivityTransport.memory(...)` for DOM-free unit and E2E tests.
+- **Mobile & Popout Protocol Parity**: Handles Discord Desktop, Web, iOS/Android WebView (`"null"` origin, mobile `sdk_version` `>= 250` threshold), and popout Activity windows (`window.parent.opener ?? window.parent`, `document.referrer || "*"`) automatically.
+
+## Quickstart (OAuth2 Code Exchange)
+
+```ts
+import { Effect } from "effect";
+import { Activity, ActivityProxy, ActivityTransport } from "conducord/activity";
+
+const authorizeActivity = Effect.gen(function* () {
+  const ready = yield* Activity.ready;
+
+  const { code } = yield* Activity.authorize({
+    scope: ["identify", "guilds"],
+    prompt: "none",
+  });
+
+  const tokenUrl = ActivityProxy.url("/api/auth/activity/token");
+
+  const response = yield* Effect.tryPromise(() =>
+    fetch(tokenUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code }),
+    }),
+  );
+
+  return { ready, response };
+});
+
+// Mount inside a scoped Effect runtime (cleans up listeners on unmount):
+const program = Effect.scoped(
+  authorizeActivity.pipe(
+    Effect.provide(ActivityTransport.live({ clientId: "YOUR_DISCORD_APP_ID" })),
+  ),
+);
+```
+
+## Context & SSR Detection
+
+Use `Activity.isEmbedded()` for lightweight synchronous checks (safe in SSR, browsers, and tests) or `Activity.parseContext(clientId, search)` to parse Discord's Activity query parameters (`frame_id`, `instance_id`, `platform`, plus optional `guild_id`, `channel_id`, `custom_id`, `referrer_id`, `location_id`, `mobile_app_version`):
+
+```ts
+import { Activity } from "conducord/activity";
+
+if (Activity.isEmbedded()) {
+  // Running inside a Discord Activity iframe
+}
+
+// Explicit search string for SSR or unit tests:
+const embedded = Activity.isEmbedded("?frame_id=1&instance_id=2&platform=desktop");
+```
+
+When `ActivityTransport.live({ clientId })` is constructed in SSR or a normal browser tab without Discord's iframe parameters, layer construction fails cleanly with `ActivityNotEmbeddedError`.
+
+## Typed Commands
+
+Every command yields `ActivityTransport`, sends a correlated `[1, { cmd, args, nonce }]` frame, cleans up its pending nonce on fiber interruption or timeout, and decodes the response with Effect `Schema`:
+
+| Function | Discord Command | Notes |
+| --- | --- | --- |
+| `Activity.ready` | `DISPATCH:READY` | Cached single-`READY` `Deferred` with `context` + `Option<ActivityReadyConfig>` |
+| `Activity.context` | — | Reads decoded `ActivityContext` from `ActivityTransport` |
+| `Activity.authorize(input, options?)` | `AUTHORIZE` | Auto-injects `client_id` from transport context; returns `{ code }` |
+| `Activity.authenticate(input, options?)` | `AUTHENTICATE` | Decodes `access_token`, `user` (supports `avatar: null`), `scopes`, `expires`, `application` |
+| `Activity.openExternalLink(input, options?)` | `OPEN_EXTERNAL_LINK` | Returns `{ opened: Option<boolean> }` (handles `null`/`undefined` on older Discord clients) |
+| `Activity.openInviteDialog(options?)` | `OPEN_INVITE_DIALOG` | Opens Discord's native invite dialog |
+| `Activity.shareLink(input, options?)` | `SHARE_LINK` | Returns `{ success, didCopyLink, didSendMessage }` |
+| `Activity.getChannel(input, options?)` | `GET_CHANNEL` | Returns typed `ActivityChannel` with `Option` optional/nullable fields |
+| `Activity.getInstanceConnectedParticipants(options?)` | `GET_ACTIVITY_INSTANCE_CONNECTED_PARTICIPANTS` | Returns `{ participants: ReadonlyArray<ActivityUser> }` |
+| `Activity.captureLog(input, options?)` | `CAPTURE_LOG` | Explicit opt-in log forwarding (never monkey-patches `console.*`) |
+| `Activity.sendRaw(command, args?, options?)` | Any command | Escape hatch for future or niche Discord RPC commands |
+| `Activity.close(code?, message?)` | `CLOSE` (opcode `2`) | Removes listener, posts `CLOSE` frame, and fails pending commands with `ActivityCloseError` |
+
+All commands accept an optional `{ timeout?: Duration.Input }` override (defaults: `10s` for `readyTimeout`, `15s` for `commandTimeout` on `ActivityTransport.live`).
+
+## Typed Event Streams
+
+Event subscriptions are Effect `Stream`s backed by ref-counted `SUBSCRIBE` / `UNSUBSCRIBE` frames:
+
+- Only the first active subscriber for an event sends `SUBSCRIBE`.
+- When the last subscriber finishes or its fiber is interrupted, `UNSUBSCRIBE` is posted immediately without blocking teardown.
+
+```ts
+import { Effect, Stream } from "effect";
+import { Activity } from "conducord/activity";
+
+const watchParticipants = Activity.events.participantsUpdate.pipe(
+  Stream.runForEach((update) =>
+    Effect.logInfo(`Connected participants: ${String(update.participants.length)}`),
+  ),
+);
+```
+
+Built-in streams:
+- `Activity.events.participantsUpdate` (`ACTIVITY_INSTANCE_PARTICIPANTS_UPDATE`)
+- `Activity.events.currentUserUpdate` (`CURRENT_USER_UPDATE`)
+- `Activity.events.layoutModeUpdate` (`ACTIVITY_LAYOUT_MODE_UPDATE`, with `ActivityLayoutMode` constants)
+- `Activity.subscribe(event, schema, args?)` — generic typed escape hatch for any Discord Activity event.
+
+## `ActivityProxy.url`
+
+Instead of globally monkey-patching `window.fetch` and `WebSocket`, `ActivityProxy.url` provides a pure, idempotent URL helper for apps serving both standalone browser (`/`) and embedded Activity (`/activity`) surfaces:
+
+```ts
+import { ActivityProxy } from "conducord/activity";
+
+// Embedded -> "/.proxy/api/auth/activity/token"
+// Standalone browser -> "/api/auth/activity/token"
+const url = ActivityProxy.url("/api/auth/activity/token");
+
+// Explicit override or custom prefix:
+ActivityProxy.url("/api/v1", { embedded: true, prefix: "/.proxy" });
+```
+
+## Typed Error Channel
+
+Every failure mode is an explicit `Data.TaggedError` union (`ActivityError`):
+
+- `ActivityNotEmbeddedError`: Missing `window`, missing parent `postMessage` target, or missing/invalid iframe query params.
+- `ActivityTimeoutError`: `READY` or a command exceeded its `Duration` timeout (`operation`, `timeoutMs`).
+- `ActivityRpcError`: Discord returned an `evt: "ERROR"` frame (`command`, `code`, `message`).
+- `ActivityCloseError`: Discord sent a `CLOSE` opcode or the transport scope closed (`code`, `message`).
+- `ActivityDecodeError`: Command or event payload failed Effect `Schema` validation (`command`, `message`, `cause`).
+
+## Testing with `ActivityTransport.memory`
+
+Swap `ActivityTransport.live(...)` for `ActivityTransport.memory(...)` (or `ActivityTransport.test(...)`) to test full Activity flows and event streams in Bun, Node, or Playwright with zero DOM globals:
+
+```ts
+import { Effect, Stream } from "effect";
+import { Activity, ActivityTransport } from "conducord/activity";
+
+const memory = ActivityTransport.memory({
+  handlers: {
+    AUTHORIZE: () => Effect.succeed({ code: "test-oauth-code" }),
+    OPEN_EXTERNAL_LINK: () => Effect.succeed({ opened: true }),
+  },
+});
+
+const code = await Effect.runPromise(
+  Effect.gen(function* () {
+    yield* Activity.ready;
+    const res = yield* Activity.authorize({ scope: ["identify", "guilds"] });
+    return res.code;
+  }).pipe(Effect.provide(memory.layer)),
+);
+```
+
+Use `memory.emit(event, data)` to push synthetic events into active `Stream`s, `memory.sentCommands()` to inspect dispatched commands, and `memory.activeSubscriptions()` to verify stream cleanup.

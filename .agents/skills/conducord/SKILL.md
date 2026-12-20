@@ -1,6 +1,6 @@
 ---
 name: conducord
-description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, segmented Command constructors & co-located context menus, ordered MiddlewareStack, Discord JSX UI & Modal V2, typed Actions & ActionLinks, Plugins (cache, rate-limit, tasks, prefix, analytics), lifecycle daemons & ingress interceptors, and VPS Gateway or Cloudflare Worker runtimes.
+description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, segmented Command constructors & co-located context menus, ordered MiddlewareStack, Discord JSX UI & Modal V2, typed Actions & ActionLinks, Plugins (cache, rate-limit, tasks, prefix, analytics), Discord Embedded Activities (conducord/activity), lifecycle daemons & ingress interceptors, and VPS Gateway or Cloudflare Worker runtimes.
 ---
 
 # Conducord Agent Skill
