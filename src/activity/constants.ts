@@ -51,6 +51,66 @@ export const ActivityLayoutMode = {
 
 export type ActivityLayoutMode = (typeof ActivityLayoutMode)[keyof typeof ActivityLayoutMode];
 
+export const ActivityOrientationLockState = {
+  Unhandled: -1,
+  Unlocked: 1,
+  Portrait: 2,
+  Landscape: 3,
+} as const;
+
+export type ActivityOrientationLockState =
+  (typeof ActivityOrientationLockState)[keyof typeof ActivityOrientationLockState];
+
+export const ActivityThermalState = {
+  Unhandled: -1,
+  Nominal: 0,
+  Fair: 1,
+  Serious: 2,
+  Critical: 3,
+} as const;
+
+export type ActivityThermalState = (typeof ActivityThermalState)[keyof typeof ActivityThermalState];
+
+export const ActivityJoinIntent = {
+  Unhandled: -1,
+  Play: 0,
+  Spectate: 1,
+} as const;
+
+export type ActivityJoinIntent = (typeof ActivityJoinIntent)[keyof typeof ActivityJoinIntent];
+
+export const ActivityEntitlementType = {
+  Unhandled: -1,
+  Purchase: 1,
+  PremiumSubscription: 2,
+  DeveloperGift: 3,
+  TestModePurchase: 4,
+  FreePurchase: 5,
+  UserGift: 6,
+  PremiumPurchase: 7,
+  ApplicationSubscription: 8,
+  FreeStaffPurchase: 9,
+  QuestReward: 10,
+  FractionalRedemption: 11,
+  VirtualCurrencyRedemption: 12,
+  GuildPowerup: 16,
+} as const;
+
+export type ActivityEntitlementType =
+  (typeof ActivityEntitlementType)[keyof typeof ActivityEntitlementType];
+
+export const ActivitySkuType = {
+  Unhandled: -1,
+  Application: 1,
+  Dlc: 2,
+  Consumable: 3,
+  Bundle: 4,
+  Subscription: 5,
+  SubscriptionGroup: 6,
+} as const;
+
+export type ActivitySkuType = (typeof ActivitySkuType)[keyof typeof ActivitySkuType];
+
 export type ActivityJsonValue =
   | string
   | number
