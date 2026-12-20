@@ -1,4 +1,4 @@
-import { Data, Effect, Option, Schema, Struct } from "effect";
+import { Effect, Option, Schema, Struct } from "effect";
 import { RpcErrorCode, type ActivityRpcArgs } from "./constants.ts";
 import { ActivityDecodeError, ActivityRpcError } from "./errors.ts";
 import {
@@ -632,35 +632,30 @@ export const SetActivityPayloadSchema = Schema.Struct({
 
 export type SetActivityPayload = typeof SetActivityPayloadSchema.Type;
 
-export type ActivityPresence = Data.TaggedEnum<{
-  readonly Set: { readonly activity: SetActivityPayload; readonly pid?: number };
-  readonly Clear: { readonly pid?: number };
-}>;
-
-export const ActivityPresence = Data.taggedEnum<ActivityPresence>();
-
-export type SetActivityInput = ActivityPresence;
-
 const SetActivityArgsSchema = Schema.Struct({
   activity: Schema.NullOr(SetActivityPayloadSchema),
   pid: Schema.optionalKey(Schema.Finite),
 });
 
-export const setActivity = (presence: ActivityPresence, options?: ActivitySendOptions) =>
+export const setActivity = (
+  activity: SetActivityPayload,
+  pid?: number,
+  options?: ActivitySendOptions,
+) =>
   sendEncodedOption(
     "SET_ACTIVITY",
     SetActivityArgsSchema,
     ActivityPresenceActivitySchema,
-    ActivityPresence.$match(presence, {
-      Set: (variant) => Struct.omit(variant, ["_tag"]),
-      Clear: (variant) => ({ ...Struct.omit(variant, ["_tag"]), activity: null }),
-    }),
+    pid === undefined ? { activity } : { activity, pid },
     options,
   );
 
 export const clearActivity = (pid?: number, options?: ActivitySendOptions) =>
-  setActivity(
-    pid !== undefined ? ActivityPresence.Clear({ pid }) : ActivityPresence.Clear({}),
+  sendEncodedOption(
+    "SET_ACTIVITY",
+    SetActivityArgsSchema,
+    ActivityPresenceActivitySchema,
+    pid === undefined ? { activity: null } : { activity: null, pid },
     options,
   );
 

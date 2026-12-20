@@ -7,7 +7,6 @@ import {
   ActivityEntitlementType,
   ActivityOrientationLockState,
   ActivityPermission,
-  ActivityPresence,
   ActivityProxy,
   ActivityRpcError,
   ActivitySkuType,
@@ -281,11 +280,11 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       const ticket = yield* Activity.requestProxyTicketRefresh();
       expect(ticket.ticket).toBe("ticket-xyz");
 
-      const presence = yield* Activity.setActivity(
-        ActivityPresence.Set({
-          activity: { state: "In Queue", details: "3v3 Ranked", type: 0 },
-        }),
-      );
+      const presence = yield* Activity.setActivity({
+        state: "In Queue",
+        details: "3v3 Ranked",
+        type: 0,
+      });
 
       expect(Option.isSome(presence)).toBe(true);
 

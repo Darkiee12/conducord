@@ -186,7 +186,6 @@ export {
 
 export {
   ActivityPkceSchema,
-  ActivityPresence,
   AuthenticateApplicationSchema,
   AuthenticateResponseSchema,
   AuthorizeResponseSchema,
@@ -284,7 +283,6 @@ export {
   type QuestStartTimerInput,
   type QuestStartTimerResponse,
   type RequestProxyTicketRefreshResponse,
-  type SetActivityInput,
   type SetActivityPayload,
   type SetConfigInput,
   type SetConfigResponse,

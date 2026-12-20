@@ -44,38 +44,35 @@ export interface ActivityContext {
   readonly mobileAppVersion: Option.Option<string>;
 }
 
-const PostMessageFnSchema = Schema.declare(
-  (value): value is ActivityPostMessageTarget["postMessage"] => Predicate.isFunction(value),
-);
+export const methodGuard =
+  <T>(keys: ReadonlyArray<string>) =>
+  (value: unknown): value is T =>
+    Predicate.isObject(value) &&
+    keys.every((key) => Predicate.hasProperty(value, key) && Predicate.isFunction(value[key]));
 
-const AddEventListenerFnSchema = Schema.declare(
-  (value): value is ActivityHostWindow["addEventListener"] => Predicate.isFunction(value),
-);
-
-const RemoveEventListenerFnSchema = Schema.declare(
-  (value): value is ActivityHostWindow["removeEventListener"] => Predicate.isFunction(value),
-);
-
-const PostMessageTargetSchema = Schema.Struct({
-  postMessage: PostMessageFnSchema,
-});
-
-const HostWindowSchema = Schema.Struct({
-  location: Schema.Struct({
-    origin: Schema.String,
-    search: Schema.String,
-  }),
-  addEventListener: AddEventListenerFnSchema,
-  removeEventListener: RemoveEventListenerFnSchema,
+const HostLocationSchema = Schema.Struct({
+  origin: Schema.String,
+  search: Schema.String,
 });
 
 const GlobalWithWindowSchema = Schema.Struct({
   window: Schema.Unknown,
 });
 
-const isPostMessageTarget = Schema.is(PostMessageTargetSchema);
-const isHostWindow = Schema.is(HostWindowSchema);
+const isHostLocation = Schema.is(HostLocationSchema);
 const isGlobalWithWindow = Schema.is(GlobalWithWindowSchema);
+const isPostMessageTarget = methodGuard<ActivityPostMessageTarget>(["postMessage"]);
+
+const hasHostListeners = methodGuard<ActivityHostWindow>([
+  "addEventListener",
+  "removeEventListener",
+]);
+
+const isHostWindow = (value: unknown): value is ActivityHostWindow =>
+  hasHostListeners(value) &&
+  Predicate.hasProperty(value, "location") &&
+  isHostLocation(value.location);
+
 const decodeNonEmptyString = Schema.decodeUnknownOption(Schema.NonEmptyString);
 const readParentOpener = Option.liftThrowable((parent: ActivityPostMessageTarget) => parent.opener);
 

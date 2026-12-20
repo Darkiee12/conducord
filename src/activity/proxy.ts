@@ -1,5 +1,5 @@
-import { Array as Arr, Data, Effect, Option, Predicate, Schema, type Scope } from "effect";
-import { isActivityEmbedded } from "./context.ts";
+import { Array as Arr, Effect, Option, Predicate, Schema, type Scope } from "effect";
+import { isActivityEmbedded, methodGuard } from "./context.ts";
 
 export interface ActivityProxyUrlOptions {
   readonly prefix?: string;
@@ -109,49 +109,20 @@ export interface ActivityPatchUrlMappingsConfig {
   readonly target?: ActivityPatchTarget;
 }
 
-type CompiledHost = Data.TaggedEnum<{
-  readonly Exact: { readonly value: string };
-  readonly Pattern: { readonly regex: RegExp };
-}>;
-
-const CompiledHost = Data.taggedEnum<CompiledHost>();
-
-type CompiledPort = Data.TaggedEnum<{
-  readonly Empty: {};
-  readonly Exact: { readonly value: string };
-  readonly Pattern: { readonly regex: RegExp };
-}>;
-
-const CompiledPort = Data.taggedEnum<CompiledPort>();
-
-type CompiledPath = Data.TaggedEnum<{
-  readonly Any: {};
-  readonly Pattern: { readonly regex: RegExp };
-}>;
-
-const CompiledPath = Data.taggedEnum<CompiledPath>();
-
-type CompiledPrefix = Data.TaggedEnum<{
-  readonly Static: { readonly normalized: string };
-  readonly Template: {
-    readonly parts: ReadonlyArray<string>;
-    readonly params: ReadonlyArray<string>;
-  };
-}>;
-
-const CompiledPrefix = Data.taggedEnum<CompiledPrefix>();
-
-const isExactHost = CompiledHost.$is("Exact");
-const isEmptyPort = CompiledPort.$is("Empty");
-const isExactPort = CompiledPort.$is("Exact");
-const isPatternPath = CompiledPath.$is("Pattern");
-const isStaticPrefix = CompiledPrefix.$is("Static");
+interface CompiledPrefixTemplate {
+  readonly parts: ReadonlyArray<string>;
+  readonly params: ReadonlyArray<string>;
+}
 
 interface CompiledMapping {
-  readonly prefix: CompiledPrefix;
-  readonly host: CompiledHost;
-  readonly port: CompiledPort;
-  readonly path: CompiledPath;
+  readonly staticPrefix: string | undefined;
+  readonly prefixTemplate: CompiledPrefixTemplate | undefined;
+  readonly exactHost: string | undefined;
+  readonly hostRegex: RegExp | undefined;
+  readonly expectEmptyPort: boolean;
+  readonly exactPort: string | undefined;
+  readonly portRegex: RegExp | undefined;
+  readonly pathRegex: RegExp | undefined;
 }
 
 interface ResolvedRewriteContext {
@@ -159,16 +130,6 @@ interface ResolvedRewriteContext {
   readonly prefixHost: string;
   readonly proxyPrefix: string;
 }
-
-type PatchHandle = Data.TaggedEnum<{
-  readonly Skipped: {};
-  readonly Active: {
-    readonly target: ActivityPatchTarget;
-    readonly cleanups: ReadonlyArray<() => void>;
-  };
-}>;
-
-const PatchHandle = Data.taggedEnum<PatchHandle>();
 
 type DescriptorOwner = ActivityPatchTarget | ActivityPatchXhrPrototype;
 
@@ -181,29 +142,6 @@ const PORT_SEGMENT_REGEX = /^(?:\d+|\{[a-z]+\})$/;
 
 const patchedTargets = new WeakSet<ActivityPatchTarget>();
 
-const GetAttributeFnSchema = Schema.declare(
-  (value): value is ActivityPatchElementLike["getAttribute"] => Predicate.isFunction(value),
-);
-
-const SetAttributeFnSchema = Schema.declare(
-  (value): value is ActivityPatchElementLike["setAttribute"] => Predicate.isFunction(value),
-);
-
-const HasAttributeFnSchema = Schema.declare(
-  (value): value is ActivityPatchElementLike["hasAttribute"] => Predicate.isFunction(value),
-);
-
-const QuerySelectorAllFnSchema = Schema.declare(
-  (value): value is ActivityPatchElementLike["querySelectorAll"] => Predicate.isFunction(value),
-);
-
-const ElementLikeSchema = Schema.Struct({
-  getAttribute: GetAttributeFnSchema,
-  setAttribute: SetAttributeFnSchema,
-  hasAttribute: HasAttributeFnSchema,
-  querySelectorAll: QuerySelectorAllFnSchema,
-});
-
 const GlobalLocationHrefSchema = Schema.Struct({
   location: Schema.Struct({
     href: Schema.String,
@@ -214,7 +152,13 @@ const GlobalWindowSchema = Schema.Struct({
   window: Schema.declare((value): value is ActivityPatchTarget => Predicate.isObject(value)),
 });
 
-const isElementLike = Schema.is(ElementLikeSchema);
+const isElementLike = methodGuard<ActivityPatchElementLike>([
+  "getAttribute",
+  "setAttribute",
+  "hasAttribute",
+  "querySelectorAll",
+]);
+
 const decodeGlobalLocationHref = Schema.decodeUnknownOption(GlobalLocationHrefSchema);
 const isGlobalWindow = Schema.is(GlobalWindowSchema);
 const decodeNonEmptyString = Schema.decodeUnknownOption(Schema.NonEmptyString);
@@ -261,7 +205,7 @@ const compileSegmentPattern = (
 
 const hasSubstitution = (segment: string): boolean => SUBSTITUTION_TEST_REGEX.test(segment);
 
-const compilePrefix = (template: string): CompiledPrefix => {
+const compilePrefixTemplate = (template: string): CompiledPrefixTemplate | undefined => {
   const parts: Array<string> = [];
   const params: Array<string> = [];
   let lastIndex = 0;
@@ -279,12 +223,12 @@ const compilePrefix = (template: string): CompiledPrefix => {
   }
 
   if (params.length === 0) {
-    return CompiledPrefix.Static({ normalized: normalizePrefix(template) });
+    return undefined;
   }
 
   parts.push(template.slice(lastIndex));
 
-  return CompiledPrefix.Template({ parts, params });
+  return { parts, params };
 };
 
 const compileMapping = (mapping: ActivityUrlMapping): CompiledMapping => {
@@ -302,28 +246,22 @@ const compileMapping = (mapping: ActivityUrlMapping): CompiledMapping => {
 
   const hostPart = hasPort ? authority.slice(0, colonIndex) : authority;
   const portPart = hasPort ? authority.slice(colonIndex + 1) : undefined;
-
-  const host = hasSubstitution(hostPart)
-    ? CompiledHost.Pattern({ regex: compileSegmentPattern(hostPart, "[\\w-]+", "$") })
-    : CompiledHost.Exact({ value: hostPart });
-
-  const port =
-    portPart === undefined
-      ? CompiledPort.Empty()
-      : hasSubstitution(portPart)
-        ? CompiledPort.Pattern({ regex: compileSegmentPattern(portPart, "\\d+", "$") })
-        : CompiledPort.Exact({ value: portPart });
-
-  const path =
-    normalizedPath.length > 0
-      ? CompiledPath.Pattern({ regex: compileSegmentPattern(normalizedPath, "[\\w-]+", "(?=/|$)") })
-      : CompiledPath.Any();
+  const hostHasSub = hasSubstitution(hostPart);
+  const portHasSub = portPart !== undefined && hasSubstitution(portPart);
+  const prefixTemplate = compilePrefixTemplate(mapping.prefix);
 
   return {
-    prefix: compilePrefix(mapping.prefix),
-    host,
-    port,
-    path,
+    staticPrefix: prefixTemplate === undefined ? normalizePrefix(mapping.prefix) : undefined,
+    prefixTemplate,
+    exactHost: hostHasSub ? undefined : hostPart,
+    hostRegex: hostHasSub ? compileSegmentPattern(hostPart, "[\\w-]+", "$") : undefined,
+    expectEmptyPort: portPart === undefined,
+    exactPort: portPart !== undefined && !portHasSub ? portPart : undefined,
+    portRegex: portHasSub ? compileSegmentPattern(portPart, "\\d+", "$") : undefined,
+    pathRegex:
+      normalizedPath.length > 0
+        ? compileSegmentPattern(normalizedPath, "[\\w-]+", "(?=/|$)")
+        : undefined,
   };
 };
 
@@ -376,19 +314,25 @@ const joinThreePaths = (
 };
 
 const resolveCompiledPrefix = (
-  prefix: CompiledPrefix,
+  compiled: CompiledMapping,
   hostGroups: Readonly<Record<string, string>> | undefined,
   portGroups: Readonly<Record<string, string>> | undefined,
   pathGroups: Readonly<Record<string, string>> | undefined,
 ): string | undefined => {
-  if (isStaticPrefix(prefix)) {
-    return prefix.normalized;
+  if (compiled.staticPrefix !== undefined) {
+    return compiled.staticPrefix;
   }
 
-  let result = prefix.parts[0] ?? "";
+  const template = compiled.prefixTemplate;
 
-  for (let i = 0; i < prefix.params.length; i += 1) {
-    const name = prefix.params[i];
+  if (template === undefined) {
+    return undefined;
+  }
+
+  let result = template.parts[0] ?? "";
+
+  for (let i = 0; i < template.params.length; i += 1) {
+    const name = template.params[i];
 
     if (name === undefined) {
       return undefined;
@@ -401,7 +345,7 @@ const resolveCompiledPrefix = (
     }
 
     result += replacement;
-    result += prefix.parts[i + 1] ?? "";
+    result += template.parts[i + 1] ?? "";
   }
 
   return result;
@@ -414,12 +358,12 @@ const matchAndRewriteCompiled = (
 ): Option.Option<URL> => {
   let hostGroups: Readonly<Record<string, string>> | undefined;
 
-  if (isExactHost(compiled.host)) {
-    if (originalUrl.hostname !== compiled.host.value) {
+  if (compiled.exactHost !== undefined) {
+    if (originalUrl.hostname !== compiled.exactHost) {
       return Option.none();
     }
-  } else {
-    const hostMatch = compiled.host.regex.exec(originalUrl.hostname);
+  } else if (compiled.hostRegex !== undefined) {
+    const hostMatch = compiled.hostRegex.exec(originalUrl.hostname);
 
     if (hostMatch === null) {
       return Option.none();
@@ -430,16 +374,16 @@ const matchAndRewriteCompiled = (
 
   let portGroups: Readonly<Record<string, string>> | undefined;
 
-  if (isEmptyPort(compiled.port)) {
+  if (compiled.expectEmptyPort) {
     if (originalUrl.port.length !== 0) {
       return Option.none();
     }
-  } else if (isExactPort(compiled.port)) {
-    if (originalUrl.port !== compiled.port.value) {
+  } else if (compiled.exactPort !== undefined) {
+    if (originalUrl.port !== compiled.exactPort) {
       return Option.none();
     }
-  } else {
-    const portMatch = compiled.port.regex.exec(originalUrl.port);
+  } else if (compiled.portRegex !== undefined) {
+    const portMatch = compiled.portRegex.exec(originalUrl.port);
 
     if (portMatch === null) {
       return Option.none();
@@ -451,8 +395,8 @@ const matchAndRewriteCompiled = (
   let pathGroups: Readonly<Record<string, string>> | undefined;
   let remainderPath = originalUrl.pathname;
 
-  if (isPatternPath(compiled.path)) {
-    const pathMatch = compiled.path.regex.exec(originalUrl.pathname);
+  if (compiled.pathRegex !== undefined) {
+    const pathMatch = compiled.pathRegex.exec(originalUrl.pathname);
 
     if (pathMatch === null) {
       return Option.none();
@@ -462,7 +406,7 @@ const matchAndRewriteCompiled = (
     remainderPath = originalUrl.pathname.slice(pathMatch[0].length);
   }
 
-  const resolvedPrefix = resolveCompiledPrefix(compiled.prefix, hostGroups, portGroups, pathGroups);
+  const resolvedPrefix = resolveCompiledPrefix(compiled, hostGroups, portGroups, pathGroups);
 
   if (resolvedPrefix === undefined) {
     return Option.none();
@@ -847,13 +791,13 @@ export const patchActivityUrlMappings = (
   config?: ActivityPatchUrlMappingsConfig,
 ): Effect.Effect<void, never, Scope.Scope> =>
   Effect.acquireRelease(
-    Effect.sync((): PatchHandle => {
+    Effect.sync((): ReadonlyArray<() => void> => {
       const targetOption = resolvePatchTarget(config).pipe(
         Option.filter((candidate) => !patchedTargets.has(candidate)),
       );
 
       if (Option.isNone(targetOption)) {
-        return PatchHandle.Skipped();
+        return [];
       }
 
       const target = targetOption.value;
@@ -877,22 +821,18 @@ export const patchActivityUrlMappings = (
           : Option.none(),
       ];
 
-      const cleanups = Arr.getSomes(surfaceCleanups);
-
-      return PatchHandle.Active({ target, cleanups });
+      return [
+        () => {
+          patchedTargets.delete(target);
+        },
+        ...Arr.getSomes(surfaceCleanups),
+      ];
     }),
-    (handle) =>
+    (cleanups) =>
       Effect.sync(() => {
-        PatchHandle.$match(handle, {
-          Skipped: () => {},
-          Active: ({ target, cleanups }) => {
-            for (let index = cleanups.length - 1; index >= 0; index -= 1) {
-              cleanups[index]?.();
-            }
-
-            patchedTargets.delete(target);
-          },
-        });
+        for (let index = cleanups.length - 1; index >= 0; index -= 1) {
+          cleanups[index]?.();
+        }
       }),
   ).pipe(Effect.asVoid);
 
