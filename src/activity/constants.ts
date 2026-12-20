@@ -159,18 +159,9 @@ export const ActivityPermission = {
 
 export type ActivityPermission = (typeof ActivityPermission)[keyof typeof ActivityPermission];
 
-export type ActivityJsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | undefined
-  | ReadonlyArray<ActivityJsonValue>
-  | { readonly [key: string]: ActivityJsonValue | undefined };
+export type ActivityJsonValue = Schema.Json;
 
-export interface ActivityRpcArgs {
-  readonly [key: string]: ActivityJsonValue | undefined;
-}
+export type ActivityRpcArgs = Readonly<Record<string, Schema.Json | undefined>>;
 
 export interface ActivityHandshakePayload {
   readonly v: 1;

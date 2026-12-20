@@ -1,5 +1,5 @@
 import { Data, Effect, Schema, Stream } from "effect";
-import type { ActivityJsonValue, ActivityRpcArgs } from "./constants.ts";
+import type { ActivityRpcArgs } from "./constants.ts";
 import { ActivityDecodeError } from "./errors.ts";
 import {
   ActivityEntitlementSchema,
@@ -92,7 +92,7 @@ const LobbySpeakingArgsSchema = Schema.Struct({
   lobbyId: Schema.String,
 }).pipe(Schema.encodeKeys({ lobbyId: "lobby_id" }));
 
-const encodeEventArgs = <A, I extends Readonly<Record<string, ActivityJsonValue>>>(
+const encodeEventArgs = <A, I extends ActivityRpcArgs>(
   event: string,
   schema: Schema.Codec<A, I>,
   input: A,
@@ -132,12 +132,7 @@ export const subscribe = <A, I>(
     ),
   );
 
-const subscribeEncoded = <
-  ArgsA,
-  ArgsI extends Readonly<Record<string, ActivityJsonValue>>,
-  ResA,
-  ResI,
->(
+const subscribeEncoded = <ArgsA, ArgsI extends ActivityRpcArgs, ResA, ResI>(
   event: ActivityEventName,
   argsSchema: Schema.Codec<ArgsA, ArgsI>,
   responseSchema: Schema.Codec<ResA, ResI>,

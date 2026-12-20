@@ -1,5 +1,5 @@
 import { Data, Effect, Option, Schema, Struct } from "effect";
-import { RpcErrorCode, type ActivityJsonValue, type ActivityRpcArgs } from "./constants.ts";
+import { RpcErrorCode, type ActivityRpcArgs } from "./constants.ts";
 import { ActivityDecodeError, ActivityRpcError } from "./errors.ts";
 import {
   ActivityChannelSchema,
@@ -772,5 +772,3 @@ export const sendRaw = (command: string, args?: ActivityRpcArgs, options?: Activ
 
     return yield* transport.send(command, args, options);
   });
-
-export type { ActivityJsonValue };
