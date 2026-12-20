@@ -1,59 +1,155 @@
-import { Schema, SchemaTransformation } from "effect";
+import { Predicate, Schema, SchemaTransformation } from "effect";
 
-export const extensibleLiteral = <
-  const Values extends ReadonlyArray<string | number>,
-  const Fallback extends string | number,
+export const makeExtensibleEnumSchema = <
+  const Wire extends string | number,
+  const Mapping extends Readonly<Record<string, Wire>>,
 >(
-  values: Values,
-  fallback: Fallback,
-) =>
-  Schema.Unknown.pipe(
-    Schema.decodeTo(
-      Schema.Union([Schema.Literals(values), Schema.Literal(fallback)]),
-      SchemaTransformation.transform({
-        decode: (value): Values[number] | Fallback => {
-          for (const candidate of values) {
-            if (candidate === value) {
-              return candidate;
-            }
-          }
+  wireSchema: Schema.Codec<Wire, Wire>,
+  mapping: Mapping,
+) => {
+  const UnknownVariant = Schema.TaggedStruct("Unknown", {
+    code: wireSchema,
+  });
 
-          return fallback;
+  const isUnknown = Schema.is(UnknownVariant);
+  const byWire = new Map<Wire, keyof Mapping & string>();
+  const knownNames: Array<keyof Mapping & string> = [];
+
+  for (const [name, code] of Object.entries(mapping)) {
+    byWire.set(code, name);
+    knownNames.push(name);
+  }
+
+  const DomainSchema = Schema.Union([Schema.Literals(knownNames), UnknownVariant]);
+  const wireByName: Readonly<Record<keyof Mapping & string, Wire>> = mapping;
+
+  return wireSchema.pipe(
+    Schema.decodeTo(
+      DomainSchema,
+      SchemaTransformation.transform({
+        decode: (code) => {
+          const matched = byWire.get(code);
+
+          return Predicate.isNotUndefined(matched) ? matched : UnknownVariant.make({ code });
         },
-        encode: (value) => value,
+        encode: (value): Wire => (isUnknown(value) ? value.code : wireByName[value]),
       }),
     ),
   );
+};
 
-export const ActivityChannelTypeSchema = extensibleLiteral(
-  [0, 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 10000] as const,
-  -1,
-);
+export const ActivityChannelTypeSchema = makeExtensibleEnumSchema(Schema.Finite, {
+  guildText: 0,
+  dm: 1,
+  guildVoice: 2,
+  groupDm: 3,
+  guildCategory: 4,
+  guildAnnouncement: 5,
+  guildStore: 6,
+  announcementThread: 10,
+  publicThread: 11,
+  privateThread: 12,
+  guildStageVoice: 13,
+  guildDirectory: 14,
+  guildForum: 15,
+  guildMedia: 16,
+  lobby: 17,
+  ephemeralDm: 18,
+  gdmInvite: 19,
+  guildModMail: 20,
+  guildChat: 21,
+  activity: 10000,
+} as const);
 
 export type ActivityChannelType = typeof ActivityChannelTypeSchema.Type;
 
-export const ActivityEntitlementTypeSchema = extensibleLiteral(
-  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16] as const,
-  -1,
-);
+export const ActivityEntitlementTypeSchema = makeExtensibleEnumSchema(Schema.Finite, {
+  purchase: 1,
+  premiumSubscription: 2,
+  developerGift: 3,
+  testModePurchase: 4,
+  freePurchase: 5,
+  userGift: 6,
+  premiumPurchase: 7,
+  applicationSubscription: 8,
+  freeStaffPurchase: 9,
+  questReward: 10,
+  fractionalRedemption: 11,
+  virtualCurrencyRedemption: 12,
+  guildPowerup: 16,
+} as const);
 
 export type ActivityEntitlementTypeValue = typeof ActivityEntitlementTypeSchema.Type;
 
-export const ActivitySkuTypeSchema = extensibleLiteral([1, 2, 3, 4, 5, 6] as const, -1);
+export const ActivitySkuTypeSchema = makeExtensibleEnumSchema(Schema.Finite, {
+  application: 1,
+  dlc: 2,
+  consumable: 3,
+  bundle: 4,
+  subscription: 5,
+  subscriptionGroup: 6,
+} as const);
 
 export type ActivitySkuTypeValue = typeof ActivitySkuTypeSchema.Type;
 
-export const ActivityThermalStateSchema = extensibleLiteral([0, 1, 2, 3] as const, -1);
+export const ActivityLayoutModeSchema = makeExtensibleEnumSchema(Schema.Finite, {
+  focused: 0,
+  pip: 1,
+  grid: 2,
+} as const);
+
+export type ActivityLayoutModeValue = typeof ActivityLayoutModeSchema.Type;
+
+export const ActivityThermalStateSchema = makeExtensibleEnumSchema(Schema.Finite, {
+  nominal: 0,
+  fair: 1,
+  serious: 2,
+  critical: 3,
+} as const);
 
 export type ActivityThermalStateValue = typeof ActivityThermalStateSchema.Type;
 
-export const ActivityContextPlatformSchema = extensibleLiteral(["desktop", "mobile"] as const, -1);
+export const ActivityContextPlatformSchema = makeExtensibleEnumSchema(Schema.String, {
+  desktop: "desktop",
+  mobile: "mobile",
+} as const);
 
 export type ActivityContextPlatform = typeof ActivityContextPlatformSchema.Type;
 
-export const ActivityOrientationLockValueSchema = extensibleLiteral([1, 2, 3] as const, -1);
+export const ActivityOrientationLockValueSchema = makeExtensibleEnumSchema(Schema.Finite, {
+  unlocked: 1,
+  portrait: 2,
+  landscape: 3,
+} as const);
 
 export type ActivityOrientationLockValue = typeof ActivityOrientationLockValueSchema.Type;
+
+const OUTBOUND_ORIENTATION_WIRE = {
+  unlocked: 1,
+  portrait: 2,
+  landscape: 3,
+} as const;
+
+export const OutboundOrientationLockStateSchema = Schema.Literals([1, 2, 3]).pipe(
+  Schema.decodeTo(
+    Schema.Literals(["unlocked", "portrait", "landscape"]),
+    SchemaTransformation.transform({
+      decode: (code) => {
+        switch (code) {
+          case 1:
+            return "unlocked";
+          case 2:
+            return "portrait";
+          case 3:
+            return "landscape";
+        }
+      },
+      encode: (value) => OUTBOUND_ORIENTATION_WIRE[value],
+    }),
+  ),
+);
+
+export type OutboundOrientationLockState = typeof OutboundOrientationLockStateSchema.Type;
 
 export const ActivityAvatarDecorationDataSchema = Schema.Struct({
   asset: Schema.OptionFromOptionalNullOr(Schema.String),
@@ -372,17 +468,18 @@ const KnownContextSurfaceSchema = Schema.Union([
   }),
 ]);
 
-const UnhandledContextSurfaceSchema = Schema.Struct({
-  type: Schema.Literal(-1),
+const UnknownContextSurfaceSchema = Schema.TaggedStruct("Unknown", {
+  raw: Schema.Unknown,
 });
 
 const isKnownContextSurfaceWire = Schema.is(KnownContextSurfaceWireSchema);
 
 export const ActivityContextSurfaceSchema = Schema.Unknown.pipe(
   Schema.decodeTo(
-    Schema.Union([KnownContextSurfaceSchema, UnhandledContextSurfaceSchema]),
+    Schema.Union([KnownContextSurfaceSchema, UnknownContextSurfaceSchema]),
     SchemaTransformation.transform({
-      decode: (value) => (isKnownContextSurfaceWire(value) ? value : { type: -1 as const }),
+      decode: (value) =>
+        isKnownContextSurfaceWire(value) ? value : UnknownContextSurfaceSchema.make({ raw: value }),
       encode: (value) => value,
     }),
   ),
@@ -422,3 +519,9 @@ export const ActivityQuestEnrollmentStatusSchema = Schema.Struct({
 });
 
 export type ActivityQuestEnrollmentStatus = typeof ActivityQuestEnrollmentStatusSchema.Type;
+
+export const ParticipantsResponseSchema = Schema.Struct({
+  participants: Schema.Array(ActivityUserSchema),
+});
+
+export type ParticipantsResponse = typeof ParticipantsResponseSchema.Type;

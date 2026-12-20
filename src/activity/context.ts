@@ -1,4 +1,4 @@
-import { Effect, Option, Predicate, Schema } from "effect";
+import { Effect, Option, Predicate, Schema, SchemaTransformation } from "effect";
 import { ActivityPlatform, type ActivityWireMessage } from "./constants.ts";
 import { ActivityNotEmbeddedError } from "./errors.ts";
 
@@ -44,134 +44,134 @@ export interface ActivityContext {
   readonly mobileAppVersion: Option.Option<string>;
 }
 
-const PostMessageTargetSchema: Schema.Codec<ActivityPostMessageTarget> = Schema.declare(
-  (value): value is ActivityPostMessageTarget =>
-    Predicate.isObject(value) &&
-    Predicate.hasProperty(value, "postMessage") &&
-    Predicate.isFunction(value.postMessage),
+const PostMessageFnSchema = Schema.declare(
+  (value): value is ActivityPostMessageTarget["postMessage"] => Predicate.isFunction(value),
 );
 
-const HostWindowSchema: Schema.Codec<ActivityHostWindow> = Schema.declare(
-  (value): value is ActivityHostWindow => {
-    if (!Predicate.isObject(value)) {
-      return false;
-    }
-
-    if (
-      !Predicate.hasProperty(value, "location") ||
-      !Predicate.isObject(value.location) ||
-      !Predicate.hasProperty(value.location, "origin") ||
-      !Predicate.isString(value.location.origin) ||
-      !Predicate.hasProperty(value.location, "search") ||
-      !Predicate.isString(value.location.search)
-    ) {
-      return false;
-    }
-
-    return (
-      Predicate.hasProperty(value, "addEventListener") &&
-      Predicate.isFunction(value.addEventListener) &&
-      Predicate.hasProperty(value, "removeEventListener") &&
-      Predicate.isFunction(value.removeEventListener)
-    );
-  },
+const AddEventListenerFnSchema = Schema.declare(
+  (value): value is ActivityHostWindow["addEventListener"] => Predicate.isFunction(value),
 );
 
-const GlobalWithHostWindowSchema = Schema.Struct({
-  window: HostWindowSchema,
+const RemoveEventListenerFnSchema = Schema.declare(
+  (value): value is ActivityHostWindow["removeEventListener"] => Predicate.isFunction(value),
+);
+
+const PostMessageTargetSchema = Schema.Struct({
+  postMessage: PostMessageFnSchema,
 });
 
-const decodeGlobalHostWindow = Schema.decodeUnknownOption(GlobalWithHostWindowSchema);
+const HostWindowSchema = Schema.Struct({
+  location: Schema.Struct({
+    origin: Schema.String,
+    search: Schema.String,
+  }),
+  addEventListener: AddEventListenerFnSchema,
+  removeEventListener: RemoveEventListenerFnSchema,
+});
+
+const GlobalWithWindowSchema = Schema.Struct({
+  window: Schema.Unknown,
+});
+
 const isPostMessageTarget = Schema.is(PostMessageTargetSchema);
+const isHostWindow = Schema.is(HostWindowSchema);
+const isGlobalWithWindow = Schema.is(GlobalWithWindowSchema);
+const decodeNonEmptyString = Schema.decodeUnknownOption(Schema.NonEmptyString);
+const readParentOpener = Option.liftThrowable((parent: ActivityPostMessageTarget) => parent.opener);
 
 export const resolveDefaultHostWindow = (): Option.Option<ActivityHostWindow> =>
-  Option.map(decodeGlobalHostWindow(globalThis), (decoded) => decoded.window);
+  Option.liftPredicate(isGlobalWithWindow)(globalThis).pipe(
+    Option.map((root) => root.window),
+    Option.filter(isHostWindow),
+  );
 
 export const resolveRpcServerSource = (
   host: ActivityHostWindow,
-): Option.Option<readonly [ActivityPostMessageTarget, string]> => {
-  const parent = host.parent;
+): Option.Option<readonly [ActivityPostMessageTarget, string]> =>
+  Option.fromNullishOr(host.parent).pipe(
+    Option.filter(isPostMessageTarget),
+    Option.map((parent) => {
+      const target = readParentOpener(parent).pipe(
+        Option.filter(isPostMessageTarget),
+        Option.getOrElse(() => parent),
+      );
 
-  if (!isPostMessageTarget(parent)) {
-    return Option.none();
-  }
+      const targetOrigin = decodeNonEmptyString(host.document?.referrer).pipe(
+        Option.getOrElse(() => "*"),
+      );
 
-  const opener = parent.opener;
-  const target = isPostMessageTarget(opener) ? opener : parent;
-  const referrer = host.document?.referrer;
-  const targetOrigin = referrer !== undefined && referrer.length > 0 ? referrer : "*";
+      return [target, targetOrigin] as const;
+    }),
+  );
 
-  return Option.some([target, targetOrigin] as const);
-};
+const OptionalNonEmptyParam = Schema.OptionFromOptional(Schema.String).pipe(
+  Schema.decodeTo(
+    Schema.Option(Schema.NonEmptyString),
+    SchemaTransformation.transform({
+      decode: (value) => Option.filter(value, (entry) => entry.length > 0),
+      encode: (value) => value,
+    }),
+  ),
+);
 
-const nonEmptyParam = (params: URLSearchParams, key: string): Option.Option<string> => {
-  const value = params.get(key);
+const ActivityQueryParamsSchema = Schema.Struct({
+  frameId: Schema.NonEmptyString,
+  instanceId: Schema.NonEmptyString,
+  platform: ActivityPlatform,
+  guildId: OptionalNonEmptyParam,
+  channelId: OptionalNonEmptyParam,
+  customId: OptionalNonEmptyParam,
+  referrerId: OptionalNonEmptyParam,
+  locationId: OptionalNonEmptyParam,
+  mobileAppVersion: OptionalNonEmptyParam,
+}).pipe(
+  Schema.encodeKeys({
+    frameId: "frame_id",
+    instanceId: "instance_id",
+    platform: "platform",
+    guildId: "guild_id",
+    channelId: "channel_id",
+    customId: "custom_id",
+    referrerId: "referrer_id",
+    locationId: "location_id",
+    mobileAppVersion: "mobile_app_version",
+  }),
+);
 
-  if (value === null || value.length === 0) {
-    return Option.none();
-  }
+const ActivityQueryFromSearchParams = Schema.fromURLSearchParams(ActivityQueryParamsSchema);
 
-  return Option.some(value);
-};
+const decodeActivityQueryEffect = Schema.decodeUnknownEffect(ActivityQueryFromSearchParams);
+const decodeActivityQueryOption = Schema.decodeUnknownOption(ActivityQueryFromSearchParams);
 
-const isActivityPlatform = Schema.is(ActivityPlatform);
+const MajorMobileVersionFromString = Schema.Trim.pipe(
+  Schema.check(Schema.isPattern(/^[0-9]+(?:\..*)?$/)),
+  Schema.decodeTo(
+    Schema.FiniteFromString,
+    SchemaTransformation.transform({
+      decode: (raw) => raw.replace(/\..*$/, ""),
+      encode: (major) => major,
+    }),
+  ),
+);
+
+const decodeMajorMobileVersion = Schema.decodeUnknownOption(MajorMobileVersionFromString);
 
 export const parseActivityContext = (
   clientId: string,
   search: string,
-): Effect.Effect<ActivityContext, ActivityNotEmbeddedError> => {
-  const params = new URLSearchParams(search);
-  const frameId = nonEmptyParam(params, "frame_id");
-
-  if (Option.isNone(frameId)) {
-    return Effect.fail(
-      new ActivityNotEmbeddedError({
-        reason: "Missing required query parameter: frame_id",
-      }),
-    );
-  }
-
-  const instanceId = nonEmptyParam(params, "instance_id");
-
-  if (Option.isNone(instanceId)) {
-    return Effect.fail(
-      new ActivityNotEmbeddedError({
-        reason: "Missing required query parameter: instance_id",
-      }),
-    );
-  }
-
-  const rawPlatform = nonEmptyParam(params, "platform");
-
-  if (Option.isNone(rawPlatform)) {
-    return Effect.fail(
-      new ActivityNotEmbeddedError({
-        reason: "Missing required query parameter: platform",
-      }),
-    );
-  }
-
-  if (!isActivityPlatform(rawPlatform.value)) {
-    return Effect.fail(
-      new ActivityNotEmbeddedError({
-        reason: `Invalid query parameter "platform": "${rawPlatform.value}". Expected "desktop" or "mobile".`,
-      }),
-    );
-  }
-
-  return Effect.succeed({
-    clientId,
-    frameId: frameId.value,
-    instanceId: instanceId.value,
-    platform: rawPlatform.value,
-    guildId: nonEmptyParam(params, "guild_id"),
-    channelId: nonEmptyParam(params, "channel_id"),
-    customId: nonEmptyParam(params, "custom_id"),
-    referrerId: nonEmptyParam(params, "referrer_id"),
-    locationId: nonEmptyParam(params, "location_id"),
-    mobileAppVersion: nonEmptyParam(params, "mobile_app_version"),
-  });
-};
+): Effect.Effect<ActivityContext, ActivityNotEmbeddedError> =>
+  decodeActivityQueryEffect(new URLSearchParams(search)).pipe(
+    Effect.map((parsed) => ({
+      clientId,
+      ...parsed,
+    })),
+    Effect.mapError(
+      (error) =>
+        new ActivityNotEmbeddedError({
+          reason: `Invalid embedded activity query parameters: ${error.message}`,
+        }),
+    ),
+  );
 
 export const isActivityEmbedded = (search?: string): boolean => {
   const resolvedSearch =
@@ -179,44 +179,10 @@ export const isActivityEmbedded = (search?: string): boolean => {
       ? Option.some(search)
       : Option.map(resolveDefaultHostWindow(), (win) => win.location.search);
 
-  if (Option.isNone(resolvedSearch)) {
-    return false;
-  }
-
-  const params = new URLSearchParams(resolvedSearch.value);
-  const frameId = params.get("frame_id");
-  const instanceId = params.get("instance_id");
-  const platform = params.get("platform");
-
-  return (
-    frameId !== null &&
-    frameId.length > 0 &&
-    instanceId !== null &&
-    instanceId.length > 0 &&
-    platform !== null &&
-    isActivityPlatform(platform)
+  return Option.exists(resolvedSearch, (value) =>
+    Option.isSome(decodeActivityQueryOption(new URLSearchParams(value))),
   );
 };
 
-export const parseMajorMobileVersion = (version: Option.Option<string>): Option.Option<number> => {
-  if (Option.isNone(version)) {
-    return Option.none();
-  }
-
-  const raw = version.value.trim();
-
-  if (raw.length === 0) {
-    return Option.none();
-  }
-
-  const dotIndex = raw.indexOf(".");
-  const majorPart = dotIndex === -1 ? raw : raw.slice(0, dotIndex);
-
-  if (!/^[0-9]+$/.test(majorPart)) {
-    return Option.none();
-  }
-
-  const major = Number.parseInt(majorPart, 10);
-
-  return Number.isFinite(major) ? Option.some(major) : Option.none();
-};
+export const parseMajorMobileVersion = (version: Option.Option<string>): Option.Option<number> =>
+  Option.flatMap(version, decodeMajorMobileVersion);

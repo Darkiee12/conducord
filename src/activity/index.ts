@@ -1,7 +1,9 @@
+import { Effect } from "effect";
 import {
   authenticate,
   authorize,
   captureLog,
+  clearActivity,
   close,
   context,
   encourageHardwareAcceleration,
@@ -59,6 +61,7 @@ import {
 import {
   ActivityTransport as ActivityTransportServiceTag,
   liveActivityTransport,
+  type ActivityTransportLiveOptions,
   memoryActivityTransport,
   testActivityTransport,
 } from "./transport.ts";
@@ -143,7 +146,11 @@ export {
   ActivityUserSchema,
   ActivityUserVoiceStateSchema,
   ActivityVoiceStateSchema,
-  extensibleLiteral,
+  ActivityLayoutModeSchema,
+  makeExtensibleEnumSchema,
+  OutboundOrientationLockStateSchema,
+  type ActivityLayoutModeValue,
+  type OutboundOrientationLockState,
   hasActivityPermission,
   type ActivityAvatarDecorationData,
   type ActivityChannel,
@@ -178,6 +185,8 @@ export {
 } from "./schemas.ts";
 
 export {
+  ActivityPkceSchema,
+  ActivityPresence,
   AuthenticateApplicationSchema,
   AuthenticateResponseSchema,
   AuthorizeResponseSchema,
@@ -196,6 +205,7 @@ export {
   ParticipantsResponseSchema,
   QuestStartTimerResponseSchema,
   RequestProxyTicketRefreshResponseSchema,
+  SetActivityPayloadSchema,
   SetConfigResponseSchema,
   ShareLinkResponseSchema,
   StartPurchaseResponseSchema,
@@ -203,6 +213,7 @@ export {
   authenticate,
   authorize,
   captureLog,
+  clearActivity,
   close,
   context,
   encourageHardwareAcceleration,
@@ -240,6 +251,7 @@ export {
   shareLink,
   startPurchase,
   userSettingsGetLocale,
+  type ActivityPkce,
   type AuthenticateInput,
   type AuthenticateResponse,
   type AuthorizeInput,
@@ -286,7 +298,9 @@ export {
 
 export {
   ActivityEntitlementCreateSchema,
+  ActivityEventName,
   ActivityJoinEventSchema,
+  ActivitySpeakingTarget,
   ActivityLayoutModeUpdateSchema,
   ActivitySpeakingEventSchema,
   ActivityThermalStateUpdateSchema,
@@ -309,7 +323,6 @@ export {
   type ActivitySpeakingEvent,
   type ActivityThermalStateUpdate,
   type CurrentGuildMemberUpdateArgs,
-  type SpeakingEventArgs,
   type VoiceStateUpdateArgs,
 } from "./events.ts";
 
@@ -351,7 +364,17 @@ export const ActivityTransport = Object.assign(ActivityTransportServiceTag, {
   memory: memoryActivityTransport,
 });
 
+const layer = (options: ActivityTransportLiveOptions) =>
+  liveActivityTransport({ ...options, waitForReady: options.waitForReady ?? true });
+
+const run = <A, E>(
+  options: ActivityTransportLiveOptions,
+  effect: Effect.Effect<A, E, ActivityTransportServiceTag>,
+) => Effect.scoped(Effect.provide(effect, layer(options)));
+
 export const Activity = {
+  layer,
+  run,
   isEmbedded: isActivityEmbedded,
   parseContext: parseActivityContext,
   ready,
@@ -389,6 +412,7 @@ export const Activity = {
   questStartTimer,
   requestProxyTicketRefresh,
   setActivity,
+  clearActivity,
   setConfig,
   setOrientationLockState,
   startPurchase,

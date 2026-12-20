@@ -1,10 +1,5 @@
-import { Effect, Option, Schema } from "effect";
-import {
-  RpcErrorCode,
-  type ActivityJsonValue,
-  type ActivityOrientationLockState,
-  type ActivityRpcArgs,
-} from "./constants.ts";
+import { Data, Effect, Option, Schema, Struct } from "effect";
+import { RpcErrorCode, type ActivityJsonValue, type ActivityRpcArgs } from "./constants.ts";
 import { ActivityDecodeError, ActivityRpcError } from "./errors.ts";
 import {
   ActivityChannelSchema,
@@ -21,12 +16,49 @@ import {
   ActivityRoleSchema,
   ActivitySkuSchema,
   ActivityUserSchema,
+  OutboundOrientationLockStateSchema,
+  ParticipantsResponseSchema,
 } from "./schemas.ts";
 import { ActivityTransport, type ActivitySendOptions } from "./transport.ts";
 
-export { ActivityChannelSchema, ActivityUserSchema } from "./schemas.ts";
+export {
+  ActivityChannelSchema,
+  ActivityUserSchema,
+  ParticipantsResponseSchema,
+} from "./schemas.ts";
 
-export type { ActivityChannel, ActivityUser } from "./schemas.ts";
+export type { ActivityChannel, ActivityUser, ParticipantsResponse } from "./schemas.ts";
+
+const stripUndefinedEntries = (
+  record: Readonly<Record<string, ActivityJsonValue | undefined>>,
+): ActivityRpcArgs => {
+  const result: Record<string, ActivityJsonValue> = {};
+
+  for (const [key, value] of Object.entries(record)) {
+    if (value !== undefined) {
+      result[key] = value;
+    }
+  }
+
+  return result;
+};
+
+const encodeRpcArgs = <A, I extends Readonly<Record<string, ActivityJsonValue | undefined>>>(
+  command: string,
+  schema: Schema.Codec<A, I>,
+  input: A,
+): Effect.Effect<ActivityRpcArgs, ActivityDecodeError> =>
+  Schema.encodeEffect(schema)(input).pipe(
+    Effect.map(stripUndefinedEntries),
+    Effect.mapError(
+      (cause) =>
+        new ActivityDecodeError({
+          command,
+          message: `Failed to encode arguments for Activity command "${command}".`,
+          cause,
+        }),
+    ),
+  );
 
 const sendAndDecode = <A, I>(
   command: string,
@@ -84,6 +116,63 @@ const sendVoid = (command: string, args?: ActivityRpcArgs, options?: ActivitySen
     yield* transport.send(command, args, options);
   });
 
+const sendEncoded = <
+  ArgsA,
+  ArgsI extends Readonly<Record<string, ActivityJsonValue | undefined>>,
+  ResA,
+  ResI,
+>(
+  command: string,
+  argsSchema: Schema.Codec<ArgsA, ArgsI>,
+  responseSchema: Schema.Codec<ResA, ResI>,
+  input: ArgsA,
+  options?: ActivitySendOptions,
+) =>
+  Effect.gen(function* () {
+    const args = yield* encodeRpcArgs(command, argsSchema, input);
+
+    return yield* sendAndDecode(command, responseSchema, args, options);
+  });
+
+const sendEncodedOption = <
+  ArgsA,
+  ArgsI extends Readonly<Record<string, ActivityJsonValue | undefined>>,
+  ResA,
+  ResI,
+>(
+  command: string,
+  argsSchema: Schema.Codec<ArgsA, ArgsI>,
+  responseSchema: Schema.Codec<ResA, ResI>,
+  input: ArgsA,
+  options?: ActivitySendOptions,
+) =>
+  Effect.gen(function* () {
+    const args = yield* encodeRpcArgs(command, argsSchema, input);
+
+    return yield* sendAndDecodeOption(command, responseSchema, args, options);
+  });
+
+const sendEncodedVoid = <
+  ArgsA,
+  ArgsI extends Readonly<Record<string, ActivityJsonValue | undefined>>,
+>(
+  command: string,
+  argsSchema: Schema.Codec<ArgsA, ArgsI>,
+  input: ArgsA,
+  options?: ActivitySendOptions,
+) =>
+  Effect.gen(function* () {
+    const args = yield* encodeRpcArgs(command, argsSchema, input);
+    yield* sendVoid(command, args, options);
+  });
+
+export const ActivityPkceSchema = Schema.Struct({
+  challenge: Schema.String,
+  method: Schema.optional(Schema.Literals(["S256"])),
+});
+
+export type ActivityPkce = typeof ActivityPkceSchema.Type;
+
 export const AuthorizeResponseSchema = Schema.Struct({
   code: Schema.String,
 });
@@ -95,30 +184,48 @@ export interface AuthorizeInput {
   readonly responseType?: "code";
   readonly state?: string;
   readonly prompt?: "none";
-  readonly codeChallenge?: string;
-  readonly codeChallengeMethod?: "S256";
+  readonly pkce?: ActivityPkce;
   readonly nonce?: string;
 }
 
-const buildAuthorizeArgs = (clientId: string, input: AuthorizeInput): ActivityRpcArgs => ({
-  client_id: clientId,
-  response_type: input.responseType ?? "code",
-  scope: input.scope,
-  ...(input.state !== undefined ? { state: input.state } : undefined),
-  ...(input.prompt !== undefined ? { prompt: input.prompt } : undefined),
-  ...(input.codeChallenge !== undefined ? { code_challenge: input.codeChallenge } : undefined),
-  ...(input.codeChallengeMethod !== undefined
-    ? { code_challenge_method: input.codeChallengeMethod }
-    : undefined),
-  ...(input.nonce !== undefined ? { nonce: input.nonce } : undefined),
-});
+const AuthorizeWireArgsSchema = Schema.Struct({
+  clientId: Schema.String,
+  responseType: Schema.Literals(["code"]),
+  scope: Schema.Array(Schema.String),
+  state: Schema.optional(Schema.String),
+  prompt: Schema.optional(Schema.Literals(["none"])),
+  codeChallenge: Schema.optional(Schema.String),
+  codeChallengeMethod: Schema.optional(Schema.Literals(["S256"])),
+  nonce: Schema.optional(Schema.String),
+}).pipe(
+  Schema.encodeKeys({
+    clientId: "client_id",
+    responseType: "response_type",
+    codeChallenge: "code_challenge",
+    codeChallengeMethod: "code_challenge_method",
+  }),
+);
 
 export const authorize = (input: AuthorizeInput, options?: ActivitySendOptions) =>
   Effect.gen(function* () {
     const transport = yield* ActivityTransport;
-    const args = buildAuthorizeArgs(transport.context.clientId, input);
 
-    return yield* sendAndDecode("AUTHORIZE", AuthorizeResponseSchema, args, options);
+    return yield* sendEncoded(
+      "AUTHORIZE",
+      AuthorizeWireArgsSchema,
+      AuthorizeResponseSchema,
+      {
+        clientId: transport.context.clientId,
+        responseType: input.responseType ?? "code",
+        scope: input.scope,
+        state: input.state,
+        prompt: input.prompt,
+        codeChallenge: input.pkce?.challenge,
+        codeChallengeMethod: input.pkce?.method,
+        nonce: input.nonce,
+      },
+      options,
+    );
   });
 
 export const AuthenticateApplicationSchema = Schema.Struct({
@@ -139,17 +246,14 @@ export const AuthenticateResponseSchema = Schema.Struct({
 
 export type AuthenticateResponse = typeof AuthenticateResponseSchema.Type;
 
-export interface AuthenticateInput {
-  readonly accessToken: string | null;
-}
+const AuthenticateArgsSchema = Schema.Struct({
+  accessToken: Schema.NullOr(Schema.String),
+}).pipe(Schema.encodeKeys({ accessToken: "access_token" }));
+
+export type AuthenticateInput = typeof AuthenticateArgsSchema.Type;
 
 export const authenticate = (input: AuthenticateInput, options?: ActivitySendOptions) =>
-  sendAndDecode(
-    "AUTHENTICATE",
-    AuthenticateResponseSchema,
-    { access_token: input.accessToken },
-    options,
-  );
+  sendEncoded("AUTHENTICATE", AuthenticateArgsSchema, AuthenticateResponseSchema, input, options);
 
 export const OpenExternalLinkResponseSchema = Schema.Struct({
   opened: Schema.OptionFromOptionalNullOr(Schema.Boolean),
@@ -193,33 +297,25 @@ export const ShareLinkResponseSchema = Schema.Struct({
 
 export type ShareLinkResponse = typeof ShareLinkResponseSchema.Type;
 
-export interface ShareLinkInput {
-  readonly message: string;
-  readonly customId?: string;
-  readonly linkId?: string;
-}
+const ShareLinkArgsSchema = Schema.Struct({
+  message: Schema.String,
+  customId: Schema.optional(Schema.String),
+  linkId: Schema.optional(Schema.String),
+}).pipe(Schema.encodeKeys({ customId: "custom_id", linkId: "link_id" }));
 
-const buildShareLinkArgs = (input: ShareLinkInput): ActivityRpcArgs => ({
-  message: input.message,
-  ...(input.customId !== undefined ? { custom_id: input.customId } : undefined),
-  ...(input.linkId !== undefined ? { link_id: input.linkId } : undefined),
-});
+export type ShareLinkInput = typeof ShareLinkArgsSchema.Type;
 
 export const shareLink = (input: ShareLinkInput, options?: ActivitySendOptions) =>
-  sendAndDecode("SHARE_LINK", ShareLinkResponseSchema, buildShareLinkArgs(input), options);
+  sendEncoded("SHARE_LINK", ShareLinkArgsSchema, ShareLinkResponseSchema, input, options);
 
-export interface GetChannelInput {
-  readonly channelId: string;
-}
+const GetChannelArgsSchema = Schema.Struct({
+  channelId: Schema.String,
+}).pipe(Schema.encodeKeys({ channelId: "channel_id" }));
+
+export type GetChannelInput = typeof GetChannelArgsSchema.Type;
 
 export const getChannel = (input: GetChannelInput, options?: ActivitySendOptions) =>
-  sendAndDecode("GET_CHANNEL", ActivityChannelSchema, { channel_id: input.channelId }, options);
-
-export const ParticipantsResponseSchema = Schema.Struct({
-  participants: Schema.Array(ActivityUserSchema),
-});
-
-export type ParticipantsResponse = typeof ParticipantsResponseSchema.Type;
+  sendEncoded("GET_CHANNEL", GetChannelArgsSchema, ActivityChannelSchema, input, options);
 
 export const getInstanceConnectedParticipants = (options?: ActivitySendOptions) =>
   sendAndDecode(
@@ -235,13 +331,15 @@ export const CaptureLogLevel = Schema.Literals(["log", "warn", "debug", "info", 
 
 export type CaptureLogLevel = typeof CaptureLogLevel.Type;
 
-export interface CaptureLogInput {
-  readonly level: CaptureLogLevel;
-  readonly message: string;
-}
+const CaptureLogArgsSchema = Schema.Struct({
+  level: CaptureLogLevel,
+  message: Schema.String,
+});
+
+export type CaptureLogInput = typeof CaptureLogArgsSchema.Type;
 
 export const captureLog = (input: CaptureLogInput, options?: ActivitySendOptions) =>
-  sendVoid("CAPTURE_LOG", { level: input.level, message: input.message }, options);
+  sendEncodedVoid("CAPTURE_LOG", CaptureLogArgsSchema, input, options);
 
 export const EncourageHardwareAccelerationResponseSchema = Schema.Struct({
   enabled: Schema.Boolean,
@@ -264,17 +362,16 @@ export const GetChannelsResponseSchema = Schema.Struct({
 
 export type GetChannelsResponse = typeof GetChannelsResponseSchema.Type;
 
-export interface GetChannelsInput {
-  readonly guildId?: string | null;
-}
+const GetChannelsArgsSchema = Schema.Struct({
+  guildId: Schema.optional(Schema.NullOr(Schema.String)),
+}).pipe(Schema.encodeKeys({ guildId: "guild_id" }));
+
+export type GetChannelsInput = typeof GetChannelsArgsSchema.Type;
 
 export const getChannels = (input?: GetChannelsInput, options?: ActivitySendOptions) =>
-  sendAndDecode(
-    "GET_CHANNELS",
-    GetChannelsResponseSchema,
-    input?.guildId !== undefined ? { guild_id: input.guildId } : undefined,
-    options,
-  );
+  input === undefined
+    ? sendAndDecode("GET_CHANNELS", GetChannelsResponseSchema, undefined, options)
+    : sendEncoded("GET_CHANNELS", GetChannelsArgsSchema, GetChannelsResponseSchema, input, options);
 
 export const GetChannelPermissionsResponseSchema = Schema.Struct({
   permissions: ActivityPermissionsSchema,
@@ -291,18 +388,21 @@ export const getContext = (options?: ActivitySendOptions) =>
 export const getCurrentUser = (options?: ActivitySendOptions) =>
   sendAndDecodeOption("GET_CURRENT_USER", ActivityUserSchema, undefined, options);
 
-export interface GetCurrentUserGuildMemberInput {
-  readonly guildId: string;
-}
+const GetCurrentUserGuildMemberArgsSchema = Schema.Struct({
+  guildId: Schema.String,
+}).pipe(Schema.encodeKeys({ guildId: "guild_id" }));
+
+export type GetCurrentUserGuildMemberInput = typeof GetCurrentUserGuildMemberArgsSchema.Type;
 
 export const getCurrentUserGuildMember = (
   input: GetCurrentUserGuildMemberInput,
   options?: ActivitySendOptions,
 ) =>
-  sendAndDecodeOption(
+  sendEncodedOption(
     "GET_CURRENT_USER_GUILD_MEMBER",
+    GetCurrentUserGuildMemberArgsSchema,
     ActivityGuildMemberSchema,
-    { guild_id: input.guildId },
+    input,
     options,
   );
 
@@ -315,32 +415,29 @@ export type GetEntitlementsResponse = typeof GetEntitlementsResponseSchema.Type;
 export const getEntitlements = (options?: ActivitySendOptions) =>
   sendAndDecode("GET_ENTITLEMENTS_EMBEDDED", GetEntitlementsResponseSchema, undefined, options);
 
-export interface GetGuildInput {
-  readonly guildId: string;
-  readonly timeout?: number;
-}
+const GetGuildArgsSchema = Schema.Struct({
+  guildId: Schema.String,
+  timeout: Schema.optional(Schema.Finite),
+}).pipe(Schema.encodeKeys({ guildId: "guild_id" }));
+
+export type GetGuildInput = typeof GetGuildArgsSchema.Type;
 
 export const getGuild = (input: GetGuildInput, options?: ActivitySendOptions) =>
-  sendAndDecode(
-    "GET_GUILD",
-    ActivityGuildSummarySchema,
-    {
-      guild_id: input.guildId,
-      ...(input.timeout !== undefined ? { timeout: input.timeout } : undefined),
-    },
-    options,
-  );
+  sendEncoded("GET_GUILD", GetGuildArgsSchema, ActivityGuildSummarySchema, input, options);
 
-export interface GetGuildMemberInput {
-  readonly guildId: string;
-  readonly userId: string;
-}
+const GetGuildMemberArgsSchema = Schema.Struct({
+  guildId: Schema.String,
+  userId: Schema.String,
+}).pipe(Schema.encodeKeys({ guildId: "guild_id", userId: "user_id" }));
+
+export type GetGuildMemberInput = typeof GetGuildMemberArgsSchema.Type;
 
 export const getGuildMember = (input: GetGuildMemberInput, options?: ActivitySendOptions) =>
-  sendAndDecodeOption(
+  sendEncodedOption(
     "GET_GUILD_MEMBER",
+    GetGuildMemberArgsSchema,
     ActivityGuildMemberSchema,
-    { guild_id: input.guildId, user_id: input.userId },
+    input,
     options,
   );
 
@@ -356,18 +453,21 @@ export const getPlatformBehaviors = (options?: ActivitySendOptions) =>
 export const getQuest = (options?: ActivitySendOptions) =>
   sendAndDecode("GET_QUEST", ActivityQuestSchema, undefined, options);
 
-export interface GetQuestEnrollmentStatusInput {
-  readonly questId: string;
-}
+const GetQuestEnrollmentStatusArgsSchema = Schema.Struct({
+  questId: Schema.String,
+}).pipe(Schema.encodeKeys({ questId: "quest_id" }));
+
+export type GetQuestEnrollmentStatusInput = typeof GetQuestEnrollmentStatusArgsSchema.Type;
 
 export const getQuestEnrollmentStatus = (
   input: GetQuestEnrollmentStatusInput,
   options?: ActivitySendOptions,
 ) =>
-  sendAndDecode(
+  sendEncoded(
     "GET_QUEST_ENROLLMENT_STATUS",
+    GetQuestEnrollmentStatusArgsSchema,
     ActivityQuestEnrollmentStatusSchema,
-    { quest_id: input.questId },
+    input,
     options,
   );
 
@@ -386,12 +486,14 @@ export const GetRolesResponseSchema = Schema.Struct({
 
 export type GetRolesResponse = typeof GetRolesResponseSchema.Type;
 
-export interface GetRolesInput {
-  readonly guildId: string;
-}
+const GetRolesArgsSchema = Schema.Struct({
+  guildId: Schema.String,
+}).pipe(Schema.encodeKeys({ guildId: "guild_id" }));
+
+export type GetRolesInput = typeof GetRolesArgsSchema.Type;
 
 export const getRoles = (input: GetRolesInput, options?: ActivitySendOptions) =>
-  sendAndDecode("GET_ROLES", GetRolesResponseSchema, { guild_id: input.guildId }, options);
+  sendEncoded("GET_ROLES", GetRolesArgsSchema, GetRolesResponseSchema, input, options);
 
 export const GetSkusResponseSchema = Schema.Struct({
   skus: Schema.Array(ActivitySkuSchema),
@@ -402,12 +504,14 @@ export type GetSkusResponse = typeof GetSkusResponseSchema.Type;
 export const getSkus = (options?: ActivitySendOptions) =>
   sendAndDecode("GET_SKUS_EMBEDDED", GetSkusResponseSchema, undefined, options);
 
-export interface GetUserInput {
-  readonly id: string;
-}
+const GetUserArgsSchema = Schema.Struct({
+  id: Schema.String,
+});
+
+export type GetUserInput = typeof GetUserArgsSchema.Type;
 
 export const getUser = (input: GetUserInput, options?: ActivitySendOptions) =>
-  sendAndDecodeOption("GET_USER", ActivityUserSchema, { id: input.id }, options);
+  sendEncodedOption("GET_USER", GetUserArgsSchema, ActivityUserSchema, input, options);
 
 export const InitiateImageUploadResponseSchema = Schema.Struct({
   image_url: Schema.String,
@@ -418,29 +522,26 @@ export type InitiateImageUploadResponse = typeof InitiateImageUploadResponseSche
 export const initiateImageUpload = (options?: ActivitySendOptions) =>
   sendAndDecode("INITIATE_IMAGE_UPLOAD", InitiateImageUploadResponseSchema, undefined, options);
 
-export interface InviteUserEmbeddedInput {
-  readonly userId: string;
-  readonly content?: string;
-}
+const InviteUserEmbeddedArgsSchema = Schema.Struct({
+  userId: Schema.String,
+  content: Schema.optional(Schema.String),
+}).pipe(Schema.encodeKeys({ userId: "user_id" }));
+
+export type InviteUserEmbeddedInput = typeof InviteUserEmbeddedArgsSchema.Type;
 
 export const inviteUserEmbedded = (input: InviteUserEmbeddedInput, options?: ActivitySendOptions) =>
-  sendVoid(
-    "INVITE_USER_EMBEDDED",
-    {
-      user_id: input.userId,
-      ...(input.content !== undefined ? { content: input.content } : undefined),
-    },
-    options,
-  );
+  sendEncodedVoid("INVITE_USER_EMBEDDED", InviteUserEmbeddedArgsSchema, input, options);
 
-export interface OpenShareMomentDialogInput {
-  readonly mediaUrl: string;
-}
+const OpenShareMomentDialogArgsSchema = Schema.Struct({
+  mediaUrl: Schema.String,
+});
+
+export type OpenShareMomentDialogInput = typeof OpenShareMomentDialogArgsSchema.Type;
 
 export const openShareMomentDialog = (
   input: OpenShareMomentDialogInput,
   options?: ActivitySendOptions,
-) => sendVoid("OPEN_SHARE_MOMENT_DIALOG", { mediaUrl: input.mediaUrl }, options);
+) => sendEncodedVoid("OPEN_SHARE_MOMENT_DIALOG", OpenShareMomentDialogArgsSchema, input, options);
 
 export const OpenUserProfileResponseSchema = Schema.Struct({
   opened: Schema.Boolean,
@@ -448,15 +549,18 @@ export const OpenUserProfileResponseSchema = Schema.Struct({
 
 export type OpenUserProfileResponse = typeof OpenUserProfileResponseSchema.Type;
 
-export interface OpenUserProfileInput {
-  readonly userId: string;
-}
+const OpenUserProfileArgsSchema = Schema.Struct({
+  userId: Schema.String,
+}).pipe(Schema.encodeKeys({ userId: "user_id" }));
+
+export type OpenUserProfileInput = typeof OpenUserProfileArgsSchema.Type;
 
 export const openUserProfile = (input: OpenUserProfileInput, options?: ActivitySendOptions) =>
-  sendAndDecode(
+  sendEncoded(
     "OPEN_USER_PROFILE",
+    OpenUserProfileArgsSchema,
     OpenUserProfileResponseSchema,
-    { user_id: input.userId },
+    input,
     options,
   );
 
@@ -466,15 +570,18 @@ export const QuestStartTimerResponseSchema = Schema.Struct({
 
 export type QuestStartTimerResponse = typeof QuestStartTimerResponseSchema.Type;
 
-export interface QuestStartTimerInput {
-  readonly questId: string;
-}
+const QuestStartTimerArgsSchema = Schema.Struct({
+  questId: Schema.String,
+}).pipe(Schema.encodeKeys({ questId: "quest_id" }));
+
+export type QuestStartTimerInput = typeof QuestStartTimerArgsSchema.Type;
 
 export const questStartTimer = (input: QuestStartTimerInput, options?: ActivitySendOptions) =>
-  sendAndDecode(
+  sendEncoded(
     "QUEST_START_TIMER",
+    QuestStartTimerArgsSchema,
     QuestStartTimerResponseSchema,
-    { quest_id: input.questId },
+    input,
     options,
   );
 
@@ -492,79 +599,88 @@ export const requestProxyTicketRefresh = (options?: ActivitySendOptions) =>
     options,
   );
 
-export interface SetActivityPayload {
-  readonly name?: string;
-  readonly type?: number;
-  readonly state?: string;
-  readonly state_url?: string;
-  readonly details?: string;
-  readonly details_url?: string;
-  readonly status_display_type?: number;
-  readonly timestamps?: {
-    readonly start?: number;
-    readonly end?: number;
-  };
-  readonly assets?: {
-    readonly large_image?: string;
-    readonly large_text?: string;
-    readonly large_url?: string;
-    readonly small_image?: string;
-    readonly small_text?: string;
-    readonly small_url?: string;
-    readonly invite_cover_image?: string;
-  };
-  readonly party?: {
-    readonly id?: string;
-    readonly size?: readonly [number, number];
-    readonly privacy?: number;
-  };
-  readonly secrets?: {
-    readonly match?: string;
-    readonly join?: string;
-    readonly spectate?: string;
-  };
-  readonly buttons?: ReadonlyArray<{
-    readonly label: string;
-    readonly url: string;
-  }>;
-  readonly instance?: boolean;
-  readonly supported_platforms?: ReadonlyArray<string>;
-}
-
-export interface SetActivityInput {
-  readonly activity: SetActivityPayload | null;
-  readonly pid?: number;
-}
-
-const serializeSetActivityPayload = (payload: SetActivityPayload): ActivityRpcArgs => ({
-  ...(payload.name !== undefined ? { name: payload.name } : undefined),
-  ...(payload.type !== undefined ? { type: payload.type } : undefined),
-  ...(payload.state !== undefined ? { state: payload.state } : undefined),
-  ...(payload.state_url !== undefined ? { state_url: payload.state_url } : undefined),
-  ...(payload.details !== undefined ? { details: payload.details } : undefined),
-  ...(payload.details_url !== undefined ? { details_url: payload.details_url } : undefined),
-  ...(payload.status_display_type !== undefined
-    ? { status_display_type: payload.status_display_type }
-    : undefined),
-  ...(payload.timestamps !== undefined ? { timestamps: payload.timestamps } : undefined),
-  ...(payload.assets !== undefined ? { assets: payload.assets } : undefined),
-  ...(payload.party !== undefined ? { party: payload.party } : undefined),
-  ...(payload.secrets !== undefined ? { secrets: payload.secrets } : undefined),
-  ...(payload.buttons !== undefined ? { buttons: payload.buttons } : undefined),
-  ...(payload.instance !== undefined ? { instance: payload.instance } : undefined),
-  ...(payload.supported_platforms !== undefined
-    ? { supported_platforms: payload.supported_platforms }
-    : undefined),
+export const SetActivityPayloadSchema = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  type: Schema.optional(Schema.Finite),
+  state: Schema.optional(Schema.String),
+  state_url: Schema.optional(Schema.String),
+  details: Schema.optional(Schema.String),
+  details_url: Schema.optional(Schema.String),
+  status_display_type: Schema.optional(Schema.Finite),
+  timestamps: Schema.optional(
+    Schema.Struct({
+      start: Schema.optional(Schema.Finite),
+      end: Schema.optional(Schema.Finite),
+    }),
+  ),
+  assets: Schema.optional(
+    Schema.Struct({
+      large_image: Schema.optional(Schema.String),
+      large_text: Schema.optional(Schema.String),
+      large_url: Schema.optional(Schema.String),
+      small_image: Schema.optional(Schema.String),
+      small_text: Schema.optional(Schema.String),
+      small_url: Schema.optional(Schema.String),
+      invite_cover_image: Schema.optional(Schema.String),
+    }),
+  ),
+  party: Schema.optional(
+    Schema.Struct({
+      id: Schema.optional(Schema.String),
+      size: Schema.optional(Schema.Tuple([Schema.Finite, Schema.Finite])),
+      privacy: Schema.optional(Schema.Finite),
+    }),
+  ),
+  secrets: Schema.optional(
+    Schema.Struct({
+      match: Schema.optional(Schema.String),
+      join: Schema.optional(Schema.String),
+      spectate: Schema.optional(Schema.String),
+    }),
+  ),
+  buttons: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        label: Schema.String,
+        url: Schema.String,
+      }),
+    ),
+  ),
+  instance: Schema.optional(Schema.Boolean),
+  supported_platforms: Schema.optional(Schema.Array(Schema.String)),
 });
 
-export const setActivity = (input: SetActivityInput, options?: ActivitySendOptions) =>
-  sendAndDecodeOption(
+export type SetActivityPayload = typeof SetActivityPayloadSchema.Type;
+
+export type ActivityPresence = Data.TaggedEnum<{
+  readonly Set: { readonly activity: SetActivityPayload; readonly pid?: number };
+  readonly Clear: { readonly pid?: number };
+}>;
+
+export const ActivityPresence = Data.taggedEnum<ActivityPresence>();
+
+export type SetActivityInput = ActivityPresence;
+
+const SetActivityArgsSchema = Schema.Struct({
+  activity: Schema.NullOr(SetActivityPayloadSchema),
+  pid: Schema.optional(Schema.Finite),
+});
+
+export const setActivity = (presence: ActivityPresence, options?: ActivitySendOptions) =>
+  sendEncodedOption(
     "SET_ACTIVITY",
+    SetActivityArgsSchema,
     ActivityPresenceActivitySchema,
-    {
-      activity: input.activity === null ? null : serializeSetActivityPayload(input.activity),
-      ...(input.pid !== undefined ? { pid: input.pid } : undefined),
-    },
+    ActivityPresence.$match(presence, {
+      Set: ({ activity, pid }) => ({ activity, pid }),
+      Clear: ({ pid }) => ({ activity: null, pid }),
+    }),
+    options,
+  );
+
+export const clearActivity = (pid?: number, options?: ActivitySendOptions) =>
+  setActivity(
+    pid !== undefined ? ActivityPresence.Clear({ pid }) : ActivityPresence.Clear({}),
     options,
   );
 
@@ -574,48 +690,46 @@ export const SetConfigResponseSchema = Schema.Struct({
 
 export type SetConfigResponse = typeof SetConfigResponseSchema.Type;
 
-export interface SetConfigInput {
-  readonly useInteractivePip: boolean;
-}
+const SetConfigArgsSchema = Schema.Struct({
+  useInteractivePip: Schema.Boolean,
+}).pipe(Schema.encodeKeys({ useInteractivePip: "use_interactive_pip" }));
+
+export type SetConfigInput = typeof SetConfigArgsSchema.Type;
 
 export const setConfig = (input: SetConfigInput, options?: ActivitySendOptions) =>
-  sendAndDecode(
-    "SET_CONFIG",
-    SetConfigResponseSchema,
-    { use_interactive_pip: input.useInteractivePip },
-    options,
-  );
+  sendEncoded("SET_CONFIG", SetConfigArgsSchema, SetConfigResponseSchema, input, options);
 
-export interface SetOrientationLockStateInput {
-  readonly lockState: ActivityOrientationLockState;
-  readonly pictureInPictureLockState?: ActivityOrientationLockState | null;
-  readonly gridLockState?: ActivityOrientationLockState | null;
-}
+const OrientationLockArgsSchema = Schema.Struct({
+  lockState: OutboundOrientationLockStateSchema,
+  pictureInPictureLockState: Schema.optional(Schema.NullOr(OutboundOrientationLockStateSchema)),
+  gridLockState: Schema.optional(Schema.NullOr(OutboundOrientationLockStateSchema)),
+}).pipe(
+  Schema.encodeKeys({
+    lockState: "lock_state",
+    pictureInPictureLockState: "picture_in_picture_lock_state",
+    gridLockState: "grid_lock_state",
+  }),
+);
 
-const buildOrientationLockArgs = (
-  input: SetOrientationLockStateInput,
-  includeGrid: boolean,
-): ActivityRpcArgs => ({
-  lock_state: input.lockState,
-  ...(input.pictureInPictureLockState !== undefined
-    ? { picture_in_picture_lock_state: input.pictureInPictureLockState }
-    : undefined),
-  ...(includeGrid && input.gridLockState !== undefined
-    ? { grid_lock_state: input.gridLockState }
-    : undefined),
-});
+export type SetOrientationLockStateInput = typeof OrientationLockArgsSchema.Type;
 
 export const setOrientationLockState = (
   input: SetOrientationLockStateInput,
   options?: ActivitySendOptions,
 ) =>
-  sendVoid("SET_ORIENTATION_LOCK_STATE", buildOrientationLockArgs(input, true), options).pipe(
+  sendEncodedVoid("SET_ORIENTATION_LOCK_STATE", OrientationLockArgsSchema, input, options).pipe(
     Effect.catchIf(
       (error): error is ActivityRpcError =>
         error instanceof ActivityRpcError &&
         error.code === RpcErrorCode.InvalidPayload &&
         input.gridLockState !== undefined,
-      () => sendVoid("SET_ORIENTATION_LOCK_STATE", buildOrientationLockArgs(input, false), options),
+      () =>
+        sendEncodedVoid(
+          "SET_ORIENTATION_LOCK_STATE",
+          OrientationLockArgsSchema,
+          Struct.omit(input, ["gridLockState"]),
+          options,
+        ),
     ),
   );
 
@@ -623,19 +737,19 @@ export const StartPurchaseResponseSchema = Schema.Array(ActivityEntitlementSchem
 
 export type StartPurchaseResponse = typeof StartPurchaseResponseSchema.Type;
 
-export interface StartPurchaseInput {
-  readonly skuId: string;
-  readonly pid?: number;
-}
+const StartPurchaseArgsSchema = Schema.Struct({
+  skuId: Schema.String,
+  pid: Schema.optional(Schema.Finite),
+}).pipe(Schema.encodeKeys({ skuId: "sku_id" }));
+
+export type StartPurchaseInput = typeof StartPurchaseArgsSchema.Type;
 
 export const startPurchase = (input: StartPurchaseInput, options?: ActivitySendOptions) =>
-  sendAndDecodeOption(
+  sendEncodedOption(
     "START_PURCHASE",
+    StartPurchaseArgsSchema,
     StartPurchaseResponseSchema,
-    {
-      sku_id: input.skuId,
-      ...(input.pid !== undefined ? { pid: input.pid } : undefined),
-    },
+    input,
     options,
   );
 

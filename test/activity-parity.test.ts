@@ -1,14 +1,15 @@
 import { describe, expect, it } from "bun:test";
-import { Effect, Exit, Fiber, Option, Scope, Stream } from "effect";
+import { Effect, Exit, Fiber, Option, Schema, Scope, Stream } from "effect";
 import {
   Activity,
   ActivityEntitlementType,
   ActivityOrientationLockState,
   ActivityPermission,
+  ActivityPresence,
   ActivityProxy,
   ActivityRpcError,
   ActivitySkuType,
-  ActivityThermalState,
+  ActivitySpeakingTarget,
   ActivityTransport,
   RpcErrorCode,
   hasActivityPermission,
@@ -19,6 +20,18 @@ import {
   type ActivityPatchTarget,
   type ActivityPatchXhrPrototype,
 } from "../src/activity/index.ts";
+
+const UnknownNumberCode = Schema.TaggedStruct("Unknown", {
+  code: Schema.Finite,
+});
+
+const UnknownStringCode = Schema.TaggedStruct("Unknown", {
+  code: Schema.String,
+});
+
+const UnknownRaw = Schema.TaggedStruct("Unknown", {
+  raw: Schema.Unknown,
+});
 
 const makeSampleUser = (id = "u-1") => ({
   id,
@@ -191,8 +204,8 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       expect(hw.enabled).toBe(true);
 
       const channels = yield* Activity.getChannels({ guildId: "g-1" });
-      expect(channels.channels[0]?.type).toBe(0);
-      expect(channels.channels[1]?.type).toBe(-1);
+      expect(channels.channels[0]?.type).toBe("guildText");
+      expect(channels.channels[1]?.type).toEqual(UnknownNumberCode.make({ code: 99999 }));
 
       const perms = yield* Activity.getChannelPermissions();
       expect(hasActivityPermission(perms.permissions, ActivityPermission.Administrator)).toBe(true);
@@ -206,8 +219,8 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       expect(Object.keys(ActivityPermission)).toHaveLength(49);
 
       const ctx = yield* Activity.getContext();
-      expect(ctx.surface.type).toBe(-1);
-      expect(ctx.platform).toBe(-1);
+      expect(ctx.surface).toEqual(UnknownRaw.make({ raw: { type: 99, unknown_field: true } }));
+      expect(ctx.platform).toEqual(UnknownStringCode.make({ code: "xr_headset" }));
       expect(Option.getOrNull(ctx.launch.custom_id)).toBe("launch-1");
 
       const currentUser = yield* Activity.getCurrentUser();
@@ -217,8 +230,8 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       expect(Option.isSome(currentMember)).toBe(true);
 
       const entitlements = yield* Activity.getEntitlements();
-      expect(entitlements.entitlements[0]?.type).toBe(ActivityEntitlementType.Purchase);
-      expect(entitlements.entitlements[1]?.type).toBe(ActivityEntitlementType.Unhandled);
+      expect(entitlements.entitlements[0]?.type).toBe("purchase");
+      expect(entitlements.entitlements[1]?.type).toEqual(UnknownNumberCode.make({ code: 999 }));
 
       const guild = yield* Activity.getGuild({ guildId: "g-1", timeout: 10 });
       expect(guild.name).toBe("Conducord HQ");
@@ -244,7 +257,7 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       expect(hasActivityPermission(8n, 8n)).toBe(true);
 
       const skus = yield* Activity.getSkus();
-      expect(skus.skus[0]?.type).toBe(ActivitySkuType.Consumable);
+      expect(skus.skus[0]?.type).toBe("consumable");
 
       const user = yield* Activity.getUser({ id: "u-9" });
       expect(Option.isSome(user)).toBe(true);
@@ -266,9 +279,11 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       const ticket = yield* Activity.requestProxyTicketRefresh();
       expect(ticket.ticket).toBe("ticket-xyz");
 
-      const presence = yield* Activity.setActivity({
-        activity: { state: "In Queue", details: "3v3 Ranked", type: 0 },
-      });
+      const presence = yield* Activity.setActivity(
+        ActivityPresence.Set({
+          activity: { state: "In Queue", details: "3v3 Ranked", type: 0 },
+        }),
+      );
 
       expect(Option.isSome(presence)).toBe(true);
 
@@ -317,9 +332,9 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
 
       yield* Effect.provide(
         Activity.setOrientationLockState({
-          lockState: ActivityOrientationLockState.Landscape,
-          pictureInPictureLockState: ActivityOrientationLockState.Unlocked,
-          gridLockState: ActivityOrientationLockState.Portrait,
+          lockState: "landscape",
+          pictureInPictureLockState: "unlocked",
+          gridLockState: "portrait",
         }),
         memory.layer,
       );
@@ -353,13 +368,13 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
 
       const speakingStartFiber = yield* Effect.forkChild(
         Activity.events
-          .speakingStart({ channelId: "ch-1" })
+          .speakingStart(ActivitySpeakingTarget.Channel({ channelId: "ch-1" }))
           .pipe(Stream.take(1), Stream.runCollect, Effect.provide(memory.layer)),
       );
 
       const speakingStopFiber = yield* Effect.forkChild(
         Activity.events
-          .speakingStop({ lobbyId: "lobby-1" })
+          .speakingStop(ActivitySpeakingTarget.Lobby({ lobbyId: "lobby-1" }))
           .pipe(Stream.take(1), Stream.runCollect, Effect.provide(memory.layer)),
       );
 
@@ -475,12 +490,77 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       expect(Option.getOrNull(stop[0]?.lobby_id ?? Option.none())).toBe("lobby-1");
       expect(Option.getOrNull(member[0]?.color_string ?? Option.none())).toBe("#5865F2");
       expect(entitlement[0]?.entitlement.id).toBe("ent-1");
-      expect(thermal[0]?.thermal_state).toBe(ActivityThermalState.Serious);
-      expect(thermal[1]?.thermal_state).toBe(ActivityThermalState.Unhandled);
+      expect(thermal[0]?.thermal_state).toBe("serious");
+      expect(thermal[1]?.thermal_state).toEqual(UnknownNumberCode.make({ code: 99 }));
       expect(relationship[0]?.user.id).toBe("u-2");
       expect(join[0]?.applicationId).toBe("app-1");
       expect(quest[0]?.quest_id).toBe("q-1");
     });
+
+    await Effect.runPromise(Effect.scoped(program));
+  });
+
+  it("encodes Activity.clearActivity, grouped PKCE authorize, ActivitySpeakingTarget.All, and preserves -1 wire codes", async () => {
+    const memory = ActivityTransport.memory({
+      handlers: {
+        AUTHORIZE: () => Effect.succeed({ code: "pkce-code" }),
+        SET_ACTIVITY: () => Effect.succeed(null),
+      },
+    });
+
+    const program = Effect.gen(function* () {
+      const auth = yield* Activity.authorize({
+        scope: ["identify"],
+        pkce: { challenge: "abc123", method: "S256" },
+      });
+
+      expect(auth.code).toBe("pkce-code");
+
+      const cleared = yield* Activity.clearActivity(42);
+      expect(Option.isNone(cleared)).toBe(true);
+
+      const thermalFiber = yield* Effect.forkChild(
+        Activity.events.thermalStateUpdate.pipe(Stream.take(1), Stream.runCollect),
+      );
+
+      const speakingAllFiber = yield* Effect.forkChild(
+        Activity.events
+          .speakingStart(ActivitySpeakingTarget.All())
+          .pipe(Stream.take(1), Stream.runCollect),
+      );
+
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+
+      yield* memory.emit("THERMAL_STATE_UPDATE", { thermal_state: -1 });
+      yield* memory.emit("SPEAKING_START", { user_id: "u-all" });
+
+      const thermal = yield* Fiber.join(thermalFiber);
+      const speaking = yield* Fiber.join(speakingAllFiber);
+
+      expect(thermal[0]?.thermal_state).toEqual(UnknownNumberCode.make({ code: -1 }));
+      expect(speaking[0]?.user_id).toBe("u-all");
+
+      const sent = memory.sentCommands();
+      const authCmd = sent.find((c) => c.cmd === "AUTHORIZE");
+      expect(authCmd?.args).toEqual({
+        client_id: "100000000000000000",
+        response_type: "code",
+        scope: ["identify"],
+        code_challenge: "abc123",
+        code_challenge_method: "S256",
+      });
+
+      const clearCmd = sent.find((c) => c.cmd === "SET_ACTIVITY");
+      expect(clearCmd?.args).toEqual({ activity: null, pid: 42 });
+
+      const subCmds = sent.filter((c) => c.cmd === "SUBSCRIBE");
+      expect(subCmds).toHaveLength(2);
+      expect(subCmds.map((c) => c.args)).toEqual([
+        { evt: "THERMAL_STATE_UPDATE" },
+        { evt: "SPEAKING_START" },
+      ]);
+    }).pipe(Effect.provide(memory.layer));
 
     await Effect.runPromise(Effect.scoped(program));
   });

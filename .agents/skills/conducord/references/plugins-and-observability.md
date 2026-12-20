@@ -224,20 +224,20 @@ Effect v4-native Discord Embedded App (Activity) `postMessage` IPC client — ze
 
 ```ts
 import { Effect } from "effect";
-import { Activity, ActivityProxy, ActivityTransport } from "conducord/activity";
+import { Activity, ActivityProxy } from "conducord/activity";
 
-const authorizeFlow = Effect.scoped(
+const authorizeFlow = Activity.run(
+  { clientId: "YOUR_APP_ID" },
   Effect.gen(function* () {
-    const ready = yield* Activity.ready;
     const { code } = yield* Activity.authorize({ scope: ["identify", "guilds"], prompt: "none" });
     const url = ActivityProxy.url("/api/auth/activity/token");
-    return { ready, code, url };
-  }).pipe(Effect.provide(ActivityTransport.live({ clientId: "YOUR_APP_ID" }))),
+    return { code, url };
+  }),
 );
 ```
 
-- **Commands (35/35 parity)**: `authorize`, `authenticate`, `requestProxyTicketRefresh`, `openExternalLink`, `openInviteDialog`, `shareLink`, `inviteUserEmbedded`, `openShareMomentDialog`, `openUserProfile`, `initiateImageUpload`, `getContext`, `getChannel` (including optional `voice_states`), `getChannels`, `getChannelPermissions`, `getInstanceConnectedParticipants` (`getActivityInstanceConnectedParticipants`), `getGuild`, `getGuildMember`, `getCurrentUser`, `getCurrentUserGuildMember`, `getRoles`, `getUser`, `getRelationships`, `setActivity`, `setConfig`, `setOrientationLockState` (auto-retries without `grid_lock_state` on `INVALID_PAYLOAD` `4000`), `encourageHardwareAcceleration`, `getPlatformBehaviors`, `userSettingsGetLocale`, `captureLog`, `getEntitlements`, `getSkus`, `startPurchase`, `getQuest`, `getQuestEnrollmentStatus`, `questStartTimer`, plus `ready`, `context`, `close`, `sendRaw`, `ActivityPermission` (49-entry bitfield map), and `hasActivityPermission`.
-- **Event Streams (13/13 parity, ref-counted `SUBSCRIBE`/`UNSUBSCRIBE`)**: `Activity.ready` (`READY`) plus `participantsUpdate`, `currentUserUpdate`, `layoutModeUpdate`, `voiceStateUpdate`, `speakingStart`, `speakingStop`, `currentGuildMemberUpdate`, `entitlementCreate`, `thermalStateUpdate`, `relationshipUpdate`, `activityJoin`, `questEnrollmentStatusUpdate`, and generic `Activity.subscribe(event, schema, args?)`.
+- **Commands (35/35 parity)**: `authorize` (grouped `pkce`), `authenticate`, `requestProxyTicketRefresh`, `openExternalLink`, `openInviteDialog`, `shareLink`, `inviteUserEmbedded`, `openShareMomentDialog`, `openUserProfile`, `initiateImageUpload`, `getContext`, `getChannel` (including optional `voice_states`), `getChannels`, `getChannelPermissions`, `getInstanceConnectedParticipants` (`getActivityInstanceConnectedParticipants`), `getGuild`, `getGuildMember`, `getCurrentUser`, `getCurrentUserGuildMember`, `getRoles`, `getUser`, `getRelationships`, `setActivity` (`ActivityPresence.Set` / `Clear`) + `clearActivity`, `setConfig`, `setOrientationLockState` (`"unlocked" | "portrait" | "landscape"`, auto-retries without `grid_lock_state` on `INVALID_PAYLOAD` `4000`), `encourageHardwareAcceleration`, `getPlatformBehaviors`, `userSettingsGetLocale`, `captureLog`, `getEntitlements`, `getSkus`, `startPurchase`, `getQuest`, `getQuestEnrollmentStatus`, `questStartTimer`, plus `Activity.layer`/`Activity.run`, `ready`, `context`, `close`, `sendRaw`, `ActivityPermission` (49-entry bitfield map), `hasActivityPermission`, and O(1) extensible enum ADTs (`Unknown({ code })` / `Unknown({ raw })`).
+- **Event Streams (13/13 parity, ref-counted `SUBSCRIBE`/`UNSUBSCRIBE`)**: `Activity.ready` (`READY`) plus `participantsUpdate`, `currentUserUpdate`, `layoutModeUpdate`, `voiceStateUpdate`, `speakingStart`/`speakingStop` (`ActivitySpeakingTarget.Channel` / `Lobby` / `All`), `currentGuildMemberUpdate`, `entitlementCreate`, `thermalStateUpdate`, `relationshipUpdate`, `activityJoin`, `questEnrollmentStatusUpdate`, and generic `Activity.subscribe(event, schema, args?)`.
 - **Proxy Helpers**: Pure `ActivityProxy.url(path, opts?)`, pure `ActivityProxy.rewriteUrl(url, mappings, opts?)` (anchored host matching + `{port}` support), and opt-in `Effect.Scope`-managed `ActivityProxy.patchUrlMappings(mappings, config?)` (patches `fetch`, `WebSocket`, `XHR` preserving 2-arg async, and optional `[src]` with `<script>` recreation; SSR no-op; restores descriptors on scope close).
 - **Errors** (`Data.TaggedError`): `ActivityNotEmbeddedError`, `ActivityTimeoutError`, `ActivityRpcError`, `ActivityCloseError`, `ActivityDecodeError`.
 - **Testing**: `ActivityTransport.memory({ handlers, context })` (`layer`, `emit`, `sentCommands`, `activeSubscriptions`) and `ActivityTransport.test(...)`.

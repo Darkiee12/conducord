@@ -7,7 +7,7 @@ description: Effect v4-native Discord Embedded App (Activity) postMessage IPC tr
 
 ## Why `conducord/activity`?
 
-- **Zero Zod / Zero Security Audit Traps**: Decodes all incoming IPC envelopes, query parameters, and command/event payloads with Effect v4 `Schema` and forward-compatible extensible enums (`-1` unhandled fallbacks).
+- **Zero Zod / Parse, Don't Validate**: Decodes all incoming IPC envelopes, query parameters (`Schema.fromURLSearchParams`), and command/event payloads with Effect v4 `Schema`, `Schema.encodeKeys`, and O(1) `Map`-backed extensible enum ADTs (`Unknown({ code })` / `Unknown({ raw })` — never `-1` magic sentinels).
 - **Tree-Shakeable by Construction**: Commands are standalone functions over a thin `ActivityTransport` service (`"sideEffects": false`), so unused command schemas tree-shake out of client bundles.
 - **SSR-Safe & Browser-Safe**: Never throws synchronously on import or construction outside a Discord iframe; surfaces a typed `ActivityNotEmbeddedError` instead.
 - **Structured Concurrency & Deterministic Testing**: Scoped `message` listener lifecycle, automatic nonce cleanup on fiber interruption, `TestClock`-compatible timeouts, and `ActivityTransport.memory(...)` for DOM-free unit and E2E tests.
@@ -15,38 +15,34 @@ description: Effect v4-native Discord Embedded App (Activity) postMessage IPC tr
 
 ## Quickstart (OAuth2 Code Exchange)
 
+`Activity.run(options, effect)` scopes the transport, awaits the Discord `READY` handshake automatically (`Activity.layer` defaults to `waitForReady: true`), and tears down listeners on exit:
+
 ```ts
 import { Effect } from "effect";
-import { Activity, ActivityProxy, ActivityTransport } from "conducord/activity";
+import { Activity, ActivityProxy } from "conducord/activity";
 
-const authorizeActivity = Effect.gen(function* () {
-  const ready = yield* Activity.ready;
+const program = Activity.run(
+  { clientId: "YOUR_DISCORD_APP_ID" },
+  Effect.gen(function* () {
+    const { code } = yield* Activity.authorize({
+      scope: ["identify", "guilds"],
+      prompt: "none",
+    });
 
-  const { code } = yield* Activity.authorize({
-    scope: ["identify", "guilds"],
-    prompt: "none",
-  });
+    const tokenUrl = ActivityProxy.url("/api/auth/activity/token");
 
-  const tokenUrl = ActivityProxy.url("/api/auth/activity/token");
-
-  const response = yield* Effect.tryPromise(() =>
-    fetch(tokenUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code }),
-    }),
-  );
-
-  return { ready, response };
-});
-
-// Mount inside a scoped Effect runtime (cleans up listeners on unmount):
-const program = Effect.scoped(
-  authorizeActivity.pipe(
-    Effect.provide(ActivityTransport.live({ clientId: "YOUR_DISCORD_APP_ID" })),
-  ),
+    return yield* Effect.tryPromise(() =>
+      fetch(tokenUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code }),
+      }),
+    );
+  }),
 );
 ```
+
+For long-lived Effect apps composing layers, provide `Activity.layer({ clientId: "YOUR_DISCORD_APP_ID" })` directly (pass `waitForReady: false` if you prefer to `yield* Activity.ready` manually).
 
 ## Context & SSR Detection
 
@@ -70,10 +66,10 @@ When `ActivityTransport.live({ clientId })` is constructed in SSR or a normal br
 Every command yields `ActivityTransport`, sends a correlated `[1, { cmd, args, nonce }]` frame, cleans up its pending nonce on fiber interruption or timeout, and decodes the response with Effect `Schema`:
 
 - **Lifecycle & Escape Hatches**: `Activity.ready`, `Activity.context`, `Activity.close(code?, message?)`, `Activity.sendRaw(command, args?, options?)`
-- **Auth & Proxy**: `Activity.authorize(input)`, `Activity.authenticate(input)`, `Activity.requestProxyTicketRefresh()`
+- **Auth & Proxy**: `Activity.authorize(input)` (grouped optional `pkce: { challenge, method? }`), `Activity.authenticate(input)`, `Activity.requestProxyTicketRefresh()`
 - **Navigation, Social & Media**: `Activity.openExternalLink(input)`, `Activity.openInviteDialog()`, `Activity.shareLink(input)`, `Activity.inviteUserEmbedded(input)`, `Activity.openShareMomentDialog(input)`, `Activity.openUserProfile(input)`, `Activity.initiateImageUpload()`
 - **Context, Guild, Channel & User**: `Activity.getContext()`, `Activity.getChannel(input)`, `Activity.getChannels(input?)`, `Activity.getChannelPermissions()`, `Activity.getInstanceConnectedParticipants()` (alias `Activity.getActivityInstanceConnectedParticipants()`), `Activity.getGuild(input)`, `Activity.getGuildMember(input)`, `Activity.getCurrentUser()`, `Activity.getCurrentUserGuildMember(input)`, `Activity.getRoles(input)`, `Activity.getUser(input)`, `Activity.getRelationships()`
-- **Rich Presence, Device & Logging**: `Activity.setActivity(input)`, `Activity.setConfig(input)`, `Activity.setOrientationLockState(input)` (auto-retries without `grid_lock_state` on `INVALID_PAYLOAD`), `Activity.encourageHardwareAcceleration()`, `Activity.getPlatformBehaviors()`, `Activity.userSettingsGetLocale()`, `Activity.captureLog(input)`
+- **Rich Presence, Device & Logging**: `Activity.setActivity(ActivityPresence.Set({ activity, pid? }) | ActivityPresence.Clear({ pid? }))`, `Activity.clearActivity(pid?)`, `Activity.setConfig(input)`, `Activity.setOrientationLockState(input)` (accepts `"unlocked" | "portrait" | "landscape"` and auto-retries without `grid_lock_state` on `INVALID_PAYLOAD`), `Activity.encourageHardwareAcceleration()`, `Activity.getPlatformBehaviors()`, `Activity.userSettingsGetLocale()`, `Activity.captureLog(input)`
 - **Monetization & Quests**: `Activity.getEntitlements()`, `Activity.getSkus()`, `Activity.startPurchase(input)`, `Activity.getQuest()`, `Activity.getQuestEnrollmentStatus(input)`, `Activity.questStartTimer(input)`
 
 Use `ActivityPermission` (all 49 Discord permission bitfield flags, e.g. `ActivityPermission.Administrator`, `ActivityPermission.UseApplicationCommands`, `ActivityPermission.UseExternalApps`) with `hasActivityPermission(permissions, flag)` to check `bigint | string` permission bitfields returned by `getChannelPermissions()` and `getRoles()` without extra dependencies. `Activity.getChannel({ channelId })` also decodes optional `voice_states` (`Option<ReadonlyArray<ActivityUserVoiceState>>`) for voice channels.
@@ -101,13 +97,13 @@ const watchParticipants = Activity.events.participantsUpdate.pipe(
 Built-in streams (`READY` is exposed via `Activity.ready`):
 - `Activity.events.participantsUpdate` (`ACTIVITY_INSTANCE_PARTICIPANTS_UPDATE`)
 - `Activity.events.currentUserUpdate` (`CURRENT_USER_UPDATE`)
-- `Activity.events.layoutModeUpdate` (`ACTIVITY_LAYOUT_MODE_UPDATE`, with `ActivityLayoutMode`)
+- `Activity.events.layoutModeUpdate` (`ACTIVITY_LAYOUT_MODE_UPDATE`, decodes `"focused" | "pip" | "grid" | Unknown({ code })`)
 - `Activity.events.voiceStateUpdate({ channelId })` (`VOICE_STATE_UPDATE`)
-- `Activity.events.speakingStart({ channelId?, lobbyId? }?)` (`SPEAKING_START`)
-- `Activity.events.speakingStop({ channelId?, lobbyId? }?)` (`SPEAKING_STOP`)
+- `Activity.events.speakingStart(target?)` (`SPEAKING_START` with `ActivitySpeakingTarget.Channel({ channelId }) | Lobby({ lobbyId }) | All()`)
+- `Activity.events.speakingStop(target?)` (`SPEAKING_STOP` with `ActivitySpeakingTarget.Channel({ channelId }) | Lobby({ lobbyId }) | All()`)
 - `Activity.events.currentGuildMemberUpdate({ guildId })` (`CURRENT_GUILD_MEMBER_UPDATE`)
-- `Activity.events.entitlementCreate` (`ENTITLEMENT_CREATE`, with `ActivityEntitlementType`)
-- `Activity.events.thermalStateUpdate` (`THERMAL_STATE_UPDATE`, with `ActivityThermalState`)
+- `Activity.events.entitlementCreate` (`ENTITLEMENT_CREATE`, extensible enum ADT with `Unknown({ code })`)
+- `Activity.events.thermalStateUpdate` (`THERMAL_STATE_UPDATE`, decodes `"nominal" | "fair" | "serious" | "critical" | Unknown({ code })`)
 - `Activity.events.relationshipUpdate` (`RELATIONSHIP_UPDATE`)
 - `Activity.events.activityJoin` (`ACTIVITY_JOIN`)
 - `Activity.events.questEnrollmentStatusUpdate` (`QUEST_ENROLLMENT_STATUS_UPDATE`)

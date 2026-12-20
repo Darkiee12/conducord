@@ -1,4 +1,4 @@
-import { Effect, Predicate, type Scope } from "effect";
+import { Array as Arr, Data, Effect, Option, Predicate, Schema, type Scope } from "effect";
 import { isActivityEmbedded } from "./context.ts";
 
 export interface ActivityProxyUrlOptions {
@@ -109,25 +109,76 @@ export interface ActivityPatchUrlMappingsConfig {
   readonly target?: ActivityPatchTarget;
 }
 
+interface CompiledMapping {
+  readonly prefix: string;
+  readonly hostRegex: RegExp;
+  readonly portRegex: Option.Option<RegExp>;
+  readonly pathRegex: Option.Option<RegExp>;
+}
+
+interface ResolvedRewriteContext {
+  readonly baseUrl: string;
+  readonly prefixHost: string;
+  readonly proxyPrefix: string;
+}
+
+type PatchHandle = Data.TaggedEnum<{
+  readonly Skipped: {};
+  readonly Active: {
+    readonly target: ActivityPatchTarget;
+    readonly cleanups: ReadonlyArray<() => void>;
+  };
+}>;
+
+const PatchHandle = Data.taggedEnum<PatchHandle>();
+
 type DescriptorOwner = ActivityPatchTarget | ActivityPatchXhrPrototype;
 
 const DEFAULT_PROXY_PREFIX = "/.proxy";
 const SUBSTITUTION_REGEX = /\{([a-z]+)\}/g;
 const REGEX_META_REGEX = /[.*+?^${}()|[\]\\]/g;
 const PROTOCOL_PREFIX_REGEX = /^[a-z][a-z0-9+.-]*:\/\//i;
+const PORT_SEGMENT_REGEX = /^(?:\d+|\{[a-z]+\})$/;
 
 const patchedTargets = new WeakSet<ActivityPatchTarget>();
 
-const isElementLike = (value: unknown): value is ActivityPatchElementLike =>
-  Predicate.isObject(value) &&
-  Predicate.hasProperty(value, "getAttribute") &&
-  Predicate.isFunction(value.getAttribute) &&
-  Predicate.hasProperty(value, "setAttribute") &&
-  Predicate.isFunction(value.setAttribute) &&
-  Predicate.hasProperty(value, "hasAttribute") &&
-  Predicate.isFunction(value.hasAttribute) &&
-  Predicate.hasProperty(value, "querySelectorAll") &&
-  Predicate.isFunction(value.querySelectorAll);
+const GetAttributeFnSchema = Schema.declare(
+  (value): value is ActivityPatchElementLike["getAttribute"] => Predicate.isFunction(value),
+);
+
+const SetAttributeFnSchema = Schema.declare(
+  (value): value is ActivityPatchElementLike["setAttribute"] => Predicate.isFunction(value),
+);
+
+const HasAttributeFnSchema = Schema.declare(
+  (value): value is ActivityPatchElementLike["hasAttribute"] => Predicate.isFunction(value),
+);
+
+const QuerySelectorAllFnSchema = Schema.declare(
+  (value): value is ActivityPatchElementLike["querySelectorAll"] => Predicate.isFunction(value),
+);
+
+const ElementLikeSchema = Schema.Struct({
+  getAttribute: GetAttributeFnSchema,
+  setAttribute: SetAttributeFnSchema,
+  hasAttribute: HasAttributeFnSchema,
+  querySelectorAll: QuerySelectorAllFnSchema,
+});
+
+const GlobalLocationHrefSchema = Schema.Struct({
+  location: Schema.Struct({
+    href: Schema.String,
+  }),
+});
+
+const GlobalWindowSchema = Schema.Struct({
+  window: Schema.declare((value): value is ActivityPatchTarget => Predicate.isObject(value)),
+});
+
+const isElementLike = Schema.is(ElementLikeSchema);
+const decodeGlobalLocationHref = Schema.decodeUnknownOption(GlobalLocationHrefSchema);
+const isGlobalWindow = Schema.is(GlobalWindowSchema);
+const decodeNonEmptyString = Schema.decodeUnknownOption(Schema.NonEmptyString);
 
 const normalizePrefix = (raw: string): string => {
   const trimmed = raw.trim();
@@ -169,36 +220,30 @@ const compileSegmentPattern = (
   return new RegExp(`^${pattern}${anchorEnd}`);
 };
 
-interface CompiledTarget {
-  readonly hostRegex: RegExp;
-  readonly portRegex: RegExp | undefined;
-  readonly pathRegex: RegExp | undefined;
-}
-
-const compileTarget = (rawTarget: string): CompiledTarget => {
-  const stripped = rawTarget.trim().replace(PROTOCOL_PREFIX_REGEX, "");
+const compileMapping = (mapping: ActivityUrlMapping): CompiledMapping => {
+  const stripped = mapping.target.trim().replace(PROTOCOL_PREFIX_REGEX, "");
   const slashIndex = stripped.indexOf("/");
   const authority = slashIndex === -1 ? stripped : stripped.slice(0, slashIndex);
   const rawPath = slashIndex === -1 ? "" : stripped.slice(slashIndex);
   const normalizedPath = normalizePrefix(rawPath);
-
   const colonIndex = authority.lastIndexOf(":");
 
   const hasPort =
     colonIndex > 0 &&
     !authority.includes("]") &&
-    /^(?:\d+|\{[a-z]+\})$/.test(authority.slice(colonIndex + 1));
+    PORT_SEGMENT_REGEX.test(authority.slice(colonIndex + 1));
 
   const hostPart = hasPort ? authority.slice(0, colonIndex) : authority;
-  const portPart = hasPort ? authority.slice(colonIndex + 1) : undefined;
+  const portPart = hasPort ? Option.some(authority.slice(colonIndex + 1)) : Option.none<string>();
 
   return {
+    prefix: mapping.prefix,
     hostRegex: compileSegmentPattern(hostPart, "[\\w-]+", "$"),
-    portRegex: portPart !== undefined ? compileSegmentPattern(portPart, "\\d+", "$") : undefined,
+    portRegex: Option.map(portPart, (part) => compileSegmentPattern(part, "\\d+", "$")),
     pathRegex:
       normalizedPath.length > 0
-        ? compileSegmentPattern(normalizedPath, "[\\w-]+", "(?=/|$)")
-        : undefined,
+        ? Option.some(compileSegmentPattern(normalizedPath, "[\\w-]+", "(?=/|$)"))
+        : Option.none(),
   };
 };
 
@@ -225,7 +270,7 @@ const joinPaths = (parts: ReadonlyArray<string>, preserveTrailingSlash: boolean)
 const substitutePrefix = (
   template: string,
   groups: Readonly<Record<string, string>>,
-): string | undefined => {
+): Option.Option<string> => {
   let result = "";
   let lastIndex = 0;
 
@@ -240,7 +285,7 @@ const substitutePrefix = (
     const replacement = groups[name];
 
     if (replacement === undefined) {
-      return undefined;
+      return Option.none();
     }
 
     result += template.slice(lastIndex, index);
@@ -250,130 +295,128 @@ const substitutePrefix = (
 
   result += template.slice(lastIndex);
 
-  return result;
+  return Option.some(result);
 };
 
-const matchAndRewriteSingle = (
+const matchPortGroups = (
+  portRegex: Option.Option<RegExp>,
+  port: string,
+): Option.Option<Readonly<Record<string, string>>> =>
+  Option.match(portRegex, {
+    onNone: () => (port.length === 0 ? Option.some({}) : Option.none()),
+    onSome: (regex) =>
+      Option.fromNullishOr(regex.exec(port)).pipe(Option.map((match) => match.groups ?? {})),
+  });
+
+const matchPathRemainder = (
+  pathRegex: Option.Option<RegExp>,
+  pathname: string,
+): Option.Option<{
+  readonly groups: Readonly<Record<string, string>>;
+  readonly remainderPath: string;
+}> =>
+  Option.match(pathRegex, {
+    onNone: () => Option.some({ groups: {}, remainderPath: pathname }),
+    onSome: (regex) =>
+      Option.fromNullishOr(regex.exec(pathname)).pipe(
+        Option.map((match) => ({
+          groups: match.groups ?? {},
+          remainderPath: pathname.slice(match[0].length),
+        })),
+      ),
+  });
+
+const matchAndRewriteCompiled = (
   originalUrl: URL,
-  mapping: ActivityUrlMapping,
-  prefixHost: string,
-  proxyPrefix: string,
-): URL | undefined => {
-  const compiled = compileTarget(mapping.target);
-  const hostMatch = compiled.hostRegex.exec(originalUrl.hostname);
+  compiled: CompiledMapping,
+  context: ResolvedRewriteContext,
+): Option.Option<URL> =>
+  Option.fromNullishOr(compiled.hostRegex.exec(originalUrl.hostname)).pipe(
+    Option.flatMap((hostMatch) =>
+      Option.all({
+        portGroups: matchPortGroups(compiled.portRegex, originalUrl.port),
+        pathMatch: matchPathRemainder(compiled.pathRegex, originalUrl.pathname),
+      }).pipe(
+        Option.flatMap(({ portGroups, pathMatch }) =>
+          substitutePrefix(compiled.prefix, {
+            ...hostMatch.groups,
+            ...portGroups,
+            ...pathMatch.groups,
+          }).pipe(
+            Option.map((resolvedPrefix) => {
+              const preserveTrailingSlash =
+                originalUrl.pathname.endsWith("/") && originalUrl.pathname.length > 1;
 
-  if (hostMatch === null) {
-    return undefined;
-  }
+              const rewritten = new URL(originalUrl.toString());
 
-  let portGroups: Record<string, string> | undefined;
+              rewritten.port = "";
+              rewritten.host = context.prefixHost;
+              rewritten.pathname = joinPaths(
+                [context.proxyPrefix, resolvedPrefix, pathMatch.remainderPath],
+                preserveTrailingSlash,
+              );
 
-  if (compiled.portRegex !== undefined) {
-    const portMatch = compiled.portRegex.exec(originalUrl.port);
-
-    if (portMatch === null) {
-      return undefined;
-    }
-
-    portGroups = portMatch.groups;
-  } else if (originalUrl.port.length > 0) {
-    return undefined;
-  }
-
-  let remainderPath = originalUrl.pathname;
-  let pathGroups: Record<string, string> | undefined;
-
-  if (compiled.pathRegex !== undefined) {
-    const pathMatch = compiled.pathRegex.exec(originalUrl.pathname);
-
-    if (pathMatch === null) {
-      return undefined;
-    }
-
-    pathGroups = pathMatch.groups;
-    remainderPath = originalUrl.pathname.slice(pathMatch[0].length);
-  }
-
-  const groups = {
-    ...hostMatch.groups,
-    ...portGroups,
-    ...pathGroups,
-  };
-
-  const resolvedPrefix = substitutePrefix(mapping.prefix, groups);
-
-  if (resolvedPrefix === undefined) {
-    return undefined;
-  }
-
-  const preserveTrailingSlash =
-    originalUrl.pathname.endsWith("/") && originalUrl.pathname.length > 1;
-
-  const rewritten = new URL(originalUrl.toString());
-
-  rewritten.port = "";
-  rewritten.host = prefixHost;
-  rewritten.pathname = joinPaths(
-    [proxyPrefix, resolvedPrefix, remainderPath],
-    preserveTrailingSlash,
+              return rewritten;
+            }),
+          ),
+        ),
+      ),
+    ),
   );
 
-  return rewritten;
+const resolveBaseUrl = (options?: ActivityRewriteUrlOptions): string =>
+  Option.fromUndefinedOr(options?.baseUrl).pipe(
+    Option.map((base) => (base instanceof URL ? base.toString() : base)),
+    Option.orElse(() =>
+      decodeGlobalLocationHref(globalThis).pipe(Option.map((root) => root.location.href)),
+    ),
+    Option.getOrElse(() => "https://localhost/"),
+  );
+
+const resolveRewriteContext = (options?: ActivityRewriteUrlOptions): ResolvedRewriteContext => {
+  const baseUrl = resolveBaseUrl(options);
+  const prefixHost = options?.prefixHost ?? new URL(baseUrl).host;
+
+  const proxyPrefix =
+    options?.proxyPrefix !== undefined ? normalizePrefix(options.proxyPrefix) : "";
+
+  return { baseUrl, prefixHost, proxyPrefix };
 };
 
-const readGlobalLocationHref = (): string | undefined => {
-  const root: unknown = globalThis;
+const rewriteWithCompiled = (
+  input: string | URL,
+  compiledMappings: ReadonlyArray<CompiledMapping>,
+  context: ResolvedRewriteContext,
+): URL => {
+  const parsed = input instanceof URL ? new URL(input.toString()) : new URL(input, context.baseUrl);
 
   if (
-    !Predicate.isObject(root) ||
-    !Predicate.hasProperty(root, "location") ||
-    !Predicate.isObject(root.location) ||
-    !Predicate.hasProperty(root.location, "href")
+    context.proxyPrefix.length > 0 &&
+    parsed.host === context.prefixHost &&
+    (parsed.pathname === context.proxyPrefix ||
+      parsed.pathname.startsWith(`${context.proxyPrefix}/`))
   ) {
-    return undefined;
+    return parsed;
   }
 
-  return Predicate.isString(root.location.href) ? root.location.href : undefined;
-};
+  const parsedHref = parsed.toString();
 
-const resolveBaseUrl = (options?: ActivityRewriteUrlOptions): string => {
-  if (options?.baseUrl !== undefined) {
-    return options.baseUrl instanceof URL ? options.baseUrl.toString() : options.baseUrl;
+  for (const mapping of compiledMappings) {
+    const candidate = matchAndRewriteCompiled(parsed, mapping, context);
+
+    if (Option.isSome(candidate) && candidate.value.toString() !== parsedHref) {
+      return candidate.value;
+    }
   }
 
-  return readGlobalLocationHref() ?? "https://localhost/";
+  return parsed;
 };
 
 export const rewriteActivityUrl = (
   input: string | URL,
   mappings: ReadonlyArray<ActivityUrlMapping>,
   options?: ActivityRewriteUrlOptions,
-): URL => {
-  const baseUrl = resolveBaseUrl(options);
-  const parsed = input instanceof URL ? new URL(input.toString()) : new URL(input, baseUrl);
-  const prefixHost = options?.prefixHost ?? new URL(baseUrl).host;
-
-  const proxyPrefix =
-    options?.proxyPrefix !== undefined ? normalizePrefix(options.proxyPrefix) : "";
-
-  if (
-    proxyPrefix.length > 0 &&
-    parsed.host === prefixHost &&
-    (parsed.pathname === proxyPrefix || parsed.pathname.startsWith(`${proxyPrefix}/`))
-  ) {
-    return parsed;
-  }
-
-  for (const mapping of mappings) {
-    const candidate = matchAndRewriteSingle(parsed, mapping, prefixHost, proxyPrefix);
-
-    if (candidate !== undefined && candidate.toString() !== parsed.toString()) {
-      return candidate;
-    }
-  }
-
-  return parsed;
-};
+): URL => rewriteWithCompiled(input, mappings.map(compileMapping), resolveRewriteContext(options));
 
 const restoreDescriptor = (
   owner: DescriptorOwner,
@@ -424,22 +467,32 @@ const cloneRequestWithUrl = async (
   return new Request(remappedUrl, init);
 };
 
-const recreateScriptElement = (
+interface ScriptReplacementCapabilities {
+  readonly tagName: string;
+  readonly createElement: (tagName: string) => ActivityPatchElementLike;
+  readonly after: (node: ActivityPatchElementLike) => void;
+  readonly remove: () => void;
+}
+
+const resolveScriptReplacement = (
   doc: ActivityPatchDocumentLike,
   element: ActivityPatchElementLike,
-  nextSrc: string,
-): boolean => {
-  if (
-    element.tagName === undefined ||
-    element.tagName.toLowerCase() !== "script" ||
-    doc.createElement === undefined ||
-    element.after === undefined ||
-    element.remove === undefined
-  ) {
-    return false;
-  }
+): Option.Option<ScriptReplacementCapabilities> =>
+  Option.all({
+    tagName: Option.fromUndefinedOr(element.tagName).pipe(
+      Option.filter((tag) => tag.toLowerCase() === "script"),
+    ),
+    createElement: Option.fromUndefinedOr(doc.createElement),
+    after: Option.fromUndefinedOr(element.after),
+    remove: Option.fromUndefinedOr(element.remove),
+  });
 
-  const replacement = doc.createElement(element.tagName);
+const applyScriptReplacement = (
+  element: ActivityPatchElementLike,
+  capabilities: ScriptReplacementCapabilities,
+  nextSrc: string,
+): void => {
+  const replacement = capabilities.createElement(capabilities.tagName);
 
   if (element.innerHTML !== undefined && element.innerHTML.length > 0) {
     replacement.innerHTML = element.innerHTML;
@@ -456,316 +509,303 @@ const recreateScriptElement = (
   }
 
   replacement.setAttribute("src", nextSrc);
-  element.after(replacement);
-  element.remove();
-
-  return true;
+  capabilities.after(replacement);
+  capabilities.remove();
 };
+
+const safeRewriteHref = Option.liftThrowable(
+  (
+    rawSrc: string,
+    compiledMappings: ReadonlyArray<CompiledMapping>,
+    context: ResolvedRewriteContext,
+  ) => rewriteWithCompiled(rawSrc, compiledMappings, context).toString(),
+);
 
 const patchElementSrc = (
   doc: ActivityPatchDocumentLike,
   element: ActivityPatchElementLike,
-  mappings: ReadonlyArray<ActivityUrlMapping>,
-  rewriteOptions: ActivityRewriteUrlOptions,
+  compiledMappings: ReadonlyArray<CompiledMapping>,
+  context: ResolvedRewriteContext,
 ): void => {
-  const rawSrc = element.getAttribute("src");
+  const nextSrcOption = decodeNonEmptyString(element.getAttribute("src")).pipe(
+    Option.flatMap((rawSrc) =>
+      safeRewriteHref(rawSrc, compiledMappings, context).pipe(
+        Option.filter((nextSrc) => nextSrc !== rawSrc),
+      ),
+    ),
+  );
 
-  if (rawSrc === null || rawSrc.length === 0) {
+  if (Option.isNone(nextSrcOption)) {
     return;
   }
 
-  try {
-    const remapped = rewriteActivityUrl(rawSrc, mappings, rewriteOptions);
-    const nextSrc = remapped.toString();
+  const nextSrc = nextSrcOption.value;
 
-    if (nextSrc === rawSrc) {
-      return;
-    }
-
-    if (recreateScriptElement(doc, element, nextSrc)) {
-      return;
-    }
-
-    element.setAttribute("src", nextSrc);
-  } catch {
-    return;
-  }
+  Option.match(resolveScriptReplacement(doc, element), {
+    onNone: () => {
+      element.setAttribute("src", nextSrc);
+    },
+    onSome: (capabilities) => {
+      applyScriptReplacement(element, capabilities, nextSrc);
+    },
+  });
 };
 
 const patchElementSubtree = (
   doc: ActivityPatchDocumentLike,
   element: ActivityPatchElementLike,
-  mappings: ReadonlyArray<ActivityUrlMapping>,
-  rewriteOptions: ActivityRewriteUrlOptions,
+  compiledMappings: ReadonlyArray<CompiledMapping>,
+  context: ResolvedRewriteContext,
 ): void => {
   if (element.hasAttribute("src")) {
-    patchElementSrc(doc, element, mappings, rewriteOptions);
+    patchElementSrc(doc, element, compiledMappings, context);
   }
 
   for (const child of Array.from(element.querySelectorAll("[src]"))) {
-    patchElementSrc(doc, child, mappings, rewriteOptions);
+    patchElementSrc(doc, child, compiledMappings, context);
   }
 };
 
-const resolveGlobalWindow = (): ActivityPatchTarget | undefined => {
-  const root: unknown = globalThis;
-
-  if (
-    !Predicate.isObject(root) ||
-    !Predicate.hasProperty(root, "window") ||
-    !Predicate.isObject(root.window)
-  ) {
-    return undefined;
-  }
-
-  return root.window;
-};
+const resolveGlobalWindow = (): Option.Option<ActivityPatchTarget> =>
+  Option.liftPredicate(isGlobalWindow)(globalThis).pipe(Option.map((root) => root.window));
 
 const resolvePatchTarget = (
   config?: ActivityPatchUrlMappingsConfig,
-): ActivityPatchTarget | undefined => {
-  if (config?.target !== undefined) {
-    return config.target;
-  }
+): Option.Option<ActivityPatchTarget> =>
+  Option.fromUndefinedOr(config?.target).pipe(Option.orElse(resolveGlobalWindow));
 
-  return resolveGlobalWindow();
-};
-
-const buildRewriteOptions = (
+const resolvePatchRewriteContext = (
   target: ActivityPatchTarget,
   config?: ActivityPatchUrlMappingsConfig,
-): ActivityRewriteUrlOptions => {
-  const baseUrl = config?.baseUrl ?? target.location?.href ?? "https://localhost/";
-  const prefixHost = config?.prefixHost ?? target.location?.host;
+): ResolvedRewriteContext => {
+  const rawBase = config?.baseUrl ?? target.location?.href ?? "https://localhost/";
+  const baseUrl = rawBase instanceof URL ? rawBase.toString() : rawBase;
+  const prefixHost = config?.prefixHost ?? target.location?.host ?? new URL(baseUrl).host;
 
-  return {
-    baseUrl,
-    ...(prefixHost !== undefined ? { prefixHost } : undefined),
-    ...(config?.proxyPrefix !== undefined ? { proxyPrefix: config.proxyPrefix } : undefined),
-  };
+  const proxyPrefix = config?.proxyPrefix !== undefined ? normalizePrefix(config.proxyPrefix) : "";
+
+  return { baseUrl, prefixHost, proxyPrefix };
 };
 
 const patchFetchSurface = (
   target: ActivityPatchTarget,
-  mappings: ReadonlyArray<ActivityUrlMapping>,
-  rewriteOptions: ActivityRewriteUrlOptions,
-): (() => void) | undefined => {
-  if (target.fetch === undefined) {
-    return undefined;
-  }
+  compiledMappings: ReadonlyArray<CompiledMapping>,
+  context: ResolvedRewriteContext,
+): Option.Option<() => void> =>
+  Option.fromUndefinedOr(target.fetch).pipe(
+    Option.map((rawFetch) => {
+      const originalDescriptor = Object.getOwnPropertyDescriptor(target, "fetch");
+      const originalFetch = rawFetch.bind(target);
 
-  const originalDescriptor = Object.getOwnPropertyDescriptor(target, "fetch");
-  const originalFetch = target.fetch.bind(target);
+      const patchedFetch: ActivityPatchFetchFn = async (input, init) => {
+        if (Predicate.isString(input) || input instanceof URL) {
+          return originalFetch(rewriteWithCompiled(input, compiledMappings, context), init);
+        }
 
-  const patchedFetch: ActivityPatchFetchFn = async (input, init) => {
-    if (Predicate.isString(input) || input instanceof URL) {
-      const remapped = rewriteActivityUrl(input, mappings, rewriteOptions);
+        if (input instanceof Request) {
+          const remapped = rewriteWithCompiled(input.url, compiledMappings, context);
 
-      return originalFetch(remapped, init);
-    }
+          if (remapped.toString() === input.url) {
+            return originalFetch(input, init);
+          }
 
-    if (input instanceof Request) {
-      const remapped = rewriteActivityUrl(input.url, mappings, rewriteOptions);
+          const cloned = await cloneRequestWithUrl(input, remapped.toString(), init);
 
-      if (remapped.toString() === input.url) {
+          return originalFetch(cloned);
+        }
+
         return originalFetch(input, init);
-      }
+      };
 
-      const cloned = await cloneRequestWithUrl(input, remapped.toString(), init);
+      target.fetch = patchedFetch;
 
-      return originalFetch(cloned);
-    }
-
-    return originalFetch(input, init);
-  };
-
-  target.fetch = patchedFetch;
-
-  return () => {
-    restoreDescriptor(target, "fetch", originalDescriptor);
-  };
-};
+      return () => {
+        restoreDescriptor(target, "fetch", originalDescriptor);
+      };
+    }),
+  );
 
 const patchWebSocketSurface = (
   target: ActivityPatchTarget,
-  mappings: ReadonlyArray<ActivityUrlMapping>,
-  rewriteOptions: ActivityRewriteUrlOptions,
-): (() => void) | undefined => {
-  if (target.WebSocket === undefined) {
-    return undefined;
-  }
+  compiledMappings: ReadonlyArray<CompiledMapping>,
+  context: ResolvedRewriteContext,
+): Option.Option<() => void> =>
+  Option.fromUndefinedOr(target.WebSocket).pipe(
+    Option.map((OriginalWebSocket) => {
+      const originalDescriptor = Object.getOwnPropertyDescriptor(target, "WebSocket");
 
-  const originalDescriptor = Object.getOwnPropertyDescriptor(target, "WebSocket");
-  const OriginalWebSocket = target.WebSocket;
+      class PatchedWebSocket extends OriginalWebSocket {
+        constructor(url: string | URL, protocols?: string | Array<string>) {
+          const remapped = rewriteWithCompiled(url, compiledMappings, context);
 
-  class PatchedWebSocket extends OriginalWebSocket {
-    constructor(url: string | URL, protocols?: string | Array<string>) {
-      const remapped = rewriteActivityUrl(url, mappings, rewriteOptions);
-
-      if (protocols !== undefined) {
-        super(remapped, protocols);
-      } else {
-        super(remapped);
-      }
-    }
-  }
-
-  target.WebSocket = PatchedWebSocket;
-
-  return () => {
-    restoreDescriptor(target, "WebSocket", originalDescriptor);
-  };
-};
-
-const patchXhrSurface = (
-  target: ActivityPatchTarget,
-  mappings: ReadonlyArray<ActivityUrlMapping>,
-  rewriteOptions: ActivityRewriteUrlOptions,
-): (() => void) | undefined => {
-  if (target.XMLHttpRequest === undefined) {
-    return undefined;
-  }
-
-  const xhrPrototype = target.XMLHttpRequest.prototype;
-  const originalDescriptor = Object.getOwnPropertyDescriptor(xhrPrototype, "open");
-  const originalOpen = xhrPrototype.open;
-
-  const patchedOpen: ActivityPatchXhrPrototype["open"] = function (method, url, ...rest) {
-    const remapped = rewriteActivityUrl(url, mappings, rewriteOptions);
-
-    if (rest.length === 0) {
-      originalOpen.call(this, method, remapped.toString());
-
-      return;
-    }
-
-    originalOpen.call(this, method, remapped.toString(), ...rest);
-  };
-
-  Object.defineProperty(xhrPrototype, "open", {
-    configurable: true,
-    writable: true,
-    value: patchedOpen,
-  });
-
-  return () => {
-    restoreDescriptor(xhrPrototype, "open", originalDescriptor);
-  };
-};
-
-const patchSrcSurface = (
-  target: ActivityPatchTarget,
-  mappings: ReadonlyArray<ActivityUrlMapping>,
-  rewriteOptions: ActivityRewriteUrlOptions,
-): (() => void) | undefined => {
-  if (target.document === undefined || target.MutationObserver === undefined) {
-    return undefined;
-  }
-
-  const doc = target.document;
-
-  for (const element of Array.from(doc.querySelectorAll("[src]"))) {
-    patchElementSrc(doc, element, mappings, rewriteOptions);
-  }
-
-  const observer = new target.MutationObserver((mutations) => {
-    for (const mutation of mutations) {
-      if (mutation.type === "attributes" && isElementLike(mutation.target)) {
-        patchElementSrc(doc, mutation.target, mappings, rewriteOptions);
-      } else if (mutation.type === "childList") {
-        for (const node of Array.from(mutation.addedNodes)) {
-          if (isElementLike(node)) {
-            patchElementSubtree(doc, node, mappings, rewriteOptions);
+          if (protocols !== undefined) {
+            super(remapped, protocols);
+          } else {
+            super(remapped);
           }
         }
       }
-    }
-  });
 
-  observer.observe(doc, {
-    attributeFilter: ["src"],
-    childList: true,
-    subtree: true,
-  });
+      target.WebSocket = PatchedWebSocket;
 
-  return () => {
-    observer.disconnect();
-  };
-};
+      return () => {
+        restoreDescriptor(target, "WebSocket", originalDescriptor);
+      };
+    }),
+  );
+
+const patchXhrSurface = (
+  target: ActivityPatchTarget,
+  compiledMappings: ReadonlyArray<CompiledMapping>,
+  context: ResolvedRewriteContext,
+): Option.Option<() => void> =>
+  Option.fromUndefinedOr(target.XMLHttpRequest).pipe(
+    Option.map((XhrCtor) => {
+      const xhrPrototype = XhrCtor.prototype;
+      const originalDescriptor = Object.getOwnPropertyDescriptor(xhrPrototype, "open");
+      const originalOpen = xhrPrototype.open;
+
+      const patchedOpen: ActivityPatchXhrPrototype["open"] = function (method, url, ...rest) {
+        const remapped = rewriteWithCompiled(url, compiledMappings, context);
+
+        if (rest.length === 0) {
+          originalOpen.call(this, method, remapped.toString());
+
+          return;
+        }
+
+        originalOpen.call(this, method, remapped.toString(), ...rest);
+      };
+
+      Object.defineProperty(xhrPrototype, "open", {
+        configurable: true,
+        writable: true,
+        value: patchedOpen,
+      });
+
+      return () => {
+        restoreDescriptor(xhrPrototype, "open", originalDescriptor);
+      };
+    }),
+  );
+
+const patchSrcSurface = (
+  target: ActivityPatchTarget,
+  compiledMappings: ReadonlyArray<CompiledMapping>,
+  context: ResolvedRewriteContext,
+): Option.Option<() => void> =>
+  Option.all({
+    doc: Option.fromUndefinedOr(target.document),
+    Observer: Option.fromUndefinedOr(target.MutationObserver),
+  }).pipe(
+    Option.map(({ doc, Observer }) => {
+      for (const element of Array.from(doc.querySelectorAll("[src]"))) {
+        patchElementSrc(doc, element, compiledMappings, context);
+      }
+
+      const observer = new Observer((mutations) => {
+        for (const mutation of mutations) {
+          if (mutation.type === "attributes" && isElementLike(mutation.target)) {
+            patchElementSrc(doc, mutation.target, compiledMappings, context);
+          } else if (mutation.type === "childList") {
+            for (const node of Array.from(mutation.addedNodes)) {
+              if (isElementLike(node)) {
+                patchElementSubtree(doc, node, compiledMappings, context);
+              }
+            }
+          }
+        }
+      });
+
+      observer.observe(doc, {
+        attributeFilter: ["src"],
+        childList: true,
+        subtree: true,
+      });
+
+      return () => {
+        observer.disconnect();
+      };
+    }),
+  );
 
 export const patchActivityUrlMappings = (
   mappings: ReadonlyArray<ActivityUrlMapping>,
   config?: ActivityPatchUrlMappingsConfig,
 ): Effect.Effect<void, never, Scope.Scope> =>
   Effect.acquireRelease(
-    Effect.sync(() => {
-      const target = resolvePatchTarget(config);
+    Effect.sync((): PatchHandle => {
+      const targetOption = resolvePatchTarget(config).pipe(
+        Option.filter((candidate) => !patchedTargets.has(candidate)),
+      );
 
-      if (target === undefined || patchedTargets.has(target)) {
-        return () => {};
+      if (Option.isNone(targetOption)) {
+        return PatchHandle.Skipped();
       }
+
+      const target = targetOption.value;
+      const compiledMappings = mappings.map(compileMapping);
+      const context = resolvePatchRewriteContext(target, config);
 
       patchedTargets.add(target);
 
-      const cleanups: Array<() => void> = [];
-      const rewriteOptions = buildRewriteOptions(target, config);
+      const surfaceCleanups: ReadonlyArray<Option.Option<() => void>> = [
+        (config?.patchFetch ?? true)
+          ? patchFetchSurface(target, compiledMappings, context)
+          : Option.none(),
+        (config?.patchWebSocket ?? true)
+          ? patchWebSocketSurface(target, compiledMappings, context)
+          : Option.none(),
+        (config?.patchXhr ?? true)
+          ? patchXhrSurface(target, compiledMappings, context)
+          : Option.none(),
+        (config?.patchSrcAttributes ?? false)
+          ? patchSrcSurface(target, compiledMappings, context)
+          : Option.none(),
+      ];
 
-      const pushCleanup = (cleanup: (() => void) | undefined): void => {
-        if (cleanup !== undefined) {
-          cleanups.push(cleanup);
-        }
-      };
+      const cleanups = Arr.getSomes(surfaceCleanups);
 
-      if (config?.patchFetch ?? true) {
-        pushCleanup(patchFetchSurface(target, mappings, rewriteOptions));
-      }
-
-      if (config?.patchWebSocket ?? true) {
-        pushCleanup(patchWebSocketSurface(target, mappings, rewriteOptions));
-      }
-
-      if (config?.patchXhr ?? true) {
-        pushCleanup(patchXhrSurface(target, mappings, rewriteOptions));
-      }
-
-      if (config?.patchSrcAttributes ?? false) {
-        pushCleanup(patchSrcSurface(target, mappings, rewriteOptions));
-      }
-
-      return () => {
-        for (let index = cleanups.length - 1; index >= 0; index -= 1) {
-          cleanups[index]?.();
-        }
-
-        patchedTargets.delete(target);
-      };
+      return PatchHandle.Active({ target, cleanups });
     }),
-    (release) => Effect.sync(release),
+    (handle) =>
+      Effect.sync(() => {
+        PatchHandle.$match(handle, {
+          Skipped: () => {},
+          Active: ({ target, cleanups }) => {
+            for (let index = cleanups.length - 1; index >= 0; index -= 1) {
+              cleanups[index]?.();
+            }
+
+            patchedTargets.delete(target);
+          },
+        });
+      }),
   ).pipe(Effect.asVoid);
 
+export const activityProxyUrl = (path: string, options?: ActivityProxyUrlOptions): string => {
+  const normalizedPath = normalizePath(path);
+  const embedded = options?.embedded ?? isActivityEmbedded(options?.search);
+
+  if (!embedded) {
+    return normalizedPath;
+  }
+
+  const prefix = normalizePrefix(options?.prefix ?? DEFAULT_PROXY_PREFIX);
+
+  if (prefix.length === 0) {
+    return normalizedPath;
+  }
+
+  if (normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`)) {
+    return normalizedPath;
+  }
+
+  return `${prefix}${normalizedPath}`;
+};
+
 export const ActivityProxy = {
-  url: (path: string, options?: ActivityProxyUrlOptions): string => {
-    const embedded =
-      options?.embedded !== undefined ? options.embedded : isActivityEmbedded(options?.search);
-
-    const normalizedPath = normalizePath(path);
-
-    if (!embedded) {
-      return normalizedPath;
-    }
-
-    const prefix = normalizePrefix(options?.prefix ?? DEFAULT_PROXY_PREFIX);
-
-    if (prefix.length === 0) {
-      return normalizedPath;
-    }
-
-    if (normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`)) {
-      return normalizedPath;
-    }
-
-    return `${prefix}${normalizedPath}`;
-  },
+  url: activityProxyUrl,
   rewriteUrl: rewriteActivityUrl,
   patchUrlMappings: patchActivityUrlMappings,
 } as const;

@@ -82,6 +82,7 @@ export interface ActivityTransportLiveOptions {
   readonly allowedOrigins?: ReadonlyArray<string>;
   readonly sdkVersion?: string;
   readonly hostWindow?: ActivityHostWindow;
+  readonly waitForReady?: boolean;
 }
 
 export type ActivityCommandHandler = (
@@ -222,7 +223,11 @@ const buildHandshakePayload = (
 
 const buildLiveTransport = (
   options: ActivityTransportLiveOptions,
-): Effect.Effect<ActivityTransportService, ActivityNotEmbeddedError, Scope.Scope> =>
+): Effect.Effect<
+  ActivityTransportService,
+  ActivityNotEmbeddedError | ActivityTimeoutError | ActivityCloseError,
+  Scope.Scope
+> =>
   Effect.gen(function* () {
     const resolvedHost =
       options.hostWindow !== undefined
@@ -591,6 +596,10 @@ const buildLiveTransport = (
         failAllPending(new ActivityCloseError({ code, message }));
       });
 
+    if (options.waitForReady === true) {
+      yield* ready;
+    }
+
     return {
       context,
       ready,
@@ -750,8 +759,10 @@ export const memoryActivityTransport = (
 
 export const liveActivityTransport = (
   options: ActivityTransportLiveOptions,
-): Layer.Layer<ActivityTransport, ActivityNotEmbeddedError> =>
-  Layer.effect(ActivityTransport, buildLiveTransport(options));
+): Layer.Layer<
+  ActivityTransport,
+  ActivityNotEmbeddedError | ActivityTimeoutError | ActivityCloseError
+> => Layer.effect(ActivityTransport, buildLiveTransport(options));
 
 export const testActivityTransport = (
   options?: ActivityTransportTestOptions,

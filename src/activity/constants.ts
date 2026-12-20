@@ -43,7 +43,6 @@ export const ActivityPlatform = Schema.Literals(["desktop", "mobile"]);
 export type ActivityPlatform = typeof ActivityPlatform.Type;
 
 export const ActivityLayoutMode = {
-  Unhandled: -1,
   Focused: 0,
   Pip: 1,
   Grid: 2,
@@ -52,7 +51,6 @@ export const ActivityLayoutMode = {
 export type ActivityLayoutMode = (typeof ActivityLayoutMode)[keyof typeof ActivityLayoutMode];
 
 export const ActivityOrientationLockState = {
-  Unhandled: -1,
   Unlocked: 1,
   Portrait: 2,
   Landscape: 3,
@@ -62,7 +60,6 @@ export type ActivityOrientationLockState =
   (typeof ActivityOrientationLockState)[keyof typeof ActivityOrientationLockState];
 
 export const ActivityThermalState = {
-  Unhandled: -1,
   Nominal: 0,
   Fair: 1,
   Serious: 2,
@@ -72,7 +69,6 @@ export const ActivityThermalState = {
 export type ActivityThermalState = (typeof ActivityThermalState)[keyof typeof ActivityThermalState];
 
 export const ActivityJoinIntent = {
-  Unhandled: -1,
   Play: 0,
   Spectate: 1,
 } as const;
@@ -80,7 +76,6 @@ export const ActivityJoinIntent = {
 export type ActivityJoinIntent = (typeof ActivityJoinIntent)[keyof typeof ActivityJoinIntent];
 
 export const ActivityEntitlementType = {
-  Unhandled: -1,
   Purchase: 1,
   PremiumSubscription: 2,
   DeveloperGift: 3,
@@ -100,7 +95,6 @@ export type ActivityEntitlementType =
   (typeof ActivityEntitlementType)[keyof typeof ActivityEntitlementType];
 
 export const ActivitySkuType = {
-  Unhandled: -1,
   Application: 1,
   Dlc: 2,
   Consumable: 3,

@@ -15,6 +15,7 @@ import {
   DEFAULT_ACTIVITY_SDK_VERSION,
   RpcCloseCode,
   RpcErrorCode,
+  resolveRpcServerSource,
   type ActivityHostWindow,
   type ActivityMessageEventLike,
   type ActivityPostMessageTarget,
@@ -525,9 +526,9 @@ describe("conducord/activity", () => {
           const secondItems = yield* Fiber.join(secondFiber);
 
           expect(firstItems.length).toBe(1);
-          expect(firstItems[0]?.layout_mode).toBe(ActivityLayoutMode.Pip);
+          expect(firstItems[0]?.layout_mode).toBe("pip");
           expect(secondItems.length).toBe(1);
-          expect(secondItems[0]?.layout_mode).toBe(ActivityLayoutMode.Pip);
+          expect(secondItems[0]?.layout_mode).toBe("pip");
 
           const unsubFrame = extractFrame(fake.posted[2]);
           expect(unsubFrame?.cmd).toBe("UNSUBSCRIBE");
@@ -713,5 +714,64 @@ describe("conducord/activity", () => {
     expect(memory.sentCommands().map((c) => c.cmd)).toContain("SUBSCRIBE");
     expect(memory.sentCommands().map((c) => c.cmd)).toContain("UNSUBSCRIBE");
     expect(memory.sentCommands().map((c) => c.cmd)).toContain("CLOSE");
+  });
+
+  it("awaits READY automatically via Activity.run and scopes cleanup", async () => {
+    const fake = makeFakeHost();
+
+    const fiber = Effect.runFork(
+      Activity.run(
+        { clientId: "1234567890", hostWindow: fake.hostWindow },
+        Effect.gen(function* () {
+          const ctx = yield* Activity.context;
+
+          return ctx.instanceId;
+        }),
+      ),
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fake.posted.length).toBe(1);
+    expect(fake.listenerCount()).toBe(1);
+
+    fake.dispatchMessage("https://discord.com", [
+      ActivityOpcode.Frame,
+      {
+        cmd: "DISPATCH",
+        evt: "READY",
+        nonce: null,
+        data: {
+          v: 1,
+          config: {
+            cdn_host: "cdn.discordapp.com",
+            api_endpoint: "//discord.com/api",
+            environment: "production",
+          },
+        },
+      },
+    ]);
+
+    const instanceId = await Effect.runPromise(Fiber.join(fiber));
+    expect(instanceId).toBe("2345");
+    expect(fake.listenerCount()).toBe(0);
+  });
+
+  it("falls back safely to parent when cross-origin parent.opener throws SecurityError", () => {
+    const fake = makeFakeHost();
+
+    const throwingParent: ActivityPostMessageTarget = {
+      postMessage: () => {},
+      get opener(): ActivityPostMessageTarget | undefined {
+        throw new DOMException("Blocked a frame with origin", "SecurityError");
+      },
+    };
+
+    const hostWindow: ActivityHostWindow = {
+      ...fake.hostWindow,
+      parent: throwingParent,
+    };
+
+    const resolved = resolveRpcServerSource(hostWindow);
+    expect(Option.getOrUndefined(resolved)?.[0]).toBe(throwingParent);
   });
 });

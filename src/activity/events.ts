@@ -1,20 +1,38 @@
-import { Effect, Schema, Stream } from "effect";
-import { ParticipantsResponseSchema } from "./commands.ts";
-import type { ActivityRpcArgs } from "./constants.ts";
+import { Data, Effect, Schema, Stream } from "effect";
+import type { ActivityJsonValue, ActivityRpcArgs } from "./constants.ts";
 import { ActivityDecodeError } from "./errors.ts";
 import {
   ActivityEntitlementSchema,
   ActivityGuildMemberRpcSchema,
+  ActivityLayoutModeSchema,
   ActivityQuestEnrollmentStatusSchema,
   ActivityRelationshipSchema,
   ActivityThermalStateSchema,
   ActivityUserSchema,
   ActivityUserVoiceStateSchema,
+  ParticipantsResponseSchema,
 } from "./schemas.ts";
 import { ActivityTransport } from "./transport.ts";
 
+export const ActivityEventName = Schema.Literals([
+  "ACTIVITY_INSTANCE_PARTICIPANTS_UPDATE",
+  "CURRENT_USER_UPDATE",
+  "ACTIVITY_LAYOUT_MODE_UPDATE",
+  "VOICE_STATE_UPDATE",
+  "SPEAKING_START",
+  "SPEAKING_STOP",
+  "CURRENT_GUILD_MEMBER_UPDATE",
+  "ENTITLEMENT_CREATE",
+  "THERMAL_STATE_UPDATE",
+  "RELATIONSHIP_UPDATE",
+  "ACTIVITY_JOIN",
+  "QUEST_ENROLLMENT_STATUS_UPDATE",
+]);
+
+export type ActivityEventName = typeof ActivityEventName.Type;
+
 export const ActivityLayoutModeUpdateSchema = Schema.Struct({
-  layout_mode: Schema.Finite,
+  layout_mode: ActivityLayoutModeSchema,
 });
 
 export type ActivityLayoutModeUpdate = typeof ActivityLayoutModeUpdateSchema.Type;
@@ -46,36 +64,49 @@ export const ActivityJoinEventSchema = Schema.Struct({
 
 export type ActivityJoinEvent = typeof ActivityJoinEventSchema.Type;
 
-export interface VoiceStateUpdateArgs {
-  readonly channelId: string;
-}
+const VoiceStateUpdateArgsSchema = Schema.Struct({
+  channelId: Schema.String,
+}).pipe(Schema.encodeKeys({ channelId: "channel_id" }));
 
-export interface SpeakingEventArgs {
-  readonly channelId?: string | null;
-  readonly lobbyId?: string | null;
-}
+export type VoiceStateUpdateArgs = typeof VoiceStateUpdateArgsSchema.Type;
 
-export interface CurrentGuildMemberUpdateArgs {
-  readonly guildId: string;
-}
+const CurrentGuildMemberUpdateArgsSchema = Schema.Struct({
+  guildId: Schema.String,
+}).pipe(Schema.encodeKeys({ guildId: "guild_id" }));
 
-const buildSpeakingArgs = (args?: SpeakingEventArgs): ActivityRpcArgs | undefined => {
-  if (args === undefined) {
-    return undefined;
-  }
+export type CurrentGuildMemberUpdateArgs = typeof CurrentGuildMemberUpdateArgsSchema.Type;
 
-  const record: Record<string, string | null> = {};
+export type ActivitySpeakingTarget = Data.TaggedEnum<{
+  readonly Channel: { readonly channelId: string };
+  readonly Lobby: { readonly lobbyId: string };
+  readonly All: {};
+}>;
 
-  if (args.channelId !== undefined) {
-    record.channel_id = args.channelId;
-  }
+export const ActivitySpeakingTarget = Data.taggedEnum<ActivitySpeakingTarget>();
 
-  if (args.lobbyId !== undefined) {
-    record.lobby_id = args.lobbyId;
-  }
+const ChannelSpeakingArgsSchema = Schema.Struct({
+  channelId: Schema.String,
+}).pipe(Schema.encodeKeys({ channelId: "channel_id" }));
 
-  return Object.keys(record).length > 0 ? record : undefined;
-};
+const LobbySpeakingArgsSchema = Schema.Struct({
+  lobbyId: Schema.String,
+}).pipe(Schema.encodeKeys({ lobbyId: "lobby_id" }));
+
+const encodeEventArgs = <A, I extends Readonly<Record<string, ActivityJsonValue>>>(
+  event: string,
+  schema: Schema.Codec<A, I>,
+  input: A,
+): Effect.Effect<ActivityRpcArgs, ActivityDecodeError> =>
+  Schema.encodeEffect(schema)(input).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ActivityDecodeError({
+          command: `EVENT:${event}`,
+          message: `Failed to encode subscription arguments for Activity event "${event}".`,
+          cause,
+        }),
+    ),
+  );
 
 export const subscribe = <A, I>(
   event: string,
@@ -83,10 +114,8 @@ export const subscribe = <A, I>(
   args?: ActivityRpcArgs,
 ) =>
   Stream.unwrap(
-    Effect.gen(function* () {
-      const transport = yield* ActivityTransport;
-
-      return transport.subscribe(event, args).pipe(
+    Effect.map(ActivityTransport, (transport) =>
+      transport.subscribe(event, args).pipe(
         Stream.mapEffect((raw) =>
           Schema.decodeUnknownEffect(schema)(raw).pipe(
             Effect.mapError(
@@ -99,9 +128,42 @@ export const subscribe = <A, I>(
             ),
           ),
         ),
-      );
-    }),
+      ),
+    ),
   );
+
+const subscribeEncoded = <
+  ArgsA,
+  ArgsI extends Readonly<Record<string, ActivityJsonValue>>,
+  ResA,
+  ResI,
+>(
+  event: ActivityEventName,
+  argsSchema: Schema.Codec<ArgsA, ArgsI>,
+  responseSchema: Schema.Codec<ResA, ResI>,
+  args: ArgsA,
+) =>
+  Stream.unwrap(
+    Effect.map(encodeEventArgs(event, argsSchema, args), (wireArgs) =>
+      subscribe(event, responseSchema, wireArgs),
+    ),
+  );
+
+const subscribeSpeaking = (
+  event: "SPEAKING_START" | "SPEAKING_STOP",
+  target: ActivitySpeakingTarget = ActivitySpeakingTarget.All(),
+) =>
+  ActivitySpeakingTarget.$match(target, {
+    All: () => subscribe(event, ActivitySpeakingEventSchema),
+    Channel: ({ channelId }) =>
+      subscribeEncoded(event, ChannelSpeakingArgsSchema, ActivitySpeakingEventSchema, {
+        channelId,
+      }),
+    Lobby: ({ lobbyId }) =>
+      subscribeEncoded(event, LobbySpeakingArgsSchema, ActivitySpeakingEventSchema, {
+        lobbyId,
+      }),
+  });
 
 export const participantsUpdate = subscribe(
   "ACTIVITY_INSTANCE_PARTICIPANTS_UPDATE",
@@ -116,20 +178,26 @@ export const layoutModeUpdate = subscribe(
 );
 
 export const voiceStateUpdate = (args: VoiceStateUpdateArgs) =>
-  subscribe("VOICE_STATE_UPDATE", ActivityUserVoiceStateSchema, {
-    channel_id: args.channelId,
-  });
+  subscribeEncoded(
+    "VOICE_STATE_UPDATE",
+    VoiceStateUpdateArgsSchema,
+    ActivityUserVoiceStateSchema,
+    args,
+  );
 
-export const speakingStart = (args?: SpeakingEventArgs) =>
-  subscribe("SPEAKING_START", ActivitySpeakingEventSchema, buildSpeakingArgs(args));
+export const speakingStart = (target?: ActivitySpeakingTarget) =>
+  subscribeSpeaking("SPEAKING_START", target);
 
-export const speakingStop = (args?: SpeakingEventArgs) =>
-  subscribe("SPEAKING_STOP", ActivitySpeakingEventSchema, buildSpeakingArgs(args));
+export const speakingStop = (target?: ActivitySpeakingTarget) =>
+  subscribeSpeaking("SPEAKING_STOP", target);
 
 export const currentGuildMemberUpdate = (args: CurrentGuildMemberUpdateArgs) =>
-  subscribe("CURRENT_GUILD_MEMBER_UPDATE", ActivityGuildMemberRpcSchema, {
-    guild_id: args.guildId,
-  });
+  subscribeEncoded(
+    "CURRENT_GUILD_MEMBER_UPDATE",
+    CurrentGuildMemberUpdateArgsSchema,
+    ActivityGuildMemberRpcSchema,
+    args,
+  );
 
 export const entitlementCreate = subscribe("ENTITLEMENT_CREATE", ActivityEntitlementCreateSchema);
 
