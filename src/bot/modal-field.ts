@@ -46,6 +46,7 @@ export const ModalField = {
   radio: makeDescriptor("radio"),
   checkboxGroup: makeDescriptor("checkboxGroup"),
   checkbox: makeDescriptor("checkbox"),
+  colorPicker: makeDescriptor("colorPicker"),
 } as const;
 
 export type ModalFieldsRecord = Readonly<Record<string, ModalFieldDescriptor>>;
@@ -77,7 +78,11 @@ export type ModalFieldValueFor<D extends ModalFieldDescriptor> =
                     ? ReadonlyArray<string>
                     : D extends ModalFieldDescriptor<"checkbox">
                       ? boolean
-                      : never;
+                      : D extends ModalFieldDescriptor<"colorPicker", infer Req>
+                        ? Req extends false
+                          ? Option.Option<number>
+                          : number
+                        : never;
 
 export type ModalFieldHandles<Fields extends ModalFieldsInput> =
   Fields extends ReadonlyArray<string>
@@ -103,8 +108,9 @@ export type ModalFieldValues<Fields extends ModalFieldsInput> =
 
 type ModalFieldExtractedValue =
   | string
+  | number
   | boolean
-  | Option.Option<string>
+  | Option.Option<string | number>
   | ReadonlyArray<string>
   | ReadonlyArray<UserId>
   | ReadonlyArray<RoleId>
@@ -226,6 +232,14 @@ const extractSingleModalField = (
           descriptor.required
             ? Effect.fail(missingModalFieldError(routeKey, key, "checkbox"))
             : Effect.succeed(false),
+      });
+    case "colorPicker":
+      return Option.match(modalFields.getColor(key), {
+        onSome: (val) => Effect.succeed(descriptor.required ? val : Option.some(val)),
+        onNone: () =>
+          descriptor.required
+            ? Effect.fail(missingModalFieldError(routeKey, key, "colorPicker"))
+            : Effect.succeedNone,
       });
   }
 };

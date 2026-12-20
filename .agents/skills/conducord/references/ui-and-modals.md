@@ -19,7 +19,7 @@ Manual serialization: `Ui.make(<Message>...</Message>)`, `Ui.makeModal(<Modal>..
 - `<Message content? embeds? ephemeral? tts? allowedMentions? flags?>{children}</Message>`
 - Never wrap `<Message>` inside a `Fragment` (`<>...</>`) or another component.
 - **Classic mode**: `content` and/or `<Embed>` / `embeds` and/or up to **5** top-level `<ActionRow>`s.
-- **Components V2 mode** (sets `IsComponentsV2` flag automatically): `<Container accentColor? spoiler?>`, `<Section accessory={Button | Thumbnail}>` (1–3 `<TextDisplay>` children), `<TextDisplay>` (`TextChild` children — strings, numbers, nested arrays, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>`, or userland JSX components returning them — OR `content` prop, mutually exclusive), `<Separator divider? spacing?: "small" | "large" />`, `<MediaGallery>` (`<MediaGalleryItem url description? spoiler? />` or `items`), `<Thumbnail url description? spoiler? />`, `<File url="attachment://..." spoiler? />`.
+- **Components V2 mode** (sets `IsComponentsV2` flag automatically): `<Container accentColor? spoiler?>`, `<Collapsible>` (1–10 `<CollapsibleItem label description? expanded?>` children; valid at top-level or inside `<Container>`, never nested inside `<Collapsible>`), `<OverflowMenu>` (1–8 `<OverflowMenuGroup label?>` wrapping 1–8 total `<MenuActionItem>`s; interactive items take branded `MenuItemCustomId` from `Action.menuItem` / `ActionLinks`; valid in `<ActionRow>` or `Section.accessory`), `<Section accessory={Button | Thumbnail | OverflowMenu}>` (1–3 `<TextDisplay>` children), `<TextDisplay>` (`TextChild` children — strings, numbers, nested arrays, `<Format>`, `<CodeBlock>`, `<Mention>`, `<Timestamp>`, or userland JSX components returning them — OR `content` prop, mutually exclusive), `<Separator divider? spacing?: "small" | "large" />`, `<MediaGallery>` (`<MediaGalleryItem url description? spoiler? />` or `items`), `<Thumbnail url description? spoiler? size?: "large-responsive" | "large" | "medium-responsive" | "medium" | "small" />`, `<File url="attachment://..." spoiler? />`.
 - **Reusable text lists & safe truncation**: Compose multiline/list helpers as plain userland JSX components returning `<Format>` or `TextChild` arrays inside `<TextDisplay>`. Truncate dynamic lists at the **item level** before rendering rather than slicing raw serialized markdown (which can split mentions, timestamps, code blocks, or spoilers):
 
 ```tsx
@@ -44,7 +44,7 @@ const ItemList = ({ items, limit = 10 }: { readonly items: ReadonlyArray<string>
 
 ## Interactive Components (ActionRow)
 
-- `<ActionRow>`: max **5** `<Button>`s OR **1** select menu; never mix buttons and selects.
+- `<ActionRow>`: max **5** `<Button>`/`<OverflowMenu>` components combined OR **1** select menu; never mix buttons/overflow menus with selects.
 - `<Button>` (discriminated union):
   - Interactive: `customId` (`ButtonCustomId`) + (`label` and/or `emoji`), optional `style?: "primary" | "secondary" | "success" | "danger"`, `disabled?`.
   - Link: `url` + (`label` and/or `emoji`), optional `style?: "link"`, `disabled?`.
@@ -85,8 +85,8 @@ yield* InitialResponder.modalUi(
 );
 ```
 
-All 11 Modal V2 controls (all take `field`):
-`ShortInput`, `ParagraphInput`, `ModalStringSelect`, `ModalUserSelect`, `ModalRoleSelect`, `ModalChannelSelect`, `ModalMentionableSelect`, `FileUpload`, `Checkbox`, `CheckboxGroup` (`<CheckboxGroupOption>`), `RadioGroup` (`<RadioGroupOption>`).
+All 12 Modal V2 controls (all take `field`):
+`ShortInput`, `ParagraphInput`, `ModalStringSelect`, `ModalUserSelect`, `ModalRoleSelect`, `ModalChannelSelect`, `ModalMentionableSelect`, `FileUpload`, `Checkbox`, `CheckboxGroup` (`<CheckboxGroupOption>`), `RadioGroup` (`<RadioGroupOption>`), `ColorPicker` (`default?: number`, `required?: boolean`, paired with `ModalField.colorPicker()` returning `number` / `Option<number>`).
 
 ## Rich Text, Embeds & Polls
 
@@ -116,8 +116,8 @@ import { CodeBlock, Format, Mention, Message, TextDisplay, Timestamp } from "con
 
 ## Hard Discord Bounds (Checked by `conducord/lint` & Runtime)
 
-- `ActionRow`: 1–5 buttons OR 1 select. Classic message: 1–5 top-level `ActionRow`s.
-- V2 message: <= 40 total components; `Section`: 1–3 `TextDisplay`; `Container`: 1–10 children; `MediaGallery`: 1–10 items.
+- `ActionRow`: 1–5 buttons/overflow menus combined OR 1 select. Classic message: 1–5 top-level `ActionRow`s.
+- V2 message: <= 40 total components (`CollapsibleItem` and `OverflowMenuGroup` wrappers do not count); `Section`: 1–3 `TextDisplay`; `Container`: 1–10 children; `Collapsible`: 1–10 `CollapsibleItem`s (each >= 1 child, no nested `Collapsible`/`Container`); `OverflowMenu`: 1–8 `OverflowMenuGroup`s and 1–8 total `MenuActionItem`s across all groups; `MediaGallery`: 1–10 items.
 - `StringSelect` / `ModalStringSelect`: 1–25 options (unique `value`s).
 - `CheckboxGroup`: 1–10 options; `RadioGroup`: 2–10 options (at most 1 `default`).
 - `Modal`: 1–5 `<Label>`s; each `<Label>` wraps exactly 1 modal control.

@@ -11,6 +11,8 @@ import {
   ACTION_ROW_MESSAGE_CHILDREN,
   ACTION_ROW_MODAL_CHILDREN,
   CHECKBOX_GROUP_CHILDREN,
+  COLLAPSIBLE_CHILDREN,
+  COLLAPSIBLE_ITEM_CHILDREN,
   CONTAINER_CHILDREN,
   EMBED_CHILDREN,
   ENTITY_SELECT_CHILDREN,
@@ -20,6 +22,8 @@ import {
   MESSAGE_TOP_LEVEL_CHILDREN,
   MODAL_CHILDREN,
   MODAL_CONTROL_COMPONENTS,
+  OVERFLOW_MENU_CHILDREN,
+  OVERFLOW_MENU_GROUP_CHILDREN,
   POLL_CHILDREN,
   RADIO_GROUP_CHILDREN,
   RESPONDER_MESSAGE_METHODS,
@@ -31,7 +35,6 @@ import {
   STATIC_CUSTOM_ID_COMPONENTS,
   STRING_SELECT_CHILDREN,
   TEXT_SLOT_ALLOWED_CHILDREN,
-  V2_COMPONENTS,
   type ConducordUiComponentName,
 } from "#ui/grammar";
 import {
@@ -43,6 +46,7 @@ import {
   findAttribute,
   hasDefinedProp,
   isTransparentFragment,
+  isV2TopLevelElement,
   recordImportDeclaration,
   resolveJsxElementName,
   unwrapExpression,
@@ -66,6 +70,9 @@ const ALLOWED_CHILDREN: Readonly<
   CheckboxGroup: CHECKBOX_GROUP_CHILDREN,
   CheckboxGroupOption: EMPTY_COMPONENT_SET,
   CodeBlock: EMPTY_COMPONENT_SET,
+  Collapsible: COLLAPSIBLE_CHILDREN,
+  CollapsibleItem: COLLAPSIBLE_ITEM_CHILDREN,
+  ColorPicker: EMPTY_COMPONENT_SET,
   Container: CONTAINER_CHILDREN,
   DefaultValue: EMPTY_COMPONENT_SET,
   Embed: EMBED_CHILDREN,
@@ -85,6 +92,7 @@ const ALLOWED_CHILDREN: Readonly<
   MediaGalleryItem: EMPTY_COMPONENT_SET,
   Mention: EMPTY_COMPONENT_SET,
   MentionableSelect: ENTITY_SELECT_CHILDREN,
+  MenuActionItem: EMPTY_COMPONENT_SET,
   Message: MESSAGE_TOP_LEVEL_CHILDREN,
   Modal: MODAL_CHILDREN,
   ModalChannelSelect: ENTITY_SELECT_CHILDREN,
@@ -92,6 +100,8 @@ const ALLOWED_CHILDREN: Readonly<
   ModalRoleSelect: ENTITY_SELECT_CHILDREN,
   ModalStringSelect: STRING_SELECT_CHILDREN,
   ModalUserSelect: ENTITY_SELECT_CHILDREN,
+  OverflowMenu: OVERFLOW_MENU_CHILDREN,
+  OverflowMenuGroup: OVERFLOW_MENU_GROUP_CHILDREN,
   ParagraphInput: EMPTY_COMPONENT_SET,
   Poll: POLL_CHILDREN,
   PollAnswer: EMPTY_COMPONENT_SET,
@@ -151,7 +161,7 @@ export const noInvalidChildRule: CreateRule = Rule.define({
             yield* ctx.report(
               Diagnostic.make({
                 node: entry.node,
-                message: `Section accessory only accepts Button or Thumbnail, received ${entry.component}.`,
+                message: `Section accessory only accepts Button, Thumbnail, or OverflowMenu, received ${entry.component}.`,
               }),
             );
           }
@@ -306,7 +316,7 @@ const countRowElement = (
     return countRowChildren(tracker, node.children);
   }
 
-  if (component === "Button") {
+  if (component === "Button" || component === "OverflowMenu") {
     return [{ buttons: 1, selects: 0, textInputs: 0 }];
   }
 
@@ -390,7 +400,7 @@ export const maxActionRowChildrenRule: CreateRule = Rule.define({
   meta: Rule.meta({
     type: "problem",
     description:
-      "Enforce Discord ActionRow child limits: at most 5 Buttons, at most 1 select menu, at most 1 TextInput, and no mixing component kinds.",
+      "Enforce Discord ActionRow child limits: at most 5 Buttons/OverflowMenus, at most 1 select menu, at most 1 TextInput, and no mixing component kinds.",
   }),
   create: function* () {
     const ctx = yield* RuleContext;
@@ -427,7 +437,8 @@ export const maxActionRowChildrenRule: CreateRule = Rule.define({
             yield* ctx.report(
               Diagnostic.make({
                 node,
-                message: "ActionRow cannot mix Button, select menu, and TextInput components.",
+                message:
+                  "ActionRow cannot mix Button/OverflowMenu, select menu, and TextInput components.",
               }),
             );
           } else if (hasTooManyTextInputs) {
@@ -448,7 +459,7 @@ export const maxActionRowChildrenRule: CreateRule = Rule.define({
             yield* ctx.report(
               Diagnostic.make({
                 node,
-                message: `ActionRow can contain at most ${String(MAX_ACTION_ROW_BUTTONS)} Button components.`,
+                message: `ActionRow can contain at most ${String(MAX_ACTION_ROW_BUTTONS)} Button or OverflowMenu components.`,
               }),
             );
           }
@@ -492,10 +503,10 @@ const countTopLevelElement = (
   }
 
   if (component === "ActionRow") {
-    return { rows: 1, hasV2: false };
+    return { rows: 1, hasV2: isV2TopLevelElement(tracker, node, component) };
   }
 
-  if (component !== undefined && V2_COMPONENTS.has(component)) {
+  if (isV2TopLevelElement(tracker, node, component)) {
     return { rows: 0, hasV2: true };
   }
 
@@ -649,7 +660,10 @@ export const noV2WithContentRule: CreateRule = Rule.define({
           }
 
           const children = collectDirectConducordChildren(tracker, node.children);
-          const hasV2 = children.some((child) => V2_COMPONENTS.has(child.component));
+
+          const hasV2 = children.some((child) =>
+            isV2TopLevelElement(tracker, child.node, child.component),
+          );
 
           if (!hasV2) {
             return;
@@ -904,6 +918,9 @@ const collectNestedFormatElements = (
 
 const PLAIN_TEXT_PROPS: ReadonlyMap<ConducordUiComponentName, ReadonlyArray<string>> = new Map([
   ["Button", ["label"]],
+  ["CollapsibleItem", ["label", "description"]],
+  ["OverflowMenuGroup", ["label"]],
+  ["MenuActionItem", ["label", "description"]],
   ["Modal", ["title"]],
   ["Label", ["label", "description"]],
   ["SelectOption", ["label", "description"]],
