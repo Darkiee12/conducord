@@ -166,10 +166,10 @@ export type ActivityJsonValue =
   | null
   | undefined
   | ReadonlyArray<ActivityJsonValue>
-  | { readonly [key: string]: ActivityJsonValue };
+  | { readonly [key: string]: ActivityJsonValue | undefined };
 
 export interface ActivityRpcArgs {
-  readonly [key: string]: ActivityJsonValue;
+  readonly [key: string]: ActivityJsonValue | undefined;
 }
 
 export interface ActivityHandshakePayload {

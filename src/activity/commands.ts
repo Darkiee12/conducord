@@ -29,27 +29,12 @@ export {
 
 export type { ActivityChannel, ActivityUser, ParticipantsResponse } from "./schemas.ts";
 
-const stripUndefinedEntries = (
-  record: Readonly<Record<string, ActivityJsonValue | undefined>>,
-): ActivityRpcArgs => {
-  const result: Record<string, ActivityJsonValue> = {};
-
-  for (const [key, value] of Object.entries(record)) {
-    if (value !== undefined) {
-      result[key] = value;
-    }
-  }
-
-  return result;
-};
-
-const encodeRpcArgs = <A, I extends Readonly<Record<string, ActivityJsonValue | undefined>>>(
+const encodeRpcArgs = <A, I extends ActivityRpcArgs>(
   command: string,
   schema: Schema.Codec<A, I>,
   input: A,
 ): Effect.Effect<ActivityRpcArgs, ActivityDecodeError> =>
   Schema.encodeEffect(schema)(input).pipe(
-    Effect.map(stripUndefinedEntries),
     Effect.mapError(
       (cause) =>
         new ActivityDecodeError({
@@ -116,12 +101,7 @@ const sendVoid = (command: string, args?: ActivityRpcArgs, options?: ActivitySen
     yield* transport.send(command, args, options);
   });
 
-const sendEncoded = <
-  ArgsA,
-  ArgsI extends Readonly<Record<string, ActivityJsonValue | undefined>>,
-  ResA,
-  ResI,
->(
+const sendEncoded = <ArgsA, ArgsI extends ActivityRpcArgs, ResA, ResI>(
   command: string,
   argsSchema: Schema.Codec<ArgsA, ArgsI>,
   responseSchema: Schema.Codec<ResA, ResI>,
@@ -134,12 +114,7 @@ const sendEncoded = <
     return yield* sendAndDecode(command, responseSchema, args, options);
   });
 
-const sendEncodedOption = <
-  ArgsA,
-  ArgsI extends Readonly<Record<string, ActivityJsonValue | undefined>>,
-  ResA,
-  ResI,
->(
+const sendEncodedOption = <ArgsA, ArgsI extends ActivityRpcArgs, ResA, ResI>(
   command: string,
   argsSchema: Schema.Codec<ArgsA, ArgsI>,
   responseSchema: Schema.Codec<ResA, ResI>,
@@ -152,10 +127,7 @@ const sendEncodedOption = <
     return yield* sendAndDecodeOption(command, responseSchema, args, options);
   });
 
-const sendEncodedVoid = <
-  ArgsA,
-  ArgsI extends Readonly<Record<string, ActivityJsonValue | undefined>>,
->(
+const sendEncodedVoid = <ArgsA, ArgsI extends ActivityRpcArgs>(
   command: string,
   argsSchema: Schema.Codec<ArgsA, ArgsI>,
   input: ArgsA,
@@ -168,7 +140,7 @@ const sendEncodedVoid = <
 
 export const ActivityPkceSchema = Schema.Struct({
   challenge: Schema.String,
-  method: Schema.optional(Schema.Literals(["S256"])),
+  method: Schema.optionalKey(Schema.Literals(["S256"])),
 });
 
 export type ActivityPkce = typeof ActivityPkceSchema.Type;
@@ -192,11 +164,11 @@ const AuthorizeWireArgsSchema = Schema.Struct({
   clientId: Schema.String,
   responseType: Schema.Literals(["code"]),
   scope: Schema.Array(Schema.String),
-  state: Schema.optional(Schema.String),
-  prompt: Schema.optional(Schema.Literals(["none"])),
-  codeChallenge: Schema.optional(Schema.String),
-  codeChallengeMethod: Schema.optional(Schema.Literals(["S256"])),
-  nonce: Schema.optional(Schema.String),
+  state: Schema.optionalKey(Schema.String),
+  prompt: Schema.optionalKey(Schema.Literals(["none"])),
+  codeChallenge: Schema.optionalKey(Schema.String),
+  codeChallengeMethod: Schema.optionalKey(Schema.Literals(["S256"])),
+  nonce: Schema.optionalKey(Schema.String),
 }).pipe(
   Schema.encodeKeys({
     clientId: "client_id",
@@ -210,20 +182,28 @@ export const authorize = (input: AuthorizeInput, options?: ActivitySendOptions) 
   Effect.gen(function* () {
     const transport = yield* ActivityTransport;
 
+    const base = {
+      ...Struct.omit(input, ["pkce"]),
+      clientId: transport.context.clientId,
+      responseType: input.responseType ?? "code",
+    };
+
+    const wireInput =
+      input.pkce === undefined
+        ? base
+        : input.pkce.method === undefined
+          ? { ...base, codeChallenge: input.pkce.challenge }
+          : {
+              ...base,
+              codeChallenge: input.pkce.challenge,
+              codeChallengeMethod: input.pkce.method,
+            };
+
     return yield* sendEncoded(
       "AUTHORIZE",
       AuthorizeWireArgsSchema,
       AuthorizeResponseSchema,
-      {
-        clientId: transport.context.clientId,
-        responseType: input.responseType ?? "code",
-        scope: input.scope,
-        state: input.state,
-        prompt: input.prompt,
-        codeChallenge: input.pkce?.challenge,
-        codeChallengeMethod: input.pkce?.method,
-        nonce: input.nonce,
-      },
+      wireInput,
       options,
     );
   });
@@ -299,8 +279,8 @@ export type ShareLinkResponse = typeof ShareLinkResponseSchema.Type;
 
 const ShareLinkArgsSchema = Schema.Struct({
   message: Schema.String,
-  customId: Schema.optional(Schema.String),
-  linkId: Schema.optional(Schema.String),
+  customId: Schema.optionalKey(Schema.String),
+  linkId: Schema.optionalKey(Schema.String),
 }).pipe(Schema.encodeKeys({ customId: "custom_id", linkId: "link_id" }));
 
 export type ShareLinkInput = typeof ShareLinkArgsSchema.Type;
@@ -363,7 +343,7 @@ export const GetChannelsResponseSchema = Schema.Struct({
 export type GetChannelsResponse = typeof GetChannelsResponseSchema.Type;
 
 const GetChannelsArgsSchema = Schema.Struct({
-  guildId: Schema.optional(Schema.NullOr(Schema.String)),
+  guildId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 }).pipe(Schema.encodeKeys({ guildId: "guild_id" }));
 
 export type GetChannelsInput = typeof GetChannelsArgsSchema.Type;
@@ -417,7 +397,7 @@ export const getEntitlements = (options?: ActivitySendOptions) =>
 
 const GetGuildArgsSchema = Schema.Struct({
   guildId: Schema.String,
-  timeout: Schema.optional(Schema.Finite),
+  timeout: Schema.optionalKey(Schema.Finite),
 }).pipe(Schema.encodeKeys({ guildId: "guild_id" }));
 
 export type GetGuildInput = typeof GetGuildArgsSchema.Type;
@@ -524,7 +504,7 @@ export const initiateImageUpload = (options?: ActivitySendOptions) =>
 
 const InviteUserEmbeddedArgsSchema = Schema.Struct({
   userId: Schema.String,
-  content: Schema.optional(Schema.String),
+  content: Schema.optionalKey(Schema.String),
 }).pipe(Schema.encodeKeys({ userId: "user_id" }));
 
 export type InviteUserEmbeddedInput = typeof InviteUserEmbeddedArgsSchema.Type;
@@ -600,45 +580,45 @@ export const requestProxyTicketRefresh = (options?: ActivitySendOptions) =>
   );
 
 export const SetActivityPayloadSchema = Schema.Struct({
-  name: Schema.optional(Schema.String),
-  type: Schema.optional(Schema.Finite),
-  state: Schema.optional(Schema.String),
-  state_url: Schema.optional(Schema.String),
-  details: Schema.optional(Schema.String),
-  details_url: Schema.optional(Schema.String),
-  status_display_type: Schema.optional(Schema.Finite),
-  timestamps: Schema.optional(
+  name: Schema.optionalKey(Schema.String),
+  type: Schema.optionalKey(Schema.Finite),
+  state: Schema.optionalKey(Schema.String),
+  state_url: Schema.optionalKey(Schema.String),
+  details: Schema.optionalKey(Schema.String),
+  details_url: Schema.optionalKey(Schema.String),
+  status_display_type: Schema.optionalKey(Schema.Finite),
+  timestamps: Schema.optionalKey(
     Schema.Struct({
-      start: Schema.optional(Schema.Finite),
-      end: Schema.optional(Schema.Finite),
+      start: Schema.optionalKey(Schema.Finite),
+      end: Schema.optionalKey(Schema.Finite),
     }),
   ),
-  assets: Schema.optional(
+  assets: Schema.optionalKey(
     Schema.Struct({
-      large_image: Schema.optional(Schema.String),
-      large_text: Schema.optional(Schema.String),
-      large_url: Schema.optional(Schema.String),
-      small_image: Schema.optional(Schema.String),
-      small_text: Schema.optional(Schema.String),
-      small_url: Schema.optional(Schema.String),
-      invite_cover_image: Schema.optional(Schema.String),
+      large_image: Schema.optionalKey(Schema.String),
+      large_text: Schema.optionalKey(Schema.String),
+      large_url: Schema.optionalKey(Schema.String),
+      small_image: Schema.optionalKey(Schema.String),
+      small_text: Schema.optionalKey(Schema.String),
+      small_url: Schema.optionalKey(Schema.String),
+      invite_cover_image: Schema.optionalKey(Schema.String),
     }),
   ),
-  party: Schema.optional(
+  party: Schema.optionalKey(
     Schema.Struct({
-      id: Schema.optional(Schema.String),
-      size: Schema.optional(Schema.Tuple([Schema.Finite, Schema.Finite])),
-      privacy: Schema.optional(Schema.Finite),
+      id: Schema.optionalKey(Schema.String),
+      size: Schema.optionalKey(Schema.Tuple([Schema.Finite, Schema.Finite])),
+      privacy: Schema.optionalKey(Schema.Finite),
     }),
   ),
-  secrets: Schema.optional(
+  secrets: Schema.optionalKey(
     Schema.Struct({
-      match: Schema.optional(Schema.String),
-      join: Schema.optional(Schema.String),
-      spectate: Schema.optional(Schema.String),
+      match: Schema.optionalKey(Schema.String),
+      join: Schema.optionalKey(Schema.String),
+      spectate: Schema.optionalKey(Schema.String),
     }),
   ),
-  buttons: Schema.optional(
+  buttons: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         label: Schema.String,
@@ -646,8 +626,8 @@ export const SetActivityPayloadSchema = Schema.Struct({
       }),
     ),
   ),
-  instance: Schema.optional(Schema.Boolean),
-  supported_platforms: Schema.optional(Schema.Array(Schema.String)),
+  instance: Schema.optionalKey(Schema.Boolean),
+  supported_platforms: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export type SetActivityPayload = typeof SetActivityPayloadSchema.Type;
@@ -663,7 +643,7 @@ export type SetActivityInput = ActivityPresence;
 
 const SetActivityArgsSchema = Schema.Struct({
   activity: Schema.NullOr(SetActivityPayloadSchema),
-  pid: Schema.optional(Schema.Finite),
+  pid: Schema.optionalKey(Schema.Finite),
 });
 
 export const setActivity = (presence: ActivityPresence, options?: ActivitySendOptions) =>
@@ -672,8 +652,8 @@ export const setActivity = (presence: ActivityPresence, options?: ActivitySendOp
     SetActivityArgsSchema,
     ActivityPresenceActivitySchema,
     ActivityPresence.$match(presence, {
-      Set: ({ activity, pid }) => ({ activity, pid }),
-      Clear: ({ pid }) => ({ activity: null, pid }),
+      Set: (variant) => Struct.omit(variant, ["_tag"]),
+      Clear: (variant) => ({ ...Struct.omit(variant, ["_tag"]), activity: null }),
     }),
     options,
   );
@@ -701,8 +681,8 @@ export const setConfig = (input: SetConfigInput, options?: ActivitySendOptions) 
 
 const OrientationLockArgsSchema = Schema.Struct({
   lockState: OutboundOrientationLockStateSchema,
-  pictureInPictureLockState: Schema.optional(Schema.NullOr(OutboundOrientationLockStateSchema)),
-  gridLockState: Schema.optional(Schema.NullOr(OutboundOrientationLockStateSchema)),
+  pictureInPictureLockState: Schema.optionalKey(Schema.NullOr(OutboundOrientationLockStateSchema)),
+  gridLockState: Schema.optionalKey(Schema.NullOr(OutboundOrientationLockStateSchema)),
 }).pipe(
   Schema.encodeKeys({
     lockState: "lock_state",
@@ -739,7 +719,7 @@ export type StartPurchaseResponse = typeof StartPurchaseResponseSchema.Type;
 
 const StartPurchaseArgsSchema = Schema.Struct({
   skuId: Schema.String,
-  pid: Schema.optional(Schema.Finite),
+  pid: Schema.optionalKey(Schema.Finite),
 }).pipe(Schema.encodeKeys({ skuId: "sku_id" }));
 
 export type StartPurchaseInput = typeof StartPurchaseArgsSchema.Type;
