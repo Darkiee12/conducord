@@ -2,15 +2,22 @@ import { Data, Effect, Schema, Stream } from "effect";
 import type { ActivityRpcArgs } from "./constants.ts";
 import { ActivityDecodeError } from "./errors.ts";
 import {
+  ActivityChannelIdSchema,
+  ActivityClientIdSchema,
   ActivityEntitlementSchema,
+  ActivityGuildIdSchema,
   ActivityGuildMemberRpcSchema,
   ActivityLayoutModeSchema,
+  ActivityLobbyIdSchema,
   ActivityQuestEnrollmentStatusSchema,
   ActivityRelationshipSchema,
   ActivityThermalStateSchema,
+  ActivityUserIdSchema,
   ActivityUserSchema,
   ActivityUserVoiceStateSchema,
   ParticipantsResponseSchema,
+  type ActivityChannelId,
+  type ActivityLobbyId,
 } from "./schemas.ts";
 import { ActivityTransport } from "./transport.ts";
 
@@ -38,9 +45,9 @@ export const ActivityLayoutModeUpdateSchema = Schema.Struct({
 export type ActivityLayoutModeUpdate = typeof ActivityLayoutModeUpdateSchema.Type;
 
 export const ActivitySpeakingEventSchema = Schema.Struct({
-  user_id: Schema.String,
-  channel_id: Schema.OptionFromOptional(Schema.String),
-  lobby_id: Schema.OptionFromOptional(Schema.String),
+  user_id: ActivityUserIdSchema,
+  channel_id: Schema.OptionFromOptional(ActivityChannelIdSchema),
+  lobby_id: Schema.OptionFromOptional(ActivityLobbyIdSchema),
 });
 
 export type ActivitySpeakingEvent = typeof ActivitySpeakingEventSchema.Type;
@@ -58,38 +65,38 @@ export const ActivityThermalStateUpdateSchema = Schema.Struct({
 export type ActivityThermalStateUpdate = typeof ActivityThermalStateUpdateSchema.Type;
 
 export const ActivityJoinEventSchema = Schema.Struct({
-  applicationId: Schema.String,
+  applicationId: ActivityClientIdSchema,
   secret: Schema.String,
 });
 
 export type ActivityJoinEvent = typeof ActivityJoinEventSchema.Type;
 
 const VoiceStateUpdateArgsSchema = Schema.Struct({
-  channelId: Schema.String,
+  channelId: ActivityChannelIdSchema,
 }).pipe(Schema.encodeKeys({ channelId: "channel_id" }));
 
 export type VoiceStateUpdateArgs = typeof VoiceStateUpdateArgsSchema.Type;
 
 const CurrentGuildMemberUpdateArgsSchema = Schema.Struct({
-  guildId: Schema.String,
+  guildId: ActivityGuildIdSchema,
 }).pipe(Schema.encodeKeys({ guildId: "guild_id" }));
 
 export type CurrentGuildMemberUpdateArgs = typeof CurrentGuildMemberUpdateArgsSchema.Type;
 
 export type ActivitySpeakingTarget = Data.TaggedEnum<{
-  readonly Channel: { readonly channelId: string };
-  readonly Lobby: { readonly lobbyId: string };
+  readonly Channel: { readonly channelId: ActivityChannelId };
+  readonly Lobby: { readonly lobbyId: ActivityLobbyId };
   readonly All: {};
 }>;
 
 export const ActivitySpeakingTarget = Data.taggedEnum<ActivitySpeakingTarget>();
 
 const ChannelSpeakingArgsSchema = Schema.Struct({
-  channelId: Schema.String,
+  channelId: ActivityChannelIdSchema,
 }).pipe(Schema.encodeKeys({ channelId: "channel_id" }));
 
 const LobbySpeakingArgsSchema = Schema.Struct({
-  lobbyId: Schema.String,
+  lobbyId: ActivityLobbyIdSchema,
 }).pipe(Schema.encodeKeys({ lobbyId: "lobby_id" }));
 
 const encodeEventArgs = <A, I extends ActivityRpcArgs>(

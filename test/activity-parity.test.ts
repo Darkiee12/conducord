@@ -2,7 +2,20 @@ import { describe, expect, it } from "bun:test";
 import { Effect, Exit, Fiber, Option, Schema, Scope, Stream } from "effect";
 import {
   Activity,
+  ActivityChannelId,
+  ActivityClientId,
   ActivityContextSurfaceSchema,
+  ActivityDecodeError,
+  ActivityEntitlementId,
+  ActivityGuildId,
+  ActivityLobbyId,
+  ActivityNotEmbeddedError,
+  ActivityPkceSchema,
+  ActivityQuestId,
+  ActivitySkuId,
+  ActivityUserId,
+  SetActivityPayloadSchema,
+  parseActivityContext,
   ActivityPermissionsSchema,
   ActivityEntitlementType,
   ActivityOrientationLockState,
@@ -204,7 +217,7 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       const hw = yield* Activity.encourageHardwareAcceleration();
       expect(hw.enabled).toBe(true);
 
-      const channels = yield* Activity.getChannels({ guildId: "g-1" });
+      const channels = yield* Activity.getChannels({ guildId: ActivityGuildId("g-1") });
       expect(channels.channels[0]?.type).toBe("guildText");
       expect(channels.channels[1]?.type).toEqual(UnknownNumberCode.make({ code: 99999 }));
 
@@ -227,17 +240,23 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       const currentUser = yield* Activity.getCurrentUser();
       expect(Option.isSome(currentUser)).toBe(true);
 
-      const currentMember = yield* Activity.getCurrentUserGuildMember({ guildId: "g-1" });
+      const currentMember = yield* Activity.getCurrentUserGuildMember({
+        guildId: ActivityGuildId("g-1"),
+      });
+
       expect(Option.isSome(currentMember)).toBe(true);
 
       const entitlements = yield* Activity.getEntitlements();
       expect(entitlements.entitlements[0]?.type).toBe("purchase");
       expect(entitlements.entitlements[1]?.type).toEqual(UnknownNumberCode.make({ code: 999 }));
 
-      const guild = yield* Activity.getGuild({ guildId: "g-1", timeout: 10 });
+      const guild = yield* Activity.getGuild({ guildId: ActivityGuildId("g-1"), timeout: 10 });
       expect(guild.name).toBe("Conducord HQ");
 
-      const missingMember = yield* Activity.getGuildMember({ guildId: "g-1", userId: "u-missing" });
+      const missingMember = yield* Activity.getGuildMember({
+        guildId: ActivityGuildId("g-1"),
+        userId: ActivityUserId("u-missing"),
+      });
 
       expect(Option.isNone(missingMember)).toBe(true);
 
@@ -245,36 +264,39 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       expect(Option.getOrNull(behaviors.iosKeyboardResizesView)).toBe(true);
 
       const quest = yield* Activity.getQuest();
-      expect(quest.quest_id).toBe("q-1");
+      expect(quest.quest_id).toBe(ActivityQuestId("q-1"));
 
-      const enrollment = yield* Activity.getQuestEnrollmentStatus({ questId: "q-1" });
+      const enrollment = yield* Activity.getQuestEnrollmentStatus({
+        questId: ActivityQuestId("q-1"),
+      });
+
       expect(enrollment.is_enrolled).toBe(true);
 
       const relationships = yield* Activity.getRelationships();
       expect(relationships.relationships).toHaveLength(1);
 
-      const roles = yield* Activity.getRoles({ guildId: "g-1" });
+      const roles = yield* Activity.getRoles({ guildId: ActivityGuildId("g-1") });
       expect(hasActivityPermission(roles.roles[0]?.permissions ?? 0n, 8n)).toBe(true);
       expect(hasActivityPermission(8n, 8n)).toBe(true);
 
       const skus = yield* Activity.getSkus();
       expect(skus.skus[0]?.type).toBe("consumable");
 
-      const user = yield* Activity.getUser({ id: "u-9" });
+      const user = yield* Activity.getUser({ id: ActivityUserId("u-9") });
       expect(Option.isSome(user)).toBe(true);
 
       const upload = yield* Activity.initiateImageUpload();
       expect(upload.image_url).toContain("cdn.discordapp.com");
 
-      yield* Activity.inviteUserEmbedded({ userId: "u-2", content: "Join!" });
+      yield* Activity.inviteUserEmbedded({ userId: ActivityUserId("u-2"), content: "Join!" });
       yield* Activity.openShareMomentDialog({
         mediaUrl: "https://cdn.discordapp.com/ephemeral/img.png",
       });
 
-      const profile = yield* Activity.openUserProfile({ userId: "u-2" });
+      const profile = yield* Activity.openUserProfile({ userId: ActivityUserId("u-2") });
       expect(profile.opened).toBe(true);
 
-      const timer = yield* Activity.questStartTimer({ questId: "q-1" });
+      const timer = yield* Activity.questStartTimer({ questId: ActivityQuestId("q-1") });
       expect(timer.success).toBe(true);
 
       const ticket = yield* Activity.requestProxyTicketRefresh();
@@ -291,7 +313,7 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       const cfg = yield* Activity.setConfig({ useInteractivePip: true });
       expect(cfg.use_interactive_pip).toBe(true);
 
-      const cancelledPurchase = yield* Activity.startPurchase({ skuId: "sku-1" });
+      const cancelledPurchase = yield* Activity.startPurchase({ skuId: ActivitySkuId("sku-1") });
       expect(Option.isNone(cancelledPurchase)).toBe(true);
 
       const locale = yield* Activity.userSettingsGetLocale();
@@ -363,25 +385,25 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
 
       const voiceFiber = yield* Effect.forkChild(
         Activity.events
-          .voiceStateUpdate({ channelId: "ch-1" })
+          .voiceStateUpdate({ channelId: ActivityChannelId("ch-1") })
           .pipe(Stream.take(1), Stream.runCollect, Effect.provide(memory.layer)),
       );
 
       const speakingStartFiber = yield* Effect.forkChild(
         Activity.events
-          .speakingStart(ActivitySpeakingTarget.Channel({ channelId: "ch-1" }))
+          .speakingStart(ActivitySpeakingTarget.Channel({ channelId: ActivityChannelId("ch-1") }))
           .pipe(Stream.take(1), Stream.runCollect, Effect.provide(memory.layer)),
       );
 
       const speakingStopFiber = yield* Effect.forkChild(
         Activity.events
-          .speakingStop(ActivitySpeakingTarget.Lobby({ lobbyId: "lobby-1" }))
+          .speakingStop(ActivitySpeakingTarget.Lobby({ lobbyId: ActivityLobbyId("lobby-1") }))
           .pipe(Stream.take(1), Stream.runCollect, Effect.provide(memory.layer)),
       );
 
       const memberFiber = yield* Effect.forkChild(
         Activity.events
-          .currentGuildMemberUpdate({ guildId: "g-1" })
+          .currentGuildMemberUpdate({ guildId: ActivityGuildId("g-1") })
           .pipe(Stream.take(1), Stream.runCollect, Effect.provide(memory.layer)),
       );
 
@@ -487,15 +509,15 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       const quest = yield* Fiber.join(questFiber);
 
       expect(voice[0]?.nick).toBe("Darkie");
-      expect(start[0]?.user_id).toBe("u-1");
-      expect(Option.getOrNull(stop[0]?.lobby_id ?? Option.none())).toBe("lobby-1");
+      expect(start[0]?.user_id).toBe(ActivityUserId("u-1"));
+      expect(Option.getOrNull(stop[0]?.lobby_id ?? Option.none())).toBe(ActivityLobbyId("lobby-1"));
       expect(Option.getOrNull(member[0]?.color_string ?? Option.none())).toBe("#5865F2");
-      expect(entitlement[0]?.entitlement.id).toBe("ent-1");
+      expect(entitlement[0]?.entitlement.id).toBe(ActivityEntitlementId("ent-1"));
       expect(thermal[0]?.thermal_state).toBe("serious");
       expect(thermal[1]?.thermal_state).toEqual(UnknownNumberCode.make({ code: 99 }));
-      expect(relationship[0]?.user.id).toBe("u-2");
-      expect(join[0]?.applicationId).toBe("app-1");
-      expect(quest[0]?.quest_id).toBe("q-1");
+      expect(relationship[0]?.user.id).toBe(ActivityUserId("u-2"));
+      expect(join[0]?.applicationId).toBe(ActivityClientId("app-1"));
+      expect(quest[0]?.quest_id).toBe(ActivityQuestId("q-1"));
     });
 
     await Effect.runPromise(Effect.scoped(program));
@@ -540,7 +562,7 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       const speaking = yield* Fiber.join(speakingAllFiber);
 
       expect(thermal[0]?.thermal_state).toEqual(UnknownNumberCode.make({ code: -1 }));
-      expect(speaking[0]?.user_id).toBe("u-all");
+      expect(speaking[0]?.user_id).toBe(ActivityUserId("u-all"));
 
       const sent = memory.sentCommands();
       const authCmd = sent.find((c) => c.cmd === "AUTHORIZE");
@@ -843,7 +865,9 @@ describe("ActivityProxy.rewriteUrl and Scope-managed patchUrlMappings", () => {
 
     const channel = await Effect.runPromise(
       Effect.scoped(
-        Activity.getChannel({ channelId: "ch-voice" }).pipe(Effect.provide(memory.layer)),
+        Activity.getChannel({ channelId: ActivityChannelId("ch-voice") }).pipe(
+          Effect.provide(memory.layer),
+        ),
       ),
     );
 
@@ -986,5 +1010,101 @@ describe("ActivityProxy.rewriteUrl and Scope-managed patchUrlMappings", () => {
     expect(Option.isNone(decodePerms("abc"))).toBe(true);
     expect(Option.isNone(decodePerms(""))).toBe(true);
     expect(Option.isNone(decodePerms("-1"))).toBe(true);
+  });
+
+  it("enforces branded entity IDs, non-negative integer pid, closed SetActivity enums, and base64url PKCE challenge", async () => {
+    expect(() => ActivityGuildId("")).toThrow();
+    expect(() => ActivityUserId("")).toThrow();
+    expect(() => ActivityChannelId("")).toThrow();
+    expect(() => ActivityClientId("")).toThrow();
+
+    const emptyClientError = await Effect.runPromise(
+      Effect.flip(parseActivityContext("", "?frame_id=f1&instance_id=i1&platform=desktop")),
+    );
+
+    expect(emptyClientError).toBeInstanceOf(ActivityNotEmbeddedError);
+
+    const guildId = ActivityGuildId("g-1");
+    const userId = ActivityUserId("u-1");
+
+    const swappedMemberArgs: Parameters<typeof Activity.getGuildMember>[0] = {
+      // @ts-expect-error User IDs cannot be passed where a Guild ID is required
+      guildId: userId,
+      // @ts-expect-error Guild IDs cannot be passed where a User ID is required
+      userId: guildId,
+    };
+
+    expect(swappedMemberArgs).toBeDefined();
+
+    const memory = ActivityTransport.memory({
+      handlers: {
+        SET_ACTIVITY: () => Effect.succeed(null),
+        START_PURCHASE: () => Effect.succeed(null),
+        AUTHORIZE: () => Effect.succeed({ code: "ok" }),
+      },
+    });
+
+    const badPids = [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY];
+
+    const pidErrors = await Effect.runPromise(
+      Effect.forEach(badPids, (badPid) =>
+        Effect.all([
+          Effect.flip(Activity.setActivity({ state: "test" }, badPid)),
+          Effect.flip(Activity.clearActivity(badPid)),
+          Effect.flip(Activity.startPurchase({ skuId: ActivitySkuId("sku-1"), pid: badPid })),
+        ]),
+      ).pipe(Effect.provide(memory.layer)),
+    );
+
+    for (const [setErr, clearErr, purchaseErr] of pidErrors) {
+      expect(setErr).toBeInstanceOf(ActivityDecodeError);
+      expect(clearErr).toBeInstanceOf(ActivityDecodeError);
+      expect(purchaseErr).toBeInstanceOf(ActivityDecodeError);
+    }
+
+    const validZeroPid = await Effect.runPromise(
+      Activity.clearActivity(0).pipe(Effect.provide(memory.layer)),
+    );
+
+    expect(Option.isNone(validZeroPid)).toBe(true);
+
+    const decodeSetActivity = Schema.decodeUnknownSync(SetActivityPayloadSchema);
+
+    expect(decodeSetActivity({ type: 5, status_display_type: 2, party: { privacy: 1 } })).toEqual({
+      type: 5,
+      status_display_type: 2,
+      party: { privacy: 1 },
+    });
+    expect(() => decodeSetActivity({ type: 99 })).toThrow();
+    expect(() => decodeSetActivity({ status_display_type: 3 })).toThrow();
+    expect(() => decodeSetActivity({ party: { privacy: 2 } })).toThrow();
+
+    const decodePkce = Schema.decodeUnknownSync(ActivityPkceSchema);
+
+    expect(decodePkce({ challenge: "abc_DEF-0123", method: "S256" })).toEqual({
+      challenge: "abc_DEF-0123",
+      method: "S256",
+    });
+
+    const badChallenges = ["", "bad+char", "bad/char", "padded=", "has space"];
+
+    for (const badChallenge of badChallenges) {
+      expect(() => decodePkce({ challenge: badChallenge })).toThrow();
+    }
+
+    const authErrors = await Effect.runPromise(
+      Effect.forEach(badChallenges, (badChallenge) =>
+        Effect.flip(
+          Activity.authorize({
+            scope: ["identify"],
+            pkce: { challenge: badChallenge, method: "S256" },
+          }),
+        ),
+      ).pipe(Effect.provide(memory.layer)),
+    );
+
+    for (const authErr of authErrors) {
+      expect(authErr).toBeInstanceOf(ActivityDecodeError);
+    }
   });
 });

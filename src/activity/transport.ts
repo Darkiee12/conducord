@@ -39,6 +39,7 @@ import {
   ActivityRpcError,
   ActivityTimeoutError,
 } from "./errors.ts";
+import { ActivityChannelId, ActivityClientId, ActivityGuildId } from "./schemas.ts";
 
 export interface ActivityReadyConfig {
   readonly cdnHost: Option.Option<string>;
@@ -610,12 +611,12 @@ const buildLiveTransport = (
   });
 
 const DEFAULT_TEST_CONTEXT: ActivityContext = {
-  clientId: "100000000000000000",
+  clientId: ActivityClientId("100000000000000000"),
   frameId: "frame-test-1",
   instanceId: "instance-test-1",
   platform: "desktop",
-  guildId: Option.some("200000000000000000"),
-  channelId: Option.some("300000000000000000"),
+  guildId: Option.some(ActivityGuildId("200000000000000000")),
+  channelId: Option.some(ActivityChannelId("300000000000000000")),
   customId: Option.none(),
   referrerId: Option.none(),
   locationId: Option.none(),

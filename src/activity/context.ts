@@ -1,6 +1,16 @@
 import { Effect, Option, Predicate, Schema, SchemaTransformation } from "effect";
 import { ActivityPlatform, type ActivityWireMessage } from "./constants.ts";
 import { ActivityNotEmbeddedError } from "./errors.ts";
+import {
+  ActivityChannelIdSchema,
+  ActivityClientIdSchema,
+  ActivityGuildIdSchema,
+  ActivityUserIdSchema,
+  type ActivityChannelId,
+  type ActivityClientId,
+  type ActivityGuildId,
+  type ActivityUserId,
+} from "./schemas.ts";
 
 export interface ActivityPostMessageTarget {
   readonly postMessage: (message: ActivityWireMessage, targetOrigin: string) => void;
@@ -32,14 +42,14 @@ export interface ActivityHostWindow {
 }
 
 export interface ActivityContext {
-  readonly clientId: string;
+  readonly clientId: ActivityClientId;
   readonly frameId: string;
   readonly instanceId: string;
   readonly platform: ActivityPlatform;
-  readonly guildId: Option.Option<string>;
-  readonly channelId: Option.Option<string>;
+  readonly guildId: Option.Option<ActivityGuildId>;
+  readonly channelId: Option.Option<ActivityChannelId>;
   readonly customId: Option.Option<string>;
-  readonly referrerId: Option.Option<string>;
+  readonly referrerId: Option.Option<ActivityUserId>;
   readonly locationId: Option.Option<string>;
   readonly mobileAppVersion: Option.Option<string>;
 }
@@ -101,24 +111,27 @@ export const resolveRpcServerSource = (
     }),
   );
 
-const OptionalNonEmptyParam = Schema.OptionFromOptional(Schema.String).pipe(
-  Schema.decodeTo(
-    Schema.Option(Schema.NonEmptyString),
-    SchemaTransformation.transform({
-      decode: (value) => Option.filter(value, (entry) => entry.length > 0),
-      encode: (value) => value,
-    }),
-  ),
-);
+const optionalParam = <A extends string>(schema: Schema.Codec<A, string>) =>
+  Schema.OptionFromOptional(Schema.String).pipe(
+    Schema.decodeTo(
+      Schema.Option(schema),
+      SchemaTransformation.transform({
+        decode: (value) => Option.filter(value, (entry) => entry.length > 0),
+        encode: (value) => value,
+      }),
+    ),
+  );
+
+const OptionalNonEmptyParam = optionalParam(Schema.NonEmptyString);
 
 const ActivityQueryParamsSchema = Schema.Struct({
   frameId: Schema.NonEmptyString,
   instanceId: Schema.NonEmptyString,
   platform: ActivityPlatform,
-  guildId: OptionalNonEmptyParam,
-  channelId: OptionalNonEmptyParam,
+  guildId: optionalParam(ActivityGuildIdSchema),
+  channelId: optionalParam(ActivityChannelIdSchema),
   customId: OptionalNonEmptyParam,
-  referrerId: OptionalNonEmptyParam,
+  referrerId: optionalParam(ActivityUserIdSchema),
   locationId: OptionalNonEmptyParam,
   mobileAppVersion: OptionalNonEmptyParam,
 }).pipe(
@@ -153,13 +166,18 @@ const MajorMobileVersionFromString = Schema.Trim.pipe(
 
 const decodeMajorMobileVersion = Schema.decodeUnknownOption(MajorMobileVersionFromString);
 
+const decodeClientIdEffect = Schema.decodeUnknownEffect(ActivityClientIdSchema);
+
 export const parseActivityContext = (
   clientId: string,
   search: string,
 ): Effect.Effect<ActivityContext, ActivityNotEmbeddedError> =>
-  decodeActivityQueryEffect(new URLSearchParams(search)).pipe(
-    Effect.map((parsed) => ({
-      clientId,
+  Effect.all({
+    clientId: decodeClientIdEffect(clientId),
+    parsed: decodeActivityQueryEffect(new URLSearchParams(search)),
+  }).pipe(
+    Effect.map(({ clientId: validClientId, parsed }) => ({
+      clientId: validClientId,
       ...parsed,
     })),
     Effect.mapError(

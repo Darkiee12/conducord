@@ -11,6 +11,9 @@ import {
   ActivityProxy,
   ActivityRpcError,
   ActivityTimeoutError,
+  ActivityChannelId,
+  ActivityClientId,
+  ActivityGuildId,
   ActivityTransport,
   DEFAULT_ACTIVITY_SDK_VERSION,
   RpcCloseCode,
@@ -163,12 +166,16 @@ describe("conducord/activity", () => {
     );
 
     expect(fake.listenerCount()).toBe(0);
-    expect(result.readyPayload.context.clientId).toBe("1234567890");
+    expect(result.readyPayload.context.clientId).toBe(ActivityClientId("1234567890"));
     expect(result.readyPayload.context.frameId).toBe("1234");
     expect(result.readyPayload.context.instanceId).toBe("2345");
     expect(result.readyPayload.context.platform).toBe("desktop");
-    expect(Option.getOrUndefined(result.readyPayload.context.channelId)).toBe("3456");
-    expect(Option.getOrUndefined(result.readyPayload.context.guildId)).toBe("4567");
+    expect(Option.getOrUndefined(result.readyPayload.context.channelId)).toBe(
+      ActivityChannelId("3456"),
+    );
+    expect(Option.getOrUndefined(result.readyPayload.context.guildId)).toBe(
+      ActivityGuildId("4567"),
+    );
     expect(Option.isSome(result.readyPayload.config)).toBe(true);
 
     if (Option.isSome(result.readyPayload.config)) {
@@ -381,7 +388,7 @@ describe("conducord/activity", () => {
           }
 
           const badDecodeFiber = yield* Effect.forkChild(
-            Effect.exit(Activity.getChannel({ channelId: "3456" })),
+            Effect.exit(Activity.getChannel({ channelId: ActivityChannelId("3456") })),
           );
 
           yield* Effect.yieldNow;
@@ -647,7 +654,11 @@ describe("conducord/activity", () => {
         const link = yield* Activity.openExternalLink({ url: "https://scutilities.gg" });
         yield* Activity.openInviteDialog();
         const shared = yield* Activity.shareLink({ message: "Join my room!" });
-        const channel = yield* Activity.getChannel({ channelId: "300000000000000000" });
+
+        const channel = yield* Activity.getChannel({
+          channelId: ActivityChannelId("300000000000000000"),
+        });
+
         const participants = yield* Activity.getInstanceConnectedParticipants();
         yield* Activity.captureLog({ level: "info", message: "ready" });
 
