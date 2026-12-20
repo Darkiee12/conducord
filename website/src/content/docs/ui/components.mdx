@@ -40,8 +40,7 @@ yield* InitialResponder.replyUi(
       <>
         <Format bold>Deployment Complete</Format> by <Mention target={{ user: userId }} />{" "}
         <Timestamp value={new Date()} style="R" />
-        {"
-"}
+        {"\n"}
         <CodeBlock language="ts">{"const ok = true;"}</CodeBlock>
       </>
     }
@@ -72,7 +71,7 @@ yield* InitialResponder.replyUi(
       <EmbedTitle>Server Status</EmbedTitle>
       <EmbedDescription>All shards are operational.</EmbedDescription>
       <EmbedField name="Latency" value="24ms" inline />
-      <EmbedFooter text="Conducord v0.5.3" />
+      <EmbedFooter text="Conducord" />
     </Embed>
     <Poll duration={24}>
       <PollQuestion>Preferred runtime?</PollQuestion>
@@ -105,8 +104,8 @@ yield* InitialResponder.replyUi(
   <Message>
     <Container accentColor={0x57f287}>
       <Section accessory={<Thumbnail url="https://example.com/icon.png" />}>
-        <TextDisplay>### Release v0.5.3</TextDisplay>
-        <TextDisplay>First-party plugins and Starlight docs are live.</TextDisplay>
+        <TextDisplay>### Release v0.6.0</TextDisplay>
+        <TextDisplay>Components v2 and Discord Activities are live.</TextDisplay>
       </Section>
       <Separator divider spacing="small" />
       <MediaGallery>
@@ -120,19 +119,167 @@ yield* InitialResponder.replyUi(
 );
 ```
 
-### Collapsibles, Overflow Menus & Thumbnail Sizes (Preview)
+### `<Thumbnail>` Sizes
 
-Conducord's JSX runtime, `Action.menuItem` router (`component_type: 26`), and `conducord/lint` rules already support Discord's newer Components v2 primitives (runtime wire serialization activates once `effecord` publishes the corresponding wire schemas):
-
-- `<Thumbnail url description? spoiler? size?: "large-responsive" | "large" | "medium-responsive" | "medium" | "small" />`
-- `<Collapsible>` (top-level or inside `<Container>`, never nested inside another `<Collapsible>`): wraps 1–10 `<CollapsibleItem label description? expanded?>` items containing `ActionRow`, `Section`, `TextDisplay`, `MediaGallery`, `File`, or `Separator`.
-- `<OverflowMenu>` (inside `<ActionRow>` sharing the 5-item cap with `<Button>`, or as `Section.accessory`): wraps 1–8 `<OverflowMenuGroup label?>` groups containing 1–8 total `<MenuActionItem>`s (`customId: MenuItemCustomId` from `Action.menuItem` / `ActionLinks` with `style?: "default" | "danger"`, or `url` with `style?: "link"`).
+`<Thumbnail>` accepts `url`, optional `description`, optional `spoiler`, and an optional `size` preset:
+- `"large-responsive"` — large thumbnail that scales down on narrow viewports
+- `"large"` — fixed large thumbnail
+- `"medium-responsive"` — medium thumbnail that scales down on narrow viewports
+- `"medium"` — fixed medium thumbnail
+- `"small"` — compact thumbnail for dense list rows
 
 ```tsx
-import { CustomId } from "conducord";
+import { Container, Message, Section, Separator, TextDisplay, Thumbnail } from "conducord/ui";
+
+yield* InitialResponder.replyUi(
+  <Message>
+    <Container accentColor={0x5865f2}>
+      <Section
+        accessory={
+          <Thumbnail
+            url="https://example.com/hero.png"
+            description="Hero artwork"
+            size="large-responsive"
+          />
+        }
+      >
+        <TextDisplay>### Match Summary</TextDisplay>
+        <TextDisplay>Round 3 concluded in 04:12.</TextDisplay>
+      </Section>
+      <Separator divider spacing="small" />
+      <Section
+        accessory={
+          <Thumbnail
+            url="https://example.com/badge.png"
+            description="MVP badge"
+            size="small"
+            spoiler
+          />
+        }
+      >
+        <TextDisplay>MVP Reward unlocked (hover to reveal).</TextDisplay>
+      </Section>
+    </Container>
+  </Message>,
+);
+```
+
+### `<Collapsible>` & `<CollapsibleItem>`
+
+`<Collapsible>` renders expandable accordion sections inside a Components v2 message.
+
+**Rules & Limits** (enforced by both `conducord/lint` and `Ui.make`):
+- **Placement**: Top-level inside `<Message>` or inside `<Container>` — never nested inside another `<Collapsible>` or wrapping a `<Container>`.
+- **Items**: **1–10** `<CollapsibleItem>` children per `<Collapsible>`. `<CollapsibleItem>` wrappers do not count toward Discord's 40-component message cap.
+- **Props**: `<CollapsibleItem label description? expanded?>` — `label` and `description` are plain text only (no markdown components).
+- **Item children**: At least 1 child from `<ActionRow>`, `<Section>`, `<TextDisplay>`, `<MediaGallery>`, `<File>`, or `<Separator>`.
+
+```tsx
 import {
+  ActionRow,
+  Button,
   Collapsible,
   CollapsibleItem,
+  Container,
+  Format,
+  Message,
+  Separator,
+  TextDisplay,
+} from "conducord/ui";
+
+yield* InitialResponder.replyUi(
+  <Message>
+    <Container accentColor={0x5865f2}>
+      <TextDisplay>
+        <Format heading={3}>Release v0.6.0 Notes</Format>
+      </TextDisplay>
+      <Collapsible>
+        <CollapsibleItem
+          label="Highlights"
+          description="What shipped in this release"
+          expanded
+        >
+          <TextDisplay>
+            Added <Format code>Collapsible</Format>, <Format code>OverflowMenu</Format>,{" "}
+            <Format code>Thumbnail.size</Format>, and <Format code>ColorPicker</Format>.
+          </TextDisplay>
+          <Separator divider spacing="small" />
+          <ActionRow>
+            <Button label="Full Changelog" url="https://github.com/Darkiee12/conducord" />
+          </ActionRow>
+        </CollapsibleItem>
+        <CollapsibleItem label="Migration Guide" description="No breaking changes">
+          <TextDisplay>
+            Upgrade <Format code>conducord</Format> and <Format code>effecord</Format> — existing
+            v1 and v2 trees require zero changes.
+          </TextDisplay>
+        </CollapsibleItem>
+      </Collapsible>
+    </Container>
+  </Message>,
+);
+```
+
+### `<OverflowMenu>`, `<OverflowMenuGroup>` & `<MenuActionItem>`
+
+`<OverflowMenu>` renders a compact action menu (Discord `component_type: 26` for interactive items) that groups secondary or destructive actions without cluttering rows of buttons.
+
+**Rules & Limits** (enforced by both `conducord/lint` and `Ui.make`):
+- **Placement**: Inside `<ActionRow>` (sharing the **5-item** cap with `<Button>`, never mixed with select menus) or as `<Section accessory={<OverflowMenu>...</OverflowMenu>}>`.
+- **Groups & Items**: **1–8** `<OverflowMenuGroup label?>` children, containing **1–8 total** `<MenuActionItem>`s across all groups. `<OverflowMenuGroup>` wrappers do not count toward the 40-component message cap.
+- **`<MenuActionItem>` variants**:
+  - **Interactive**: branded `MenuItemCustomId` (`customId` from `action.customId(...)` or generated `ActionLinks`) + `label`, optional `style?: "default" | "danger"`, `description?`, `emoji?`, `disabled?`
+  - **Link**: `url` + `label`, optional `style?: "link"`, `description?`, `emoji?`, `disabled?`
+
+Define typed menu item handlers with `Action.menuItem` (just like `Action.button`):
+
+```tsx
+import { Schema } from "effect";
+import { Action, UpdateResponder } from "conducord";
+import { Message, TextDisplay } from "conducord/ui";
+
+export const editTicketAction = Action.menuItem({
+  id: "ticket-edit",
+  params: [Schema.String],
+  handler: ({ params: [ticketId] }) =>
+    UpdateResponder.updateUi(
+      <Message>
+        <TextDisplay>Editing ticket #{ticketId}…</TextDisplay>
+      </Message>,
+    ),
+});
+
+export const deleteTicketAction = Action.menuItem({
+  id: "ticket-delete",
+  params: [Schema.String],
+  handler: ({ params: [ticketId] }) =>
+    UpdateResponder.updateUi(
+      <Message>
+        <TextDisplay>Deleted ticket #{ticketId}.</TextDisplay>
+      </Message>,
+    ),
+});
+
+export const archiveTicketAction = Action.menuItem({
+  id: "ticket-archive",
+  params: [Schema.String],
+  handler: ({ params: [ticketId] }) =>
+    UpdateResponder.updateUi(
+      <Message>
+        <TextDisplay>Archived ticket #{ticketId}.</TextDisplay>
+      </Message>,
+    ),
+});
+```
+
+Then render `<OverflowMenu>` inside a `<Section>` accessory or alongside `<Button>`s in an `<ActionRow>` (every interactive item in the same `<Message>` must have a unique `customId`):
+
+```tsx
+import { Effect } from "effect";
+import { InitialResponder } from "conducord";
+import {
+  ActionRow,
+  Button,
   Container,
   MenuActionItem,
   Message,
@@ -140,42 +287,65 @@ import {
   OverflowMenuGroup,
   Section,
   TextDisplay,
-  Thumbnail,
 } from "conducord/ui";
+import { archiveTicketAction, deleteTicketAction, editTicketAction } from "./actions";
 
-const preview = (
-  <Message>
-    <Container>
-      <Section accessory={<Thumbnail url="https://example.com/icon.png" size="medium" />}>
-        <TextDisplay>### Release Notes</TextDisplay>
-      </Section>
-      <Collapsible>
-        <CollapsibleItem label="Breaking Changes" description="Plain text only" expanded>
-          <TextDisplay>None in this release.</TextDisplay>
-        </CollapsibleItem>
-      </Collapsible>
-      <Section
-        accessory={
-          <OverflowMenu>
-            <OverflowMenuGroup label="Manage">
-              <MenuActionItem customId={CustomId.unsafeMenuItem("item:edit")} label="Edit" />
-              <MenuActionItem
-                customId={CustomId.unsafeMenuItem("item:delete")}
-                label="Delete"
-                style="danger"
-              />
-            </OverflowMenuGroup>
-            <OverflowMenuGroup>
-              <MenuActionItem url="https://docs.discord.com" label="Discord Docs" />
-            </OverflowMenuGroup>
-          </OverflowMenu>
-        }
-      >
-        <TextDisplay>Item actions</TextDisplay>
-      </Section>
-    </Container>
-  </Message>
-);
+const showTicket = (ticketId: string) =>
+  Effect.gen(function* () {
+    const editId = yield* editTicketAction.customId([ticketId]);
+    const deleteId = yield* deleteTicketAction.customId([ticketId]);
+    const archiveId = yield* archiveTicketAction.customId([ticketId]);
+
+    yield* InitialResponder.replyUi(
+      <Message>
+        <Container>
+          <Section
+            accessory={
+              <OverflowMenu>
+                <OverflowMenuGroup label="Manage">
+                  <MenuActionItem
+                    customId={editId}
+                    label="Edit Ticket"
+                    description="Update title or priority"
+                    emoji="✏️"
+                  />
+                  <MenuActionItem
+                    customId={deleteId}
+                    label="Delete Ticket"
+                    description="Permanently remove this ticket"
+                    emoji="🗑️"
+                    style="danger"
+                  />
+                </OverflowMenuGroup>
+                <OverflowMenuGroup label="Resources">
+                  <MenuActionItem
+                    url={`https://example.com/tickets/${ticketId}`}
+                    label="Open in Dashboard"
+                    emoji="🔗"
+                  />
+                </OverflowMenuGroup>
+              </OverflowMenu>
+            }
+          >
+            <TextDisplay>### Ticket #{ticketId}</TextDisplay>
+            <TextDisplay>Status: Open • Priority: High</TextDisplay>
+          </Section>
+          <ActionRow>
+            <Button label="Open Web View" url={`https://example.com/tickets/${ticketId}`} />
+            <OverflowMenu>
+              <OverflowMenuGroup>
+                <MenuActionItem customId={archiveId} label="Archive Ticket" emoji="📦" />
+                <MenuActionItem
+                  url={`https://example.com/tickets/${ticketId}/audit`}
+                  label="Audit Log"
+                />
+              </OverflowMenuGroup>
+            </OverflowMenu>
+          </ActionRow>
+        </Container>
+      </Message>,
+    );
+  });
 ```
 
 ### Reusable Text Lists & Safe Truncation
@@ -215,7 +385,7 @@ All five select components require a matching branded `SelectCustomId<Kind>`:
 
 ## Modal V2 (`<Modal>` & `<Label>`)
 
-Conducord supports Discord Modal V2 with `<Label>` wrappers and 12 typed modal controls (`<ShortInput>`, `<ParagraphInput>`, `<ModalStringSelect>`, `<ModalUserSelect>`, `<ModalRoleSelect>`, `<ModalChannelSelect>`, `<ModalMentionableSelect>`, `<FileUpload>`, `<Checkbox>`, `<CheckboxGroup>` + `<CheckboxGroupOption>`, `<RadioGroup>` + `<RadioGroupOption>`, and preview `<ColorPicker field required? default? />` awaiting Effecord's ComponentType 28 serializer):
+Conducord supports Discord Modal V2 with `<Label>` wrappers and all 12 typed modal controls (`<ShortInput>`, `<ParagraphInput>`, `<ModalStringSelect>`, `<ModalUserSelect>`, `<ModalRoleSelect>`, `<ModalChannelSelect>`, `<ModalMentionableSelect>`, `<FileUpload>`, `<Checkbox>`, `<CheckboxGroup>` + `<CheckboxGroupOption>`, `<RadioGroup>` + `<RadioGroupOption>`, and `<ColorPicker>`):
 
 ```tsx
 import {
@@ -243,4 +413,53 @@ yield* InitialResponder.modalUi(
     </Label>
   </Modal>,
 );
+```
+
+### `<ColorPicker>` & `ModalField.colorPicker`
+
+Use `ModalField.colorPicker()` in `Action.modal` to collect a 24-bit RGB integer (`0x000000`–`0xffffff`) inside a Modal V2 `<Label>`:
+- **Required field** (`ModalField.colorPicker()`): decoded as `number` in `fields`.
+- **Optional field** (`ModalField.colorPicker({ required: false })`): decoded as `Option.Option<number>`.
+- **Props**: `<ColorPicker field required? default? />`, where `default` is an optional integer color (for example `0x5865f2`).
+
+```tsx
+import { Effect, Option } from "effect";
+import { Action, DeferredResponder, InitialResponder, ModalField } from "conducord";
+import { ColorPicker, Container, Label, Modal, Message, TextDisplay } from "conducord/ui";
+
+const toHex = (value: number): string => `#${value.toString(16).padStart(6, "0")}`;
+
+export const themeModalAction = Action.modal({
+  id: "theme-colors",
+  fields: {
+    primary: ModalField.colorPicker(),
+    accent: ModalField.colorPicker({ required: false }),
+  },
+  handler: ({ fields }) =>
+    DeferredResponder.editReplyUi(
+      <Message>
+        <Container accentColor={fields.primary}>
+          <TextDisplay>
+            Primary color: {toHex(fields.primary)}
+            {Option.isSome(fields.accent) ? ` • Accent: ${toHex(fields.accent.value)}` : ""}
+          </TextDisplay>
+        </Container>
+      </Message>,
+    ),
+});
+
+const openThemeModal = Effect.gen(function* () {
+  const modalId = yield* themeModalAction.customId([]);
+
+  yield* InitialResponder.modalUi(
+    <Modal customId={modalId} title="Customize Theme">
+      <Label label="Primary Color" description="Used for container accents">
+        <ColorPicker field={themeModalAction.fields.primary} required default={0x5865f2} />
+      </Label>
+      <Label label="Optional Accent Color">
+        <ColorPicker field={themeModalAction.fields.accent} />
+      </Label>
+    </Modal>,
+  );
+});
 ```
