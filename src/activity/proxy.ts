@@ -109,11 +109,49 @@ export interface ActivityPatchUrlMappingsConfig {
   readonly target?: ActivityPatchTarget;
 }
 
+type CompiledHost = Data.TaggedEnum<{
+  readonly Exact: { readonly value: string };
+  readonly Pattern: { readonly regex: RegExp };
+}>;
+
+const CompiledHost = Data.taggedEnum<CompiledHost>();
+
+type CompiledPort = Data.TaggedEnum<{
+  readonly Empty: {};
+  readonly Exact: { readonly value: string };
+  readonly Pattern: { readonly regex: RegExp };
+}>;
+
+const CompiledPort = Data.taggedEnum<CompiledPort>();
+
+type CompiledPath = Data.TaggedEnum<{
+  readonly Any: {};
+  readonly Pattern: { readonly regex: RegExp };
+}>;
+
+const CompiledPath = Data.taggedEnum<CompiledPath>();
+
+type CompiledPrefix = Data.TaggedEnum<{
+  readonly Static: { readonly normalized: string };
+  readonly Template: {
+    readonly parts: ReadonlyArray<string>;
+    readonly params: ReadonlyArray<string>;
+  };
+}>;
+
+const CompiledPrefix = Data.taggedEnum<CompiledPrefix>();
+
+const isExactHost = CompiledHost.$is("Exact");
+const isEmptyPort = CompiledPort.$is("Empty");
+const isExactPort = CompiledPort.$is("Exact");
+const isPatternPath = CompiledPath.$is("Pattern");
+const isStaticPrefix = CompiledPrefix.$is("Static");
+
 interface CompiledMapping {
-  readonly prefix: string;
-  readonly hostRegex: RegExp;
-  readonly portRegex: Option.Option<RegExp>;
-  readonly pathRegex: Option.Option<RegExp>;
+  readonly prefix: CompiledPrefix;
+  readonly host: CompiledHost;
+  readonly port: CompiledPort;
+  readonly path: CompiledPath;
 }
 
 interface ResolvedRewriteContext {
@@ -136,6 +174,7 @@ type DescriptorOwner = ActivityPatchTarget | ActivityPatchXhrPrototype;
 
 const DEFAULT_PROXY_PREFIX = "/.proxy";
 const SUBSTITUTION_REGEX = /\{([a-z]+)\}/g;
+const SUBSTITUTION_TEST_REGEX = /\{[a-z]+\}/;
 const REGEX_META_REGEX = /[.*+?^${}()|[\]\\]/g;
 const PROTOCOL_PREFIX_REGEX = /^[a-z][a-z0-9+.-]*:\/\//i;
 const PORT_SEGMENT_REGEX = /^(?:\d+|\{[a-z]+\})$/;
@@ -220,6 +259,34 @@ const compileSegmentPattern = (
   return new RegExp(`^${pattern}${anchorEnd}`);
 };
 
+const hasSubstitution = (segment: string): boolean => SUBSTITUTION_TEST_REGEX.test(segment);
+
+const compilePrefix = (template: string): CompiledPrefix => {
+  const parts: Array<string> = [];
+  const params: Array<string> = [];
+  let lastIndex = 0;
+
+  for (const match of template.matchAll(SUBSTITUTION_REGEX)) {
+    const name = match[1];
+
+    if (name === undefined) {
+      continue;
+    }
+
+    parts.push(template.slice(lastIndex, match.index));
+    params.push(name);
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (params.length === 0) {
+    return CompiledPrefix.Static({ normalized: normalizePrefix(template) });
+  }
+
+  parts.push(template.slice(lastIndex));
+
+  return CompiledPrefix.Template({ parts, params });
+};
+
 const compileMapping = (mapping: ActivityUrlMapping): CompiledMapping => {
   const stripped = mapping.target.trim().replace(PROTOCOL_PREFIX_REGEX, "");
   const slashIndex = stripped.indexOf("/");
@@ -234,135 +301,194 @@ const compileMapping = (mapping: ActivityUrlMapping): CompiledMapping => {
     PORT_SEGMENT_REGEX.test(authority.slice(colonIndex + 1));
 
   const hostPart = hasPort ? authority.slice(0, colonIndex) : authority;
-  const portPart = hasPort ? Option.some(authority.slice(colonIndex + 1)) : Option.none<string>();
+  const portPart = hasPort ? authority.slice(colonIndex + 1) : undefined;
+
+  const host = hasSubstitution(hostPart)
+    ? CompiledHost.Pattern({ regex: compileSegmentPattern(hostPart, "[\\w-]+", "$") })
+    : CompiledHost.Exact({ value: hostPart });
+
+  const port =
+    portPart === undefined
+      ? CompiledPort.Empty()
+      : hasSubstitution(portPart)
+        ? CompiledPort.Pattern({ regex: compileSegmentPattern(portPart, "\\d+", "$") })
+        : CompiledPort.Exact({ value: portPart });
+
+  const path =
+    normalizedPath.length > 0
+      ? CompiledPath.Pattern({ regex: compileSegmentPattern(normalizedPath, "[\\w-]+", "(?=/|$)") })
+      : CompiledPath.Any();
 
   return {
-    prefix: mapping.prefix,
-    hostRegex: compileSegmentPattern(hostPart, "[\\w-]+", "$"),
-    portRegex: Option.map(portPart, (part) => compileSegmentPattern(part, "\\d+", "$")),
-    pathRegex:
-      normalizedPath.length > 0
-        ? Option.some(compileSegmentPattern(normalizedPath, "[\\w-]+", "(?=/|$)"))
-        : Option.none(),
+    prefix: compilePrefix(mapping.prefix),
+    host,
+    port,
+    path,
   };
 };
 
-const joinPaths = (parts: ReadonlyArray<string>, preserveTrailingSlash: boolean): string => {
-  const segments: Array<string> = [];
+const trimSlashes = (value: string): string => {
+  let start = 0;
+  let end = value.length;
 
-  for (const part of parts) {
-    for (const segment of part.split("/")) {
-      if (segment.length > 0) {
-        segments.push(segment);
-      }
-    }
+  while (start < end && value.charCodeAt(start) === 47) {
+    start += 1;
   }
 
-  if (segments.length === 0) {
+  while (end > start && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+
+  return value.slice(start, end);
+};
+
+const joinThreePaths = (
+  proxyPrefix: string,
+  resolvedPrefix: string,
+  remainderPath: string,
+  preserveTrailingSlash: boolean,
+): string => {
+  let path = "";
+
+  const a = trimSlashes(proxyPrefix);
+
+  if (a.length > 0) {
+    path += `/${a}`;
+  }
+
+  const b = trimSlashes(resolvedPrefix);
+
+  if (b.length > 0) {
+    path += `/${b}`;
+  }
+
+  const c = trimSlashes(remainderPath);
+
+  if (c.length > 0) {
+    path += `/${c}`;
+  }
+
+  if (path.length === 0) {
     return "/";
   }
 
-  const joined = `/${segments.join("/")}`;
-
-  return preserveTrailingSlash && !joined.endsWith("/") ? `${joined}/` : joined;
+  return preserveTrailingSlash ? `${path}/` : path;
 };
 
-const substitutePrefix = (
-  template: string,
-  groups: Readonly<Record<string, string>>,
-): Option.Option<string> => {
-  let result = "";
-  let lastIndex = 0;
-
-  for (const match of template.matchAll(SUBSTITUTION_REGEX)) {
-    const index = match.index;
-    const name = match[1];
-
-    if (name === undefined) {
-      continue;
-    }
-
-    const replacement = groups[name];
-
-    if (replacement === undefined) {
-      return Option.none();
-    }
-
-    result += template.slice(lastIndex, index);
-    result += replacement;
-    lastIndex = index + match[0].length;
+const resolveCompiledPrefix = (
+  prefix: CompiledPrefix,
+  hostGroups: Readonly<Record<string, string>> | undefined,
+  portGroups: Readonly<Record<string, string>> | undefined,
+  pathGroups: Readonly<Record<string, string>> | undefined,
+): string | undefined => {
+  if (isStaticPrefix(prefix)) {
+    return prefix.normalized;
   }
 
-  result += template.slice(lastIndex);
+  let result = prefix.parts[0] ?? "";
 
-  return Option.some(result);
+  for (let i = 0; i < prefix.params.length; i += 1) {
+    const name = prefix.params[i];
+
+    if (name === undefined) {
+      return undefined;
+    }
+
+    const replacement = hostGroups?.[name] ?? portGroups?.[name] ?? pathGroups?.[name];
+
+    if (replacement === undefined) {
+      return undefined;
+    }
+
+    result += replacement;
+    result += prefix.parts[i + 1] ?? "";
+  }
+
+  return result;
 };
-
-const matchPortGroups = (
-  portRegex: Option.Option<RegExp>,
-  port: string,
-): Option.Option<Readonly<Record<string, string>>> =>
-  Option.match(portRegex, {
-    onNone: () => (port.length === 0 ? Option.some({}) : Option.none()),
-    onSome: (regex) =>
-      Option.fromNullishOr(regex.exec(port)).pipe(Option.map((match) => match.groups ?? {})),
-  });
-
-const matchPathRemainder = (
-  pathRegex: Option.Option<RegExp>,
-  pathname: string,
-): Option.Option<{
-  readonly groups: Readonly<Record<string, string>>;
-  readonly remainderPath: string;
-}> =>
-  Option.match(pathRegex, {
-    onNone: () => Option.some({ groups: {}, remainderPath: pathname }),
-    onSome: (regex) =>
-      Option.fromNullishOr(regex.exec(pathname)).pipe(
-        Option.map((match) => ({
-          groups: match.groups ?? {},
-          remainderPath: pathname.slice(match[0].length),
-        })),
-      ),
-  });
 
 const matchAndRewriteCompiled = (
   originalUrl: URL,
   compiled: CompiledMapping,
   context: ResolvedRewriteContext,
-): Option.Option<URL> =>
-  Option.fromNullishOr(compiled.hostRegex.exec(originalUrl.hostname)).pipe(
-    Option.flatMap((hostMatch) =>
-      Option.all({
-        portGroups: matchPortGroups(compiled.portRegex, originalUrl.port),
-        pathMatch: matchPathRemainder(compiled.pathRegex, originalUrl.pathname),
-      }).pipe(
-        Option.flatMap(({ portGroups, pathMatch }) =>
-          substitutePrefix(compiled.prefix, {
-            ...hostMatch.groups,
-            ...portGroups,
-            ...pathMatch.groups,
-          }).pipe(
-            Option.map((resolvedPrefix) => {
-              const preserveTrailingSlash =
-                originalUrl.pathname.endsWith("/") && originalUrl.pathname.length > 1;
+): Option.Option<URL> => {
+  let hostGroups: Readonly<Record<string, string>> | undefined;
 
-              const rewritten = new URL(originalUrl.toString());
+  if (isExactHost(compiled.host)) {
+    if (originalUrl.hostname !== compiled.host.value) {
+      return Option.none();
+    }
+  } else {
+    const hostMatch = compiled.host.regex.exec(originalUrl.hostname);
 
-              rewritten.port = "";
-              rewritten.host = context.prefixHost;
-              rewritten.pathname = joinPaths(
-                [context.proxyPrefix, resolvedPrefix, pathMatch.remainderPath],
-                preserveTrailingSlash,
-              );
+    if (hostMatch === null) {
+      return Option.none();
+    }
 
-              return rewritten;
-            }),
-          ),
-        ),
-      ),
+    hostGroups = hostMatch.groups;
+  }
+
+  let portGroups: Readonly<Record<string, string>> | undefined;
+
+  if (isEmptyPort(compiled.port)) {
+    if (originalUrl.port.length !== 0) {
+      return Option.none();
+    }
+  } else if (isExactPort(compiled.port)) {
+    if (originalUrl.port !== compiled.port.value) {
+      return Option.none();
+    }
+  } else {
+    const portMatch = compiled.port.regex.exec(originalUrl.port);
+
+    if (portMatch === null) {
+      return Option.none();
+    }
+
+    portGroups = portMatch.groups;
+  }
+
+  let pathGroups: Readonly<Record<string, string>> | undefined;
+  let remainderPath = originalUrl.pathname;
+
+  if (isPatternPath(compiled.path)) {
+    const pathMatch = compiled.path.regex.exec(originalUrl.pathname);
+
+    if (pathMatch === null) {
+      return Option.none();
+    }
+
+    pathGroups = pathMatch.groups;
+    remainderPath = originalUrl.pathname.slice(pathMatch[0].length);
+  }
+
+  const resolvedPrefix = resolveCompiledPrefix(compiled.prefix, hostGroups, portGroups, pathGroups);
+
+  if (resolvedPrefix === undefined) {
+    return Option.none();
+  }
+
+  const preserveTrailingSlash =
+    originalUrl.pathname.endsWith("/") && originalUrl.pathname.length > 1;
+
+  const pathname = joinThreePaths(
+    context.proxyPrefix,
+    resolvedPrefix,
+    remainderPath,
+    preserveTrailingSlash,
+  );
+
+  const auth =
+    originalUrl.username.length > 0 || originalUrl.password.length > 0
+      ? `${originalUrl.username}${originalUrl.password.length > 0 ? `:${originalUrl.password}` : ""}@`
+      : "";
+
+  return Option.some(
+    new URL(
+      `${originalUrl.protocol}//${auth}${context.prefixHost}${pathname}${originalUrl.search}${originalUrl.hash}`,
     ),
   );
+};
 
 const resolveBaseUrl = (options?: ActivityRewriteUrlOptions): string =>
   Option.fromUndefinedOr(options?.baseUrl).pipe(
