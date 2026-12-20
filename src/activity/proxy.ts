@@ -18,15 +18,26 @@ export interface ActivityRewriteUrlOptions {
   readonly proxyPrefix?: string;
 }
 
+export interface ActivityPatchAttributeLike {
+  readonly name: string;
+  readonly value: string;
+}
+
 export interface ActivityPatchElementLike {
+  readonly tagName?: string;
+  innerHTML?: string;
+  readonly attributes?: Iterable<ActivityPatchAttributeLike>;
   readonly getAttribute: (name: string) => string | null;
   readonly setAttribute: (name: string, value: string) => void;
   readonly hasAttribute: (name: string) => boolean;
   readonly querySelectorAll: (selector: string) => Iterable<ActivityPatchElementLike>;
+  readonly after?: (node: ActivityPatchElementLike) => void;
+  readonly remove?: () => void;
 }
 
 export interface ActivityPatchDocumentLike {
   readonly querySelectorAll: (selector: string) => Iterable<ActivityPatchElementLike>;
+  readonly createElement?: (tagName: string) => ActivityPatchElementLike;
 }
 
 export interface ActivityPatchMutationRecordLike {
@@ -413,7 +424,46 @@ const cloneRequestWithUrl = async (
   return new Request(remappedUrl, init);
 };
 
+const recreateScriptElement = (
+  doc: ActivityPatchDocumentLike,
+  element: ActivityPatchElementLike,
+  nextSrc: string,
+): boolean => {
+  if (
+    element.tagName === undefined ||
+    element.tagName.toLowerCase() !== "script" ||
+    doc.createElement === undefined ||
+    element.after === undefined ||
+    element.remove === undefined
+  ) {
+    return false;
+  }
+
+  const replacement = doc.createElement(element.tagName);
+
+  if (element.innerHTML !== undefined && element.innerHTML.length > 0) {
+    replacement.innerHTML = element.innerHTML;
+  }
+
+  if (element.attributes !== undefined) {
+    for (const attribute of Array.from(element.attributes)) {
+      if (attribute.name.toLowerCase() === "src") {
+        continue;
+      }
+
+      replacement.setAttribute(attribute.name, attribute.value);
+    }
+  }
+
+  replacement.setAttribute("src", nextSrc);
+  element.after(replacement);
+  element.remove();
+
+  return true;
+};
+
 const patchElementSrc = (
+  doc: ActivityPatchDocumentLike,
   element: ActivityPatchElementLike,
   mappings: ReadonlyArray<ActivityUrlMapping>,
   rewriteOptions: ActivityRewriteUrlOptions,
@@ -428,25 +478,32 @@ const patchElementSrc = (
     const remapped = rewriteActivityUrl(rawSrc, mappings, rewriteOptions);
     const nextSrc = remapped.toString();
 
-    if (nextSrc !== rawSrc) {
-      element.setAttribute("src", nextSrc);
+    if (nextSrc === rawSrc) {
+      return;
     }
+
+    if (recreateScriptElement(doc, element, nextSrc)) {
+      return;
+    }
+
+    element.setAttribute("src", nextSrc);
   } catch {
     return;
   }
 };
 
 const patchElementSubtree = (
+  doc: ActivityPatchDocumentLike,
   element: ActivityPatchElementLike,
   mappings: ReadonlyArray<ActivityUrlMapping>,
   rewriteOptions: ActivityRewriteUrlOptions,
 ): void => {
   if (element.hasAttribute("src")) {
-    patchElementSrc(element, mappings, rewriteOptions);
+    patchElementSrc(doc, element, mappings, rewriteOptions);
   }
 
   for (const child of Array.from(element.querySelectorAll("[src]"))) {
-    patchElementSrc(child, mappings, rewriteOptions);
+    patchElementSrc(doc, child, mappings, rewriteOptions);
   }
 };
 
@@ -608,17 +665,17 @@ const patchSrcSurface = (
   const doc = target.document;
 
   for (const element of Array.from(doc.querySelectorAll("[src]"))) {
-    patchElementSrc(element, mappings, rewriteOptions);
+    patchElementSrc(doc, element, mappings, rewriteOptions);
   }
 
   const observer = new target.MutationObserver((mutations) => {
     for (const mutation of mutations) {
       if (mutation.type === "attributes" && isElementLike(mutation.target)) {
-        patchElementSrc(mutation.target, mappings, rewriteOptions);
+        patchElementSrc(doc, mutation.target, mappings, rewriteOptions);
       } else if (mutation.type === "childList") {
         for (const node of Array.from(mutation.addedNodes)) {
           if (isElementLike(node)) {
-            patchElementSubtree(node, mappings, rewriteOptions);
+            patchElementSubtree(doc, node, mappings, rewriteOptions);
           }
         }
       }

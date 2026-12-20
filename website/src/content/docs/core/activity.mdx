@@ -76,7 +76,7 @@ Every command yields `ActivityTransport`, sends a correlated `[1, { cmd, args, n
 - **Rich Presence, Device & Logging**: `Activity.setActivity(input)`, `Activity.setConfig(input)`, `Activity.setOrientationLockState(input)` (auto-retries without `grid_lock_state` on `INVALID_PAYLOAD`), `Activity.encourageHardwareAcceleration()`, `Activity.getPlatformBehaviors()`, `Activity.userSettingsGetLocale()`, `Activity.captureLog(input)`
 - **Monetization & Quests**: `Activity.getEntitlements()`, `Activity.getSkus()`, `Activity.startPurchase(input)`, `Activity.getQuest()`, `Activity.getQuestEnrollmentStatus(input)`, `Activity.questStartTimer(input)`
 
-Use `hasActivityPermission(permissions, flag)` to check `bigint | string` permission bitfields returned by `getChannelPermissions()` and `getRoles()` without extra dependencies.
+Use `ActivityPermission` (all 49 Discord permission bitfield flags, e.g. `ActivityPermission.Administrator`, `ActivityPermission.UseApplicationCommands`, `ActivityPermission.UseExternalApps`) with `hasActivityPermission(permissions, flag)` to check `bigint | string` permission bitfields returned by `getChannelPermissions()` and `getRoles()` without extra dependencies. `Activity.getChannel({ channelId })` also decodes optional `voice_states` (`Option<ReadonlyArray<ActivityUserVoiceState>>`) for voice channels.
 
 All commands accept an optional `{ timeout?: Duration.Input }` override (defaults: `10s` for `readyTimeout`, `15s` for `commandTimeout` on `ActivityTransport.live`).
 
@@ -131,7 +131,7 @@ const rewritten = ActivityProxy.rewriteUrl(
 );
 ```
 
-If you embed third-party SDKs or game engines whose hardcoded URLs you cannot change, opt in to **`ActivityProxy.patchUrlMappings`** inside an `Effect.Scope`. It patches `fetch`, `WebSocket`, `XMLHttpRequest.prototype.open` (preserving 2-argument async semantics), and optionally DOM `[src]` attributes — prevents double-patching, stays a no-op in SSR, and restores all original descriptors + disconnects `MutationObserver` automatically when the scope closes:
+If you embed third-party SDKs or game engines whose hardcoded URLs you cannot change, opt in to **`ActivityProxy.patchUrlMappings`** inside an `Effect.Scope`. It patches `fetch`, `WebSocket`, `XMLHttpRequest.prototype.open` (preserving 2-argument async semantics), and optionally DOM `[src]` attributes (recreating `<script>` elements cleanly so browsers execute the remapped URL without firing the original unpatched `src`) — prevents double-patching, stays a no-op in SSR, and restores all original descriptors + disconnects `MutationObserver` automatically when the scope closes:
 
 ```ts
 import { Effect } from "effect";

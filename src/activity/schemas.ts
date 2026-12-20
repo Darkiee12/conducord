@@ -78,6 +78,26 @@ export const ActivityUserSchema = Schema.Struct({
 
 export type ActivityUser = typeof ActivityUserSchema.Type;
 
+export const ActivityVoiceStateSchema = Schema.Struct({
+  mute: Schema.Boolean,
+  deaf: Schema.Boolean,
+  self_mute: Schema.Boolean,
+  self_deaf: Schema.Boolean,
+  suppress: Schema.Boolean,
+});
+
+export type ActivityVoiceState = typeof ActivityVoiceStateSchema.Type;
+
+export const ActivityUserVoiceStateSchema = Schema.Struct({
+  mute: Schema.Boolean,
+  nick: Schema.String,
+  user: ActivityUserSchema,
+  voice_state: ActivityVoiceStateSchema,
+  volume: Schema.Finite,
+});
+
+export type ActivityUserVoiceState = typeof ActivityUserVoiceStateSchema.Type;
+
 export const ActivityChannelSchema = Schema.Struct({
   id: Schema.String,
   type: ActivityChannelTypeSchema,
@@ -87,6 +107,7 @@ export const ActivityChannelSchema = Schema.Struct({
   bitrate: Schema.OptionFromOptionalNullOr(Schema.Finite),
   user_limit: Schema.OptionFromOptionalNullOr(Schema.Finite),
   position: Schema.OptionFromOptionalNullOr(Schema.Finite),
+  voice_states: Schema.OptionFromOptionalNullOr(Schema.Array(ActivityUserVoiceStateSchema)),
 });
 
 export type ActivityChannel = typeof ActivityChannelSchema.Type;
@@ -220,26 +241,6 @@ export const ActivitySkuSchema = Schema.Struct({
 });
 
 export type ActivitySku = typeof ActivitySkuSchema.Type;
-
-export const ActivityVoiceStateSchema = Schema.Struct({
-  mute: Schema.Boolean,
-  deaf: Schema.Boolean,
-  self_mute: Schema.Boolean,
-  self_deaf: Schema.Boolean,
-  suppress: Schema.Boolean,
-});
-
-export type ActivityVoiceState = typeof ActivityVoiceStateSchema.Type;
-
-export const ActivityUserVoiceStateSchema = Schema.Struct({
-  mute: Schema.Boolean,
-  nick: Schema.String,
-  user: ActivityUserSchema,
-  voice_state: ActivityVoiceStateSchema,
-  volume: Schema.Finite,
-});
-
-export type ActivityUserVoiceState = typeof ActivityUserVoiceStateSchema.Type;
 
 export const ActivityEmojiSchema = Schema.Struct({
   name: Schema.String,

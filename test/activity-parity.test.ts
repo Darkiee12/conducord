@@ -4,6 +4,7 @@ import {
   Activity,
   ActivityEntitlementType,
   ActivityOrientationLockState,
+  ActivityPermission,
   ActivityProxy,
   ActivityRpcError,
   ActivitySkuType,
@@ -194,8 +195,15 @@ describe("conducord/activity full 1-to-1 command & event parity", () => {
       expect(channels.channels[1]?.type).toBe(-1);
 
       const perms = yield* Activity.getChannelPermissions();
-      expect(hasActivityPermission(perms.permissions, 8n)).toBe(true);
-      expect(hasActivityPermission(perms.permissions, 1n)).toBe(false);
+      expect(hasActivityPermission(perms.permissions, ActivityPermission.Administrator)).toBe(true);
+      expect(
+        hasActivityPermission(perms.permissions, ActivityPermission.UseApplicationCommands),
+      ).toBe(true);
+      expect(hasActivityPermission(perms.permissions, ActivityPermission.CreateInstantInvite)).toBe(
+        false,
+      );
+      expect(ActivityPermission.UseExternalApps).toBe(1n << 50n);
+      expect(Object.keys(ActivityPermission)).toHaveLength(49);
 
       const ctx = yield* Activity.getContext();
       expect(ctx.surface.type).toBe(-1);
@@ -723,5 +731,131 @@ describe("ActivityProxy.rewriteUrl and Scope-managed patchUrlMappings", () => {
     await Effect.runPromise(
       Effect.scoped(ActivityProxy.patchUrlMappings([{ prefix: "/api", target: "api.game.dev" }])),
     );
+  });
+
+  it("decodes optional voice_states on getChannel and recreates <script> tags in patchSrcAttributes", async () => {
+    const memory = ActivityTransport.memory({
+      handlers: {
+        GET_CHANNEL: () =>
+          Effect.succeed({
+            id: "ch-voice",
+            type: 2,
+            name: "Voice",
+            voice_states: [
+              {
+                mute: false,
+                nick: "Darkie",
+                user: makeSampleUser("u-1"),
+                voice_state: {
+                  mute: false,
+                  deaf: false,
+                  self_mute: false,
+                  self_deaf: false,
+                  suppress: false,
+                },
+                volume: 100,
+              },
+            ],
+          }),
+      },
+    });
+
+    const channel = await Effect.runPromise(
+      Effect.scoped(
+        Activity.getChannel({ channelId: "ch-voice" }).pipe(Effect.provide(memory.layer)),
+      ),
+    );
+
+    const voiceStates = Option.getOrElse(channel.voice_states, () => []);
+    expect(voiceStates).toHaveLength(1);
+    expect(voiceStates[0]?.nick).toBe("Darkie");
+
+    const scriptAttrs = new Map<string, string>([
+      ["src", "https://cdn.game.dev/engine.js"],
+      ["async", "true"],
+    ]);
+
+    let insertedAfter: ActivityPatchElementLike | undefined;
+    let removed = false;
+
+    const scriptNode: ActivityPatchElementLike = {
+      tagName: "SCRIPT",
+      innerHTML: "window.__boot = true;",
+      attributes: [
+        { name: "src", value: "https://cdn.game.dev/engine.js" },
+        { name: "async", value: "true" },
+      ],
+      getAttribute: (name) => scriptAttrs.get(name) ?? null,
+      setAttribute: (name, value) => {
+        scriptAttrs.set(name, value);
+      },
+      hasAttribute: (name) => scriptAttrs.has(name),
+      querySelectorAll: () => [],
+      after: (node) => {
+        insertedAfter = node;
+      },
+      remove: () => {
+        removed = true;
+      },
+    };
+
+    const replacementAttrs = new Map<string, string>();
+    const setAttrCalls: Array<readonly [string, string]> = [];
+
+    const createdElement: ActivityPatchElementLike = {
+      tagName: "SCRIPT",
+      innerHTML: "",
+      getAttribute: (name) => replacementAttrs.get(name) ?? null,
+      setAttribute: (name, value) => {
+        setAttrCalls.push([name, value]);
+        replacementAttrs.set(name, value);
+      },
+      hasAttribute: (name) => replacementAttrs.has(name),
+      querySelectorAll: () => [],
+    };
+
+    const doc: ActivityPatchDocumentLike = {
+      querySelectorAll: () => [scriptNode],
+      createElement: () => createdElement,
+    };
+
+    const MockObserver: ActivityPatchMutationObserverConstructor = class {
+      observe(): void {}
+
+      disconnect(): void {}
+    };
+
+    const target: ActivityPatchTarget = {
+      location: {
+        href: "https://123456.discordsays.com/",
+        host: "123456.discordsays.com",
+        protocol: "https:",
+      },
+      document: doc,
+      MutationObserver: MockObserver,
+    };
+
+    await Effect.runPromise(
+      Effect.scoped(
+        ActivityProxy.patchUrlMappings([{ prefix: "/cdn", target: "cdn.game.dev" }], {
+          target,
+          patchFetch: false,
+          patchWebSocket: false,
+          patchXhr: false,
+          patchSrcAttributes: true,
+          proxyPrefix: "/.proxy",
+        }),
+      ),
+    );
+
+    expect(insertedAfter).toBe(createdElement);
+    expect(removed).toBe(true);
+    expect(createdElement.innerHTML).toBe("window.__boot = true;");
+    expect(replacementAttrs.get("async")).toBe("true");
+    expect(replacementAttrs.get("src")).toBe("https://123456.discordsays.com/.proxy/cdn/engine.js");
+    expect(setAttrCalls).toEqual([
+      ["async", "true"],
+      ["src", "https://123456.discordsays.com/.proxy/cdn/engine.js"],
+    ]);
   });
 });
