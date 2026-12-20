@@ -211,7 +211,13 @@ describe("conducord/activity", () => {
             { cmd: "DISPATCH", evt: "READY", nonce: null, data: {} },
           ]);
 
+          yield* Effect.yieldNow;
+          expect(readyFiber.pollUnsafe()).toBeUndefined();
+
           oldMobile.dispatchMessage("null", [ActivityOpcode.Hello, { frame_id: "f1" }]);
+
+          yield* Effect.yieldNow;
+          expect(readyFiber.pollUnsafe()).toBeUndefined();
 
           oldMobile.dispatchMessage("null", [
             ActivityOpcode.Frame,
@@ -233,7 +239,7 @@ describe("conducord/activity", () => {
     );
 
     const newMobile = makeFakeHost({
-      search: "?frame_id=f2&instance_id=i2&platform=mobile&mobile_app_version=250.0",
+      search: "?frame_id=f2&instance_id=i2&platform=mobile&mobile_app_version=250",
     });
 
     await Effect.runPromise(
@@ -469,13 +475,13 @@ describe("conducord/activity", () => {
     }
   });
 
-  it("ref-counts SUBSCRIBE and UNSUBSCRIBE for typed event Streams", async () => {
+  it("ref-counts SUBSCRIBE and UNSUBSCRIBE across concurrent subscribers and distinct args", async () => {
     const fake = makeFakeHost();
 
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const streamFiber = yield* Effect.forkChild(
+          const firstFiber = yield* Effect.forkChild(
             Activity.events.layoutModeUpdate.pipe(Stream.take(1), Stream.runCollect),
           );
 
@@ -497,6 +503,14 @@ describe("conducord/activity", () => {
 
           yield* Effect.yieldNow;
 
+          const secondFiber = yield* Effect.forkChild(
+            Activity.events.layoutModeUpdate.pipe(Stream.take(1), Stream.runCollect),
+          );
+
+          yield* Effect.yieldNow;
+
+          expect(fake.posted.length).toBe(2);
+
           fake.dispatchMessage("https://discord.com", [
             ActivityOpcode.Frame,
             {
@@ -507,9 +521,13 @@ describe("conducord/activity", () => {
             },
           ]);
 
-          const items = yield* Fiber.join(streamFiber);
-          expect(items.length).toBe(1);
-          expect(items[0]?.layout_mode).toBe(ActivityLayoutMode.Pip);
+          const firstItems = yield* Fiber.join(firstFiber);
+          const secondItems = yield* Fiber.join(secondFiber);
+
+          expect(firstItems.length).toBe(1);
+          expect(firstItems[0]?.layout_mode).toBe(ActivityLayoutMode.Pip);
+          expect(secondItems.length).toBe(1);
+          expect(secondItems[0]?.layout_mode).toBe(ActivityLayoutMode.Pip);
 
           const unsubFrame = extractFrame(fake.posted[2]);
           expect(unsubFrame?.cmd).toBe("UNSUBSCRIBE");

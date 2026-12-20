@@ -1,23 +1,29 @@
 import { Effect, Option, Schema } from "effect";
-import type { ActivityJsonValue, ActivityRpcArgs } from "./constants.ts";
+import type { ActivityRpcArgs } from "./constants.ts";
 import { ActivityDecodeError } from "./errors.ts";
 import { ActivityTransport, type ActivitySendOptions } from "./transport.ts";
 
-const decodeResponse = <A, I>(
+const sendAndDecode = <A, I>(
   command: string,
   schema: Schema.Codec<A, I>,
-  raw: ActivityJsonValue,
-): Effect.Effect<A, ActivityDecodeError> =>
-  Schema.decodeUnknownEffect(schema)(raw).pipe(
-    Effect.mapError(
-      (cause) =>
-        new ActivityDecodeError({
-          command,
-          message: `Failed to decode response for Activity command "${command}".`,
-          cause,
-        }),
-    ),
-  );
+  args?: ActivityRpcArgs,
+  options?: ActivitySendOptions,
+) =>
+  Effect.gen(function* () {
+    const transport = yield* ActivityTransport;
+    const raw = yield* transport.send(command, args, options);
+
+    return yield* Schema.decodeUnknownEffect(schema)(raw).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ActivityDecodeError({
+            command,
+            message: `Failed to decode response for Activity command "${command}".`,
+            cause,
+          }),
+      ),
+    );
+  });
 
 export const ActivityUserSchema = Schema.Struct({
   id: Schema.String,
@@ -66,9 +72,8 @@ export const authorize = (input: AuthorizeInput, options?: ActivitySendOptions) 
   Effect.gen(function* () {
     const transport = yield* ActivityTransport;
     const args = buildAuthorizeArgs(transport.context.clientId, input);
-    const raw = yield* transport.send("AUTHORIZE", args, options);
 
-    return yield* decodeResponse("AUTHORIZE", AuthorizeResponseSchema, raw);
+    return yield* sendAndDecode("AUTHORIZE", AuthorizeResponseSchema, args, options);
   });
 
 export const AuthenticateApplicationSchema = Schema.Struct({
@@ -94,12 +99,12 @@ export interface AuthenticateInput {
 }
 
 export const authenticate = (input: AuthenticateInput, options?: ActivitySendOptions) =>
-  Effect.gen(function* () {
-    const transport = yield* ActivityTransport;
-    const raw = yield* transport.send("AUTHENTICATE", { access_token: input.accessToken }, options);
-
-    return yield* decodeResponse("AUTHENTICATE", AuthenticateResponseSchema, raw);
-  });
+  sendAndDecode(
+    "AUTHENTICATE",
+    AuthenticateResponseSchema,
+    { access_token: input.accessToken },
+    options,
+  );
 
 export const OpenExternalLinkResponseSchema = Schema.Struct({
   opened: Schema.OptionFromOptionalNullOr(Schema.Boolean),
@@ -120,7 +125,16 @@ export const openExternalLink = (input: OpenExternalLinkInput, options?: Activit
       return { opened: Option.none<boolean>() };
     }
 
-    return yield* decodeResponse("OPEN_EXTERNAL_LINK", OpenExternalLinkResponseSchema, raw);
+    return yield* Schema.decodeEffect(OpenExternalLinkResponseSchema)(raw).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ActivityDecodeError({
+            command: "OPEN_EXTERNAL_LINK",
+            message: 'Failed to decode response for Activity command "OPEN_EXTERNAL_LINK".',
+            cause,
+          }),
+      ),
+    );
   });
 
 export const openInviteDialog = (options?: ActivitySendOptions) =>
@@ -150,13 +164,7 @@ const buildShareLinkArgs = (input: ShareLinkInput): ActivityRpcArgs => ({
 });
 
 export const shareLink = (input: ShareLinkInput, options?: ActivitySendOptions) =>
-  Effect.gen(function* () {
-    const transport = yield* ActivityTransport;
-    const args = buildShareLinkArgs(input);
-    const raw = yield* transport.send("SHARE_LINK", args, options);
-
-    return yield* decodeResponse("SHARE_LINK", ShareLinkResponseSchema, raw);
-  });
+  sendAndDecode("SHARE_LINK", ShareLinkResponseSchema, buildShareLinkArgs(input), options);
 
 export const ActivityChannelSchema = Schema.Struct({
   id: Schema.String,
@@ -176,12 +184,7 @@ export interface GetChannelInput {
 }
 
 export const getChannel = (input: GetChannelInput, options?: ActivitySendOptions) =>
-  Effect.gen(function* () {
-    const transport = yield* ActivityTransport;
-    const raw = yield* transport.send("GET_CHANNEL", { channel_id: input.channelId }, options);
-
-    return yield* decodeResponse("GET_CHANNEL", ActivityChannelSchema, raw);
-  });
+  sendAndDecode("GET_CHANNEL", ActivityChannelSchema, { channel_id: input.channelId }, options);
 
 export const ParticipantsResponseSchema = Schema.Struct({
   participants: Schema.Array(ActivityUserSchema),
@@ -190,21 +193,12 @@ export const ParticipantsResponseSchema = Schema.Struct({
 export type ParticipantsResponse = typeof ParticipantsResponseSchema.Type;
 
 export const getInstanceConnectedParticipants = (options?: ActivitySendOptions) =>
-  Effect.gen(function* () {
-    const transport = yield* ActivityTransport;
-
-    const raw = yield* transport.send(
-      "GET_ACTIVITY_INSTANCE_CONNECTED_PARTICIPANTS",
-      undefined,
-      options,
-    );
-
-    return yield* decodeResponse(
-      "GET_ACTIVITY_INSTANCE_CONNECTED_PARTICIPANTS",
-      ParticipantsResponseSchema,
-      raw,
-    );
-  });
+  sendAndDecode(
+    "GET_ACTIVITY_INSTANCE_CONNECTED_PARTICIPANTS",
+    ParticipantsResponseSchema,
+    undefined,
+    options,
+  );
 
 export const CaptureLogLevel = Schema.Literals(["log", "warn", "debug", "info", "error"]);
 

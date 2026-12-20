@@ -203,18 +203,20 @@ export const parseMajorMobileVersion = (version: Option.Option<string>): Option.
     return Option.none();
   }
 
-  const raw = version.value;
+  const raw = version.value.trim();
+
+  if (raw.length === 0) {
+    return Option.none();
+  }
+
   const dotIndex = raw.indexOf(".");
+  const majorPart = dotIndex === -1 ? raw : raw.slice(0, dotIndex);
 
-  if (dotIndex <= 0) {
+  if (!/^[0-9]+$/.test(majorPart)) {
     return Option.none();
   }
 
-  const major = Number.parseInt(raw.slice(0, dotIndex), 10);
+  const major = Number.parseInt(majorPart, 10);
 
-  if (!Number.isFinite(major)) {
-    return Option.none();
-  }
-
-  return Option.some(major);
+  return Number.isFinite(major) ? Option.some(major) : Option.none();
 };

@@ -62,17 +62,11 @@ export interface ActivityTransportService {
     command: string,
     args?: ActivityRpcArgs,
     options?: ActivitySendOptions,
-  ) => Effect.Effect<
-    ActivityJsonValue,
-    ActivityRpcError | ActivityTimeoutError | ActivityCloseError
-  >;
+  ) => Effect.Effect<unknown, ActivityRpcError | ActivityTimeoutError | ActivityCloseError>;
   readonly subscribe: (
     event: string,
     args?: ActivityRpcArgs,
-  ) => Stream.Stream<
-    ActivityJsonValue,
-    ActivityRpcError | ActivityTimeoutError | ActivityCloseError
-  >;
+  ) => Stream.Stream<unknown, ActivityRpcError | ActivityTimeoutError | ActivityCloseError>;
   readonly close: (code?: number, message?: string) => Effect.Effect<void>;
 }
 
@@ -143,25 +137,14 @@ const IncomingFrameEnvelopeSchema = Schema.Struct({
   data: Schema.optional(Schema.Unknown),
 });
 
+type IncomingFrameEnvelope = typeof IncomingFrameEnvelopeSchema.Type;
+
+type ReadyData = typeof ReadyDataSchema.Type;
+
 const decodeClosePayload = Schema.decodeUnknownOption(ClosePayloadSchema);
 const decodeRpcErrorData = Schema.decodeUnknownOption(RpcErrorDataSchema);
 const decodeReadyData = Schema.decodeUnknownOption(ReadyDataSchema);
 const decodeEnvelope = Schema.decodeUnknownOption(IncomingFrameEnvelopeSchema);
-
-const ActivityJsonValueSchema: Schema.Codec<ActivityJsonValue> = Schema.Union([
-  Schema.String,
-  Schema.Finite,
-  Schema.Boolean,
-  Schema.Null,
-  Schema.Undefined,
-  Schema.Array(Schema.suspend(() => ActivityJsonValueSchema)),
-  Schema.Record(
-    Schema.String,
-    Schema.suspend(() => ActivityJsonValueSchema),
-  ),
-]);
-
-const decodeJsonValueOption = Schema.decodeUnknownOption(ActivityJsonValueSchema);
 
 let nonceCounter = 0;
 
@@ -175,14 +158,24 @@ const nextNonce = (): string => {
   }
 };
 
+const canonicalizeSubscriptionArgs = (args: ActivityRpcArgs): string => {
+  const keys = Object.keys(args).sort();
+  const entries = keys.map((key) => `${JSON.stringify(key)}:${JSON.stringify(args[key])}`);
+
+  return `{${entries.join(",")}}`;
+};
+
+const subscriptionKey = (event: string, args: ActivityRpcArgs | undefined): string =>
+  args === undefined ? event : `${event}:${canonicalizeSubscriptionArgs(args)}`;
+
 interface PendingEntry {
   readonly command: string;
-  readonly deferred: Deferred.Deferred<ActivityJsonValue, ActivityRpcError | ActivityCloseError>;
+  readonly deferred: Deferred.Deferred<unknown, ActivityRpcError | ActivityCloseError>;
 }
 
-const extractReadyConfig = (data: ActivityJsonValue): Option.Option<ActivityReadyConfig> => {
-  const decoded = decodeReadyData(data);
-
+const extractReadyConfig = (
+  decoded: Option.Option<ReadyData>,
+): Option.Option<ActivityReadyConfig> => {
   if (Option.isNone(decoded) || decoded.value.config === undefined) {
     return Option.none();
   }
@@ -272,7 +265,8 @@ const buildLiveTransport = (
 
     const readyDeferred = yield* Deferred.make<ActivityReadyPayload, ActivityCloseError>();
     const pending = new Map<string, PendingEntry>();
-    const eventSubscribers = new Map<string, Set<Queue.Queue<ActivityJsonValue, Cause.Done>>>();
+    const eventSubscribers = new Map<string, Set<Queue.Queue<unknown, Cause.Done>>>();
+    const subscriptionRefCounts = new Map<string, number>();
     let closedError: Option.Option<ActivityCloseError> = Option.none();
 
     const failAllPending = (closeErr: ActivityCloseError): void => {
@@ -295,18 +289,10 @@ const buildLiveTransport = (
       }
 
       eventSubscribers.clear();
+      subscriptionRefCounts.clear();
     };
 
-    const handleFramePayload = (raw: ActivityJsonValue): void => {
-      const parsed = decodeEnvelope(raw);
-
-      if (Option.isNone(parsed)) {
-        return;
-      }
-
-      const envelope = parsed.value;
-      const envelopeData = Option.getOrUndefined(decodeJsonValueOption(envelope.data));
-
+    const handleFrameEnvelope = (envelope: IncomingFrameEnvelope): void => {
       if (envelope.cmd === "DISPATCH" && Option.isSome(envelope.evt)) {
         const eventName = envelope.evt.value;
 
@@ -315,7 +301,7 @@ const buildLiveTransport = (
             readyDeferred,
             Exit.succeed({
               context,
-              config: extractReadyConfig(envelopeData),
+              config: extractReadyConfig(decodeReadyData(envelope.data)),
             }),
           );
         }
@@ -324,7 +310,7 @@ const buildLiveTransport = (
 
         if (queues !== undefined) {
           for (const queue of queues) {
-            Queue.offerUnsafe(queue, envelopeData);
+            Queue.offerUnsafe(queue, envelope.data);
           }
         }
 
@@ -343,7 +329,7 @@ const buildLiveTransport = (
         }
 
         pending.delete(envelope.nonce.value);
-        const errData = decodeRpcErrorData(envelopeData);
+        const errData = decodeRpcErrorData(envelope.data);
 
         const code = Option.isSome(errData)
           ? (errData.value.code ?? RpcErrorCode.InvalidPayload)
@@ -378,7 +364,7 @@ const buildLiveTransport = (
       }
 
       pending.delete(envelope.nonce.value);
-      Deferred.doneUnsafe(entry.deferred, Exit.succeed(envelopeData));
+      Deferred.doneUnsafe(entry.deferred, Exit.succeed(envelope.data));
     };
 
     const handleMessage = (event: ActivityMessageEventLike): void => {
@@ -393,7 +379,7 @@ const buildLiveTransport = (
       }
 
       const opcode: unknown = tuple[0];
-      const payload = Option.getOrUndefined(decodeJsonValueOption(tuple[1]));
+      const payload: unknown = tuple[1];
 
       if (opcode === ActivityOpcode.Hello || opcode === ActivityOpcode.Handshake) {
         return;
@@ -416,7 +402,11 @@ const buildLiveTransport = (
       }
 
       if (opcode === ActivityOpcode.Frame) {
-        handleFramePayload(payload);
+        const parsed = decodeEnvelope(payload);
+
+        if (Option.isSome(parsed)) {
+          handleFrameEnvelope(parsed.value);
+        }
       }
     };
 
@@ -442,22 +432,14 @@ const buildLiveTransport = (
       frame: ActivityWireFrame,
       command: string,
       sendOptions?: ActivitySendOptions,
-    ): Effect.Effect<
-      ActivityJsonValue,
-      ActivityRpcError | ActivityTimeoutError | ActivityCloseError
-    > =>
+    ): Effect.Effect<unknown, ActivityRpcError | ActivityTimeoutError | ActivityCloseError> =>
       Effect.gen(function* () {
         if (Option.isSome(closedError)) {
           return yield* closedError.value;
         }
 
         const nonce = nextNonce();
-
-        const deferred = yield* Deferred.make<
-          ActivityJsonValue,
-          ActivityRpcError | ActivityCloseError
-        >();
-
+        const deferred = yield* Deferred.make<unknown, ActivityRpcError | ActivityCloseError>();
         pending.set(nonce, { command, deferred });
 
         const timeout =
@@ -514,7 +496,8 @@ const buildLiveTransport = (
     const subscribe: ActivityTransportService["subscribe"] = (event, args) =>
       Stream.unwrap(
         Effect.gen(function* () {
-          const queue = yield* Queue.unbounded<ActivityJsonValue, Cause.Done>();
+          const queue = yield* Queue.unbounded<unknown, Cause.Done>();
+          const subKey = subscriptionKey(event, args);
 
           yield* Effect.acquireRelease(
             Effect.gen(function* () {
@@ -526,10 +509,12 @@ const buildLiveTransport = (
               }
 
               const activeSet = set;
-              const wasEmpty = activeSet.size === 0;
               activeSet.add(queue);
 
-              if (wasEmpty && event !== "READY") {
+              const prevCount = subscriptionRefCounts.get(subKey) ?? 0;
+              subscriptionRefCounts.set(subKey, prevCount + 1);
+
+              if (prevCount === 0 && event !== "READY") {
                 const frame: ActivityWireFrame =
                   args !== undefined
                     ? { cmd: "SUBSCRIBE", evt: event, args }
@@ -542,6 +527,14 @@ const buildLiveTransport = (
 
                       if (activeSet.size === 0) {
                         eventSubscribers.delete(event);
+                      }
+
+                      const current = subscriptionRefCounts.get(subKey) ?? 0;
+
+                      if (current <= 1) {
+                        subscriptionRefCounts.delete(subKey);
+                      } else {
+                        subscriptionRefCounts.set(subKey, current - 1);
                       }
 
                       Queue.endUnsafe(queue);
@@ -559,16 +552,24 @@ const buildLiveTransport = (
 
                   if (set.size === 0) {
                     eventSubscribers.delete(event);
-
-                    if (event !== "READY" && Option.isNone(closedError)) {
-                      const frame: ActivityWireFrame =
-                        args !== undefined
-                          ? { cmd: "UNSUBSCRIBE", evt: event, args, nonce: nextNonce() }
-                          : { cmd: "UNSUBSCRIBE", evt: event, nonce: nextNonce() };
-
-                      target.postMessage([ActivityOpcode.Frame, frame], targetOrigin);
-                    }
                   }
+                }
+
+                const current = subscriptionRefCounts.get(subKey) ?? 0;
+
+                if (current <= 1) {
+                  subscriptionRefCounts.delete(subKey);
+
+                  if (current === 1 && event !== "READY" && Option.isNone(closedError)) {
+                    const frame: ActivityWireFrame =
+                      args !== undefined
+                        ? { cmd: "UNSUBSCRIBE", evt: event, args, nonce: nextNonce() }
+                        : { cmd: "UNSUBSCRIBE", evt: event, nonce: nextNonce() };
+
+                    target.postMessage([ActivityOpcode.Frame, frame], targetOrigin);
+                  }
+                } else {
+                  subscriptionRefCounts.set(subKey, current - 1);
                 }
 
                 Queue.endUnsafe(queue);
@@ -613,13 +614,15 @@ const DEFAULT_TEST_CONTEXT: ActivityContext = {
 };
 
 const createMemorySubscribe = (
-  subscribers: Map<string, Set<Queue.Queue<ActivityJsonValue, Cause.Done>>>,
+  subscribers: Map<string, Set<Queue.Queue<unknown, Cause.Done>>>,
+  refCounts: Map<string, number>,
   sent: Array<ActivitySentCommand>,
 ): ActivityTransportService["subscribe"] => {
   return (event, args) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const queue = yield* Queue.unbounded<ActivityJsonValue, Cause.Done>();
+        const queue = yield* Queue.unbounded<unknown, Cause.Done>();
+        const subKey = subscriptionKey(event, args);
 
         yield* Effect.acquireRelease(
           Effect.sync(() => {
@@ -630,11 +633,14 @@ const createMemorySubscribe = (
               subscribers.set(event, set);
             }
 
-            if (set.size === 0) {
+            set.add(queue);
+
+            const prevCount = refCounts.get(subKey) ?? 0;
+            refCounts.set(subKey, prevCount + 1);
+
+            if (prevCount === 0) {
               sent.push({ cmd: "SUBSCRIBE", args: { evt: event, ...args } });
             }
-
-            set.add(queue);
           }),
           () =>
             Effect.sync(() => {
@@ -645,8 +651,19 @@ const createMemorySubscribe = (
 
                 if (set.size === 0) {
                   subscribers.delete(event);
+                }
+              }
+
+              const current = refCounts.get(subKey) ?? 0;
+
+              if (current <= 1) {
+                refCounts.delete(subKey);
+
+                if (current === 1) {
                   sent.push({ cmd: "UNSUBSCRIBE", args: { evt: event, ...args } });
                 }
+              } else {
+                refCounts.set(subKey, current - 1);
               }
 
               Queue.endUnsafe(queue);
@@ -667,7 +684,8 @@ export const memoryActivityTransport = (
   };
 
   const sent: Array<ActivitySentCommand> = [];
-  const subscribers = new Map<string, Set<Queue.Queue<ActivityJsonValue, Cause.Done>>>();
+  const subscribers = new Map<string, Set<Queue.Queue<unknown, Cause.Done>>>();
+  const refCounts = new Map<string, number>();
   const handlers = options?.handlers ?? {};
 
   const service: ActivityTransportService = {
@@ -695,7 +713,7 @@ export const memoryActivityTransport = (
         }),
       );
     },
-    subscribe: createMemorySubscribe(subscribers, sent),
+    subscribe: createMemorySubscribe(subscribers, refCounts, sent),
     close: (code = RpcCloseCode.CloseNormal, message = "Activity closed") =>
       Effect.sync(() => {
         sent.push({ cmd: "CLOSE", args: { code, message } });
@@ -707,6 +725,7 @@ export const memoryActivityTransport = (
         }
 
         subscribers.clear();
+        refCounts.clear();
       }),
   };
 
