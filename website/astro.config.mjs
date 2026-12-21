@@ -78,7 +78,6 @@ export default defineConfig({
                     { label: "Responders & AckPolicy", slug: "core/responders" },
                     { label: "Events & Error Handling", slug: "core/events" },
                     { label: "Testing (conducord/testing)", slug: "core/testing" },
-                    { label: "Activities (conducord/activity)", slug: "core/activity" },
                   ],
                 },
                 {
@@ -86,6 +85,12 @@ export default defineConfig({
                   items: [
                     { label: "JSX Components & Modals", slug: "ui/components" },
                     { label: "Static Linting (Oxlint)", slug: "ui/linting" },
+                  ],
+                },
+                {
+                  label: "Activities",
+                  items: [
+                    { label: "Discord Activities (conducord/activity)", slug: "activities/overview" },
                   ],
                 },
                 {
