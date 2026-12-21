@@ -1213,6 +1213,7 @@ interface ResolvedRouteExecution<E, R> {
 }
 
 const isButtonActionKind = ActionKind.$is("Button");
+const isMenuItemActionKind = ActionKind.$is("MenuItem");
 const isModalActionKind = ActionKind.$is("Modal");
 
 const verifyComponentActionKindSync = (
@@ -1228,6 +1229,17 @@ const verifyComponentActionKindSync = (
           expected: "button",
           actual: `componentType:${String(componentType)}`,
           reason: `Route "${routeKey}" expects a button interaction, received componentType ${String(componentType)}.`,
+        });
+  }
+
+  if (isMenuItemActionKind(actionKind)) {
+    return componentType === 26
+      ? undefined
+      : new StaleInteractionError({
+          routeKey,
+          expected: "menu-item",
+          actual: `componentType:${String(componentType)}`,
+          reason: `Route "${routeKey}" expects a menu item interaction, received componentType ${String(componentType)}.`,
         });
   }
 

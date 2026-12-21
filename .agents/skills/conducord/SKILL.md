@@ -1,11 +1,11 @@
 ---
 name: conducord
-description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, segmented Command constructors & co-located context menus, ordered MiddlewareStack, Discord JSX UI & Modal V2, typed Actions & ActionLinks, Plugins (cache, rate-limit, tasks, prefix, analytics), lifecycle daemons & ingress interceptors, and VPS Gateway or Cloudflare Worker runtimes.
+description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, file-based routing, segmented Command constructors & co-located context menus, ordered MiddlewareStack, Discord JSX UI & Modal V2, typed Actions & ActionLinks, Plugins (cache, rate-limit, tasks, prefix, analytics), Discord Embedded Activities (conducord/activity), lifecycle daemons & ingress interceptors, and VPS Gateway or Cloudflare Worker runtimes.
 ---
 
 # Conducord Agent Skill
 
-Conducord is an Effect v4 Discord bot framework built on Effecord (`effecord@^0.3.0`). Always follow this workflow and check the focused reference files before reading framework source code.
+Conducord is an Effect v4 Discord bot framework built on Effecord (`effecord@^0.4.0`). Always follow this workflow and check the focused reference files before reading framework source code.
 
 ## 1. CLI-First Project Workflow
 

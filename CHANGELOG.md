@@ -4,6 +4,26 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-22
+
+### Added
+
+- **Discord Components v2 New Components (`conducord/ui`, `conducord/bot`, `conducord/lint`, `conducord/testing`)**:
+  - Added JSX components, typed nodes, serialization (`src/ui/serialize-v2.ts`), and Oxlint structural/bounds/text-limit rules for `Collapsible`, `CollapsibleItem`, `OverflowMenu`, `OverflowMenuGroup`, `MenuActionItem`, `Thumbnail.size`, and `ColorPicker`.
+  - Added `Action.menuItem` routing with branded `MenuItemCustomId`, `Action.link`, component type `26` dispatch, and `ModalField.colorPicker` extraction.
+
+- **Discord Embedded Activities Subpath (`conducord/activity`)**:
+  - Added a pure Effect v4-native Discord Embedded App (Activity) `postMessage` IPC client with full **1-to-1 protocol, command (35/35), and event (13/13) parity** against `@discord/embedded-app-sdk` — zero `zod`, zero `effecord` runtime imports, zero `node:*` imports, and SSR-safe by construction.
+  - Added `Activity.run` and `Activity.layer` (auto-awaiting `READY` by default) over `ActivityTransport.live` (scoped `message` listener lifecycle, mobile `"null"` origin and `sdk_version >= 250` handshake parity, cross-origin-safe popout window resolution via `Option.liftThrowable`, `TestClock`-compatible timeouts, automatic nonce cleanup on interruption) alongside DOM-free `ActivityTransport.memory` and `ActivityTransport.test` test harnesses.
+  - Added all 35 typed tree-shakeable RPC commands using `Schema.encodeKeys` (`Activity.authorize` with grouped `pkce`, `Activity.setActivity(payload, pid?)` + `Activity.clearActivity(pid?)`, branded Discord entity IDs, `Activity.setOrientationLockState` with `"unlocked" | "portrait" | "landscape"` + automatic `INVALID_PAYLOAD` `4000` compat retry, `getChannel` with optional `voice_states`), all 12 ref-counted `Effect.Stream` event subscriptions (`ActivitySpeakingTarget` `Channel`/`Lobby`/`All` ADT, plus `Activity.ready` and `Activity.subscribe`), `ActivityPermission` (49-entry bitfield map), `hasActivityPermission`, O(1) `Map`-backed extensible enum ADTs (`Unknown({ code })` / `Unknown({ raw })`, zero `-1` sentinels), and `Data.TaggedError` failures (`ActivityNotEmbeddedError`, `ActivityTimeoutError`, `ActivityRpcError`, `ActivityCloseError`, `ActivityDecodeError`).
+  - Added pure `ActivityProxy.url` and `ActivityProxy.rewriteUrl` (strict host anchoring, dot escaping, `{subdomain}`/`{port}` params) plus opt-in `Effect.Scope`-managed `ActivityProxy.patchUrlMappings` (patching `fetch`, `WebSocket`, `XMLHttpRequest.prototype.open` preserving 2-arg async semantics, and optional DOM `[src]` with `<script>` element recreation, double-patch guard, SSR no-op, and full descriptor restoration on scope close).
+  - Added Starlight documentation (`website/src/content/docs/activities/overview.mdx`), `llms.txt`, `README.md`, and Conducord Agent Skill updates.
+
+### Changed
+
+- **Effecord `^0.4.0` Upgrade**:
+  - Upgraded `effecord` dependency and CLI scaffold templates from `^0.3.0` to `^0.4.0`, powering Discord Components v2 new component serialization and modal `ColorPicker` extraction.
+
 ## [0.5.3] - 2026-12-18
 
 ### Changed

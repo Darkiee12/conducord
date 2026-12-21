@@ -88,6 +88,12 @@ export default defineConfig({
                   ],
                 },
                 {
+                  label: "Activities",
+                  items: [
+                    { label: "Discord Activities (conducord/activity)", slug: "activities/overview" },
+                  ],
+                },
+                {
                   label: "Plugins",
                   items: [
                     { label: "Cache (Memory & Redis)", slug: "plugins/cache" },
@@ -138,6 +144,7 @@ export default defineConfig({
             "../src/prefix/index.ts",
             "../src/analytics/index.ts",
             "../src/testing/index.ts",
+            "../src/activity/index.ts",
           ],
           tsconfig: "../tsconfig.json",
           output: "api",

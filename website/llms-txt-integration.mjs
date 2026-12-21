@@ -6,6 +6,7 @@ const SECTION_ORDER = [
   { dir: "getting-started", heading: "Getting Started" },
   { dir: "core", heading: "Core" },
   { dir: "ui", heading: "UI Kit" },
+  { dir: "activities", heading: "Activities" },
   { dir: "plugins", heading: "Plugins" },
   { dir: "operations", heading: "Operations" },
 ];
