@@ -1,4 +1,4 @@
-# conducord v0.5.3
+# conducord v0.6.0
 
 Effect v4 Discord framework built on Effecord with typed file-based routes (including nested subcommand trees and co-located context menus), role-segmented command constructors (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`), left-to-right ordered `MiddlewareStack`, strict Discord JSX (`conducord/ui`), branded `CustomId`s, stateless `Guards`, static JSX linting (`conducord/lint`), full-stack plugins (`Plugin.make` + `HttpEdge.fromApp` / `HttpEdge.httpFromApp`), lifecycle daemons (`ReadinessGate`) & `IngressInterceptor`, typed autocomplete, Vite Gateway HMR (`conducord dev --hmr`), VPS Gateway (`BotRunner`), and Cloudflare Workers HTTP interactions (`WorkerHandler`).
 

@@ -5,7 +5,7 @@ description: Build Effect v4 Discord bots with Conducord — CLI scaffolding, fi
 
 # Conducord Agent Skill
 
-Conducord is an Effect v4 Discord bot framework built on Effecord (`effecord@^0.3.0`). Always follow this workflow and check the focused reference files before reading framework source code.
+Conducord is an Effect v4 Discord bot framework built on Effecord (`effecord@^0.4.0`). Always follow this workflow and check the focused reference files before reading framework source code.
 
 ## 1. CLI-First Project Workflow
 
