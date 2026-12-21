@@ -98,6 +98,7 @@ export {
   type ActivityHostWindow,
   type ActivityMessageEventLike,
   type ActivityPostMessageTarget,
+  type ActivityRpcServerSource,
 } from "./context.ts";
 
 export {

@@ -65,12 +65,12 @@ const HostLocationSchema = Schema.Struct({
   search: Schema.String,
 });
 
-const GlobalWithWindowSchema = Schema.Struct({
-  window: Schema.Unknown,
-});
+export interface ActivityRpcServerSource {
+  readonly target: ActivityPostMessageTarget;
+  readonly targetOrigin: string;
+}
 
 const isHostLocation = Schema.is(HostLocationSchema);
-const isGlobalWithWindow = Schema.is(GlobalWithWindowSchema);
 const isPostMessageTarget = methodGuard<ActivityPostMessageTarget>(["postMessage"]);
 
 const hasHostListeners = methodGuard<ActivityHostWindow>([
@@ -83,33 +83,33 @@ const isHostWindow = (value: unknown): value is ActivityHostWindow =>
   Predicate.hasProperty(value, "location") &&
   isHostLocation(value.location);
 
-const decodeNonEmptyString = Schema.decodeUnknownOption(Schema.NonEmptyString);
 const readParentOpener = Option.liftThrowable((parent: ActivityPostMessageTarget) => parent.opener);
 
-export const resolveDefaultHostWindow = (): Option.Option<ActivityHostWindow> =>
-  Option.liftPredicate(isGlobalWithWindow)(globalThis).pipe(
-    Option.map((root) => root.window),
-    Option.filter(isHostWindow),
-  );
+export const resolveDefaultHostWindow = (): Option.Option<ActivityHostWindow> => {
+  const root: unknown = globalThis;
+
+  return Predicate.hasProperty(root, "window") && isHostWindow(root.window)
+    ? Option.some(root.window)
+    : Option.none();
+};
 
 export const resolveRpcServerSource = (
   host: ActivityHostWindow,
-): Option.Option<readonly [ActivityPostMessageTarget, string]> =>
-  Option.fromNullishOr(host.parent).pipe(
-    Option.filter(isPostMessageTarget),
-    Option.map((parent) => {
-      const target = readParentOpener(parent).pipe(
-        Option.filter(isPostMessageTarget),
-        Option.getOrElse(() => parent),
-      );
+): Option.Option<ActivityRpcServerSource> => {
+  if (!isPostMessageTarget(host.parent)) {
+    return Option.none();
+  }
 
-      const targetOrigin = decodeNonEmptyString(host.document?.referrer).pipe(
-        Option.getOrElse(() => "*"),
-      );
+  const opener = readParentOpener(host.parent);
 
-      return [target, targetOrigin] as const;
-    }),
-  );
+  const target =
+    Option.isSome(opener) && isPostMessageTarget(opener.value) ? opener.value : host.parent;
+
+  const referrer = host.document?.referrer;
+  const targetOrigin = referrer !== undefined && referrer.length > 0 ? referrer : "*";
+
+  return Option.some({ target, targetOrigin });
+};
 
 const optionalParam = <A extends string>(schema: Schema.Codec<A, string>) =>
   Schema.OptionFromOptional(Schema.String).pipe(

@@ -783,7 +783,7 @@ describe("conducord/activity", () => {
     };
 
     const resolved = resolveRpcServerSource(hostWindow);
-    expect(Option.getOrUndefined(resolved)?.[0]).toBe(throwingParent);
+    expect(Option.getOrUndefined(resolved)?.target).toBe(throwingParent);
   });
 
   it("enforces post-close send/subscribe guards, idempotent close(), UNSUBSCRIBE suppression, and lazy memory send", async () => {

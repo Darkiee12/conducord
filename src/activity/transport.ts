@@ -243,15 +243,15 @@ const buildLiveTransport = (
 
     const host = resolvedHost.value;
     const context = yield* parseActivityContext(options.clientId, host.location.search);
-    const sourcePair = resolveRpcServerSource(host);
+    const serverSource = resolveRpcServerSource(host);
 
-    if (Option.isNone(sourcePair)) {
+    if (Option.isNone(serverSource)) {
       return yield* new ActivityNotEmbeddedError({
         reason: "Parent window postMessage target is unavailable.",
       });
     }
 
-    const [target, targetOrigin] = sourcePair.value;
+    const { target, targetOrigin } = serverSource.value;
 
     const allowedOrigins = new Set<string>([
       host.location.origin,
