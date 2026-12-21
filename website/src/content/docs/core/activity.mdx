@@ -1,0 +1,183 @@
+---
+title: Activities (conducord/activity)
+description: Effect v4-native Discord Embedded App (Activity) postMessage IPC transport with full 35-command and 13-event parity, Scope-managed URL proxy patching, and zero Zod.
+---
+
+`conducord/activity` is a pure Effect v4-native replacement for `@discord/embedded-app-sdk` with **full 1-to-1 protocol, command (35/35), and event (13/13) parity**. It runs on Effect `Schema`, `Context.Service`, `Layer`, `Deferred`, `Stream`, `Scope`, and `Data.TaggedError` — with **zero `zod`**, **zero `effecord` runtime imports**, and **zero `node:*` imports**.
+
+## Why `conducord/activity`?
+
+- **Zero Zod / Parse, Don't Validate**: Decodes all incoming IPC envelopes, query parameters (`Schema.fromURLSearchParams`), and command/event payloads with Effect v4 `Schema`, `Schema.encodeKeys`, and O(1) `Map`-backed extensible enum ADTs (`Unknown({ code })` / `Unknown({ raw })` — never `-1` magic sentinels).
+- **Tree-Shakeable by Construction**: Commands are standalone functions over a thin `ActivityTransport` service (`"sideEffects": false`), so unused command schemas tree-shake out of client bundles.
+- **SSR-Safe & Browser-Safe**: Never throws synchronously on import or construction outside a Discord iframe; surfaces a typed `ActivityNotEmbeddedError` instead.
+- **Structured Concurrency & Deterministic Testing**: Scoped `message` listener lifecycle, automatic nonce cleanup on fiber interruption, `TestClock`-compatible timeouts, and `ActivityTransport.memory(...)` for DOM-free unit and E2E tests.
+- **Mobile & Popout Protocol Parity**: Handles Discord Desktop, Web, iOS/Android WebView (`"null"` origin, mobile `sdk_version` `>= 250` threshold), popout Activity windows (`window.parent.opener ?? window.parent`, `document.referrer || "*"`), and `SET_ORIENTATION_LOCK_STATE` `INVALID_PAYLOAD` (`4000`) compat retries automatically.
+
+## Quickstart (OAuth2 Code Exchange)
+
+`Activity.run(options, effect)` scopes the transport, awaits the Discord `READY` handshake automatically (`Activity.layer` defaults to `waitForReady: true`), and tears down listeners on exit:
+
+```ts
+import { Effect } from "effect";
+import { Activity, ActivityProxy } from "conducord/activity";
+
+const program = Activity.run(
+  { clientId: "YOUR_DISCORD_APP_ID" },
+  Effect.gen(function* () {
+    const { code } = yield* Activity.authorize({
+      scope: ["identify", "guilds"],
+      prompt: "none",
+    });
+
+    const tokenUrl = ActivityProxy.url("/api/auth/activity/token");
+
+    return yield* Effect.tryPromise(() =>
+      fetch(tokenUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code }),
+      }),
+    );
+  }),
+);
+```
+
+For long-lived Effect apps composing layers, provide `Activity.layer({ clientId: "YOUR_DISCORD_APP_ID" })` directly (pass `waitForReady: false` if you prefer to `yield* Activity.ready` manually).
+
+## Context & SSR Detection
+
+Use `Activity.isEmbedded()` for lightweight synchronous checks (safe in SSR, browsers, and tests) or `Activity.parseContext(clientId, search)` to parse Discord's Activity query parameters (`frame_id`, `instance_id`, `platform`, plus optional `guild_id`, `channel_id`, `custom_id`, `referrer_id`, `location_id`, `mobile_app_version`):
+
+```ts
+import { Activity } from "conducord/activity";
+
+if (Activity.isEmbedded()) {
+  // Running inside a Discord Activity iframe
+}
+
+// Explicit search string for SSR or unit tests:
+const embedded = Activity.isEmbedded("?frame_id=1&instance_id=2&platform=desktop");
+```
+
+When `ActivityTransport.live({ clientId })` is constructed in SSR or a normal browser tab without Discord's iframe parameters, layer construction fails cleanly with `ActivityNotEmbeddedError`.
+
+## Typed Commands (35 / 35 Parity)
+
+Every command yields `ActivityTransport`, sends a correlated `[1, { cmd, args, nonce }]` frame, cleans up its pending nonce on fiber interruption or timeout, and decodes the response with Effect `Schema`:
+
+- **Lifecycle & Escape Hatches**: `Activity.ready`, `Activity.context`, `Activity.close(code?, message?)`, `Activity.sendRaw(command, args?, options?)`
+- **Auth & Proxy**: `Activity.authorize(input)` (grouped optional `pkce: { challenge, method? }`), `Activity.authenticate(input)`, `Activity.requestProxyTicketRefresh()`
+- **Navigation, Social & Media**: `Activity.openExternalLink(input)`, `Activity.openInviteDialog()`, `Activity.shareLink(input)`, `Activity.inviteUserEmbedded(input)`, `Activity.openShareMomentDialog(input)`, `Activity.openUserProfile(input)`, `Activity.initiateImageUpload()`
+- **Context, Guild, Channel & User**: `Activity.getContext()`, `Activity.getChannel(input)`, `Activity.getChannels(input?)`, `Activity.getChannelPermissions()`, `Activity.getInstanceConnectedParticipants()` (alias `Activity.getActivityInstanceConnectedParticipants()`), `Activity.getGuild(input)`, `Activity.getGuildMember(input)`, `Activity.getCurrentUser()`, `Activity.getCurrentUserGuildMember(input)`, `Activity.getRoles(input)`, `Activity.getUser(input)`, `Activity.getRelationships()`
+- **Rich Presence, Device & Logging**: `Activity.setActivity(payload, pid?)`, `Activity.clearActivity(pid?)`, `Activity.setConfig(input)`, `Activity.setOrientationLockState(input)` (accepts `"unlocked" | "portrait" | "landscape"` and auto-retries without `grid_lock_state` on `INVALID_PAYLOAD`), `Activity.encourageHardwareAcceleration()`, `Activity.getPlatformBehaviors()`, `Activity.userSettingsGetLocale()`, `Activity.captureLog(input)`
+- **Monetization & Quests**: `Activity.getEntitlements()`, `Activity.getSkus()`, `Activity.startPurchase(input)`, `Activity.getQuest()`, `Activity.getQuestEnrollmentStatus(input)`, `Activity.questStartTimer(input)`
+
+Use `ActivityPermission` (all 49 Discord permission bitfield flags, e.g. `ActivityPermission.Administrator`, `ActivityPermission.UseApplicationCommands`, `ActivityPermission.UseExternalApps`) with `hasActivityPermission(permissions, flag)` to check `bigint | string` permission bitfields returned by `getChannelPermissions()` and `getRoles()` without extra dependencies. `Activity.getChannel({ channelId })` also decodes optional `voice_states` (`Option<ReadonlyArray<ActivityUserVoiceState>>`) for voice channels.
+
+All commands accept an optional `{ timeout?: Duration.Input }` override (defaults: `10s` for `readyTimeout`, `15s` for `commandTimeout` on `ActivityTransport.live`).
+
+## Typed Event Streams (13 / 13 Parity)
+
+Event subscriptions are Effect `Stream`s backed by ref-counted `SUBSCRIBE` / `UNSUBSCRIBE` frames keyed by canonical `(event, args)`:
+
+- Only the first active subscriber for an `(event, args)` pair sends `SUBSCRIBE`.
+- When the last subscriber finishes or its fiber is interrupted, `UNSUBSCRIBE` is posted immediately without blocking teardown.
+
+```ts
+import { Effect, Stream } from "effect";
+import { Activity } from "conducord/activity";
+
+const watchParticipants = Activity.events.participantsUpdate.pipe(
+  Stream.runForEach((update) =>
+    Effect.logInfo(`Connected participants: ${String(update.participants.length)}`),
+  ),
+);
+```
+
+Built-in streams (`READY` is exposed via `Activity.ready`):
+- `Activity.events.participantsUpdate` (`ACTIVITY_INSTANCE_PARTICIPANTS_UPDATE`)
+- `Activity.events.currentUserUpdate` (`CURRENT_USER_UPDATE`)
+- `Activity.events.layoutModeUpdate` (`ACTIVITY_LAYOUT_MODE_UPDATE`, decodes `"focused" | "pip" | "grid" | Unknown({ code })`)
+- `Activity.events.voiceStateUpdate({ channelId })` (`VOICE_STATE_UPDATE`)
+- `Activity.events.speakingStart(target?)` (`SPEAKING_START` with `ActivitySpeakingTarget.Channel({ channelId }) | Lobby({ lobbyId }) | All()`)
+- `Activity.events.speakingStop(target?)` (`SPEAKING_STOP` with `ActivitySpeakingTarget.Channel({ channelId }) | Lobby({ lobbyId }) | All()`)
+- `Activity.events.currentGuildMemberUpdate({ guildId })` (`CURRENT_GUILD_MEMBER_UPDATE`)
+- `Activity.events.entitlementCreate` (`ENTITLEMENT_CREATE`, extensible enum ADT with `Unknown({ code })`)
+- `Activity.events.thermalStateUpdate` (`THERMAL_STATE_UPDATE`, decodes `"nominal" | "fair" | "serious" | "critical" | Unknown({ code })`)
+- `Activity.events.relationshipUpdate` (`RELATIONSHIP_UPDATE`)
+- `Activity.events.activityJoin` (`ACTIVITY_JOIN`)
+- `Activity.events.questEnrollmentStatusUpdate` (`QUEST_ENROLLMENT_STATUS_UPDATE`)
+- `Activity.subscribe(event, schema, args?)` — generic typed escape hatch for any Discord Activity event.
+
+## `ActivityProxy` (`url`, `rewriteUrl`, and opt-in `patchUrlMappings`)
+
+For apps that control their own HTTP/WebSocket calls, prefer the pure helpers — zero global mutation:
+
+```ts
+import { ActivityProxy } from "conducord/activity";
+
+// 1. Simple /.proxy prefix helper (embedded -> "/.proxy/api/...", standalone -> "/api/...")
+const tokenUrl = ActivityProxy.url("/api/auth/activity/token");
+
+// 2. Pure URL mapping rewriter (strict host anchoring, dot escaping, {subdomain}/{port} params)
+const rewritten = ActivityProxy.rewriteUrl(
+  "https://us-east.edge.hathora.dev:7777/match",
+  [{ prefix: "/hathora/{subdomain}/{port}", target: "{subdomain}.edge.hathora.dev:{port}" }],
+  { baseUrl: "https://123456.discordsays.com/", proxyPrefix: "/.proxy" },
+);
+```
+
+If you embed third-party SDKs or game engines whose hardcoded URLs you cannot change, opt in to **`ActivityProxy.patchUrlMappings`** inside an `Effect.Scope`. It patches `fetch`, `WebSocket`, `XMLHttpRequest.prototype.open` (preserving 2-argument async semantics), and optionally DOM `[src]` attributes (recreating `<script>` elements cleanly so browsers execute the remapped URL without firing the original unpatched `src`) — prevents double-patching, stays a no-op in SSR, and restores all original descriptors + disconnects `MutationObserver` automatically when the scope closes:
+
+```ts
+import { Effect } from "effect";
+import { ActivityProxy } from "conducord/activity";
+
+const program = Effect.scoped(
+  Effect.gen(function* () {
+    yield* ActivityProxy.patchUrlMappings(
+      [{ prefix: "/cdn", target: "cdn.example.com" }],
+      { proxyPrefix: "/.proxy", patchSrcAttributes: true },
+    );
+
+    // Third-party fetch / WebSocket / XHR / [src] calls are rewritten here
+    // and cleanly restored when the scope exits.
+  }),
+);
+```
+
+## Typed Error Channel
+
+Every failure mode is an explicit `Data.TaggedError` union (`ActivityError`):
+
+- `ActivityNotEmbeddedError`: Missing `window`, missing parent `postMessage` target, or missing/invalid iframe query params.
+- `ActivityTimeoutError`: `READY` or a command exceeded its `Duration` timeout (`operation`, `timeoutMs`).
+- `ActivityRpcError`: Discord returned an `evt: "ERROR"` frame (`command`, `code`, `message`).
+- `ActivityCloseError`: Discord sent a `CLOSE` opcode or the transport scope closed (`code`, `message`).
+- `ActivityDecodeError`: Command or event payload failed Effect `Schema` validation (`command`, `message`, `cause`).
+
+## Testing with `ActivityTransport.memory`
+
+Swap `ActivityTransport.live(...)` for `ActivityTransport.memory(...)` (or `ActivityTransport.test(...)`) to test full Activity flows and event streams in Bun, Node, or Playwright with zero DOM globals:
+
+```ts
+import { Effect } from "effect";
+import { Activity, ActivityTransport } from "conducord/activity";
+
+const memory = ActivityTransport.memory({
+  handlers: {
+    AUTHORIZE: () => Effect.succeed({ code: "test-oauth-code" }),
+    OPEN_EXTERNAL_LINK: () => Effect.succeed({ opened: true }),
+  },
+});
+
+const code = await Effect.runPromise(
+  Effect.gen(function* () {
+    yield* Activity.ready;
+    const res = yield* Activity.authorize({ scope: ["identify", "guilds"] });
+    return res.code;
+  }).pipe(Effect.provide(memory.layer)),
+);
+```
+
+Use `memory.emit(event, data)` to push synthetic events into active `Stream`s, `memory.sentCommands()` to inspect dispatched commands, and `memory.activeSubscriptions()` to verify stream cleanup.

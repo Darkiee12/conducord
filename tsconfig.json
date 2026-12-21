@@ -15,6 +15,7 @@
       "#registry": ["./src/registry.ts"],
       "#observability": ["./src/observability/index.ts"],
       "#client": ["./src/client/index.ts"],
+      "#activity/*": ["./src/activity/*.ts"],
       "#analytics/*": ["./src/analytics/*.ts"],
       "#bot/*": ["./src/bot/*.ts"],
       "#cache/*": ["./src/cache/*.ts"],

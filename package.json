@@ -59,6 +59,10 @@
       "types": "./dist/client/index.d.ts",
       "default": "./dist/client/index.js"
     },
+    "#activity/*": {
+      "types": "./dist/activity/*.d.ts",
+      "default": "./dist/activity/*.js"
+    },
     "#analytics/*": {
       "types": "./dist/analytics/*.d.ts",
       "default": "./dist/analytics/*.js"
@@ -149,6 +153,13 @@
       "workerd": "./dist/observability/index.js",
       "node": "./dist/observability/index.js",
       "default": "./dist/observability/index.js"
+    },
+    "./activity": {
+      "types": "./dist/activity/index.d.ts",
+      "browser": "./dist/activity/index.js",
+      "workerd": "./dist/activity/index.js",
+      "node": "./dist/activity/index.js",
+      "default": "./dist/activity/index.js"
     },
     "./analytics": {
       "types": "./dist/analytics/index.d.ts",

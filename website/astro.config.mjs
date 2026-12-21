@@ -78,6 +78,7 @@ export default defineConfig({
                     { label: "Responders & AckPolicy", slug: "core/responders" },
                     { label: "Events & Error Handling", slug: "core/events" },
                     { label: "Testing (conducord/testing)", slug: "core/testing" },
+                    { label: "Activities (conducord/activity)", slug: "core/activity" },
                   ],
                 },
                 {
@@ -138,6 +139,7 @@ export default defineConfig({
             "../src/prefix/index.ts",
             "../src/analytics/index.ts",
             "../src/testing/index.ts",
+            "../src/activity/index.ts",
           ],
           tsconfig: "../tsconfig.json",
           output: "api",

@@ -217,3 +217,27 @@ yield* Analytics.withNoAnalytics(Analytics.track(lfgPosted, { roomId: "r-2", slo
 - `AnalyticsFlushStrategy.Auto()` activates `Buffered` mode via a `BotRunner` boot daemon (draining queued events on shutdown) and stays in `PerRequest` mode on `WorkerHandler` (flushing via `result.followup` / `waitUntil` and `scheduled()`).
 - For `Hashed` privacy on Cloudflare Workers, override the HMAC secret per request via `AnalyticsHmacSecret` in `requestLayer`.
 - In custom `AnalyticsDrivers.callback` handlers, decode custom events safely with `AnalyticsEvent.decodeOption(lfgPosted, envelope)`.
+
+## `conducord/activity` (Browser / SSR-Safe, Zero Zod)
+
+Effect v4-native Discord Embedded App (Activity) `postMessage` IPC client — zero `zod`, zero `effecord`, zero `node:*`:
+
+```ts
+import { Effect } from "effect";
+import { Activity, ActivityProxy } from "conducord/activity";
+
+const authorizeFlow = Activity.run(
+  { clientId: "YOUR_APP_ID" },
+  Effect.gen(function* () {
+    const { code } = yield* Activity.authorize({ scope: ["identify", "guilds"], prompt: "none" });
+    const url = ActivityProxy.url("/api/auth/activity/token");
+    return { code, url };
+  }),
+);
+```
+
+- **Commands (35/35 parity)**: `authorize` (grouped `pkce`), `authenticate`, `requestProxyTicketRefresh`, `openExternalLink`, `openInviteDialog`, `shareLink`, `inviteUserEmbedded`, `openShareMomentDialog`, `openUserProfile`, `initiateImageUpload`, `getContext`, `getChannel` (including optional `voice_states`), `getChannels`, `getChannelPermissions`, `getInstanceConnectedParticipants` (`getActivityInstanceConnectedParticipants`), `getGuild`, `getGuildMember`, `getCurrentUser`, `getCurrentUserGuildMember`, `getRoles`, `getUser`, `getRelationships`, `setActivity(payload, pid?)` + `clearActivity(pid?)`, `setConfig`, `setOrientationLockState` (`"unlocked" | "portrait" | "landscape"`, auto-retries without `grid_lock_state` on `INVALID_PAYLOAD` `4000`), `encourageHardwareAcceleration`, `getPlatformBehaviors`, `userSettingsGetLocale`, `captureLog`, `getEntitlements`, `getSkus`, `startPurchase`, `getQuest`, `getQuestEnrollmentStatus`, `questStartTimer`, plus `Activity.layer`/`Activity.run`, `ready`, `context`, `close`, `sendRaw`, `ActivityPermission` (49-entry bitfield map), `hasActivityPermission`, and O(1) extensible enum ADTs (`Unknown({ code })` / `Unknown({ raw })`).
+- **Event Streams (13/13 parity, ref-counted `SUBSCRIBE`/`UNSUBSCRIBE`)**: `Activity.ready` (`READY`) plus `participantsUpdate`, `currentUserUpdate`, `layoutModeUpdate`, `voiceStateUpdate`, `speakingStart`/`speakingStop` (`ActivitySpeakingTarget.Channel` / `Lobby` / `All`), `currentGuildMemberUpdate`, `entitlementCreate`, `thermalStateUpdate`, `relationshipUpdate`, `activityJoin`, `questEnrollmentStatusUpdate`, and generic `Activity.subscribe(event, schema, args?)`.
+- **Proxy Helpers**: Pure `ActivityProxy.url(path, opts?)`, pure `ActivityProxy.rewriteUrl(url, mappings, opts?)` (anchored host matching + `{port}` support), and opt-in `Effect.Scope`-managed `ActivityProxy.patchUrlMappings(mappings, config?)` (patches `fetch`, `WebSocket`, `XHR` preserving 2-arg async, and optional `[src]` with `<script>` recreation; SSR no-op; restores descriptors on scope close).
+- **Errors** (`Data.TaggedError`): `ActivityNotEmbeddedError`, `ActivityTimeoutError`, `ActivityRpcError`, `ActivityCloseError`, `ActivityDecodeError`.
+- **Testing**: `ActivityTransport.memory({ handlers, context })` (`layer`, `emit`, `sentCommands`, `activeSubscriptions`) and `ActivityTransport.test(...)`.
