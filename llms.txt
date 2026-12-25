@@ -56,7 +56,7 @@ Effect v4 Discord framework built on Effecord with typed file-based routes (incl
   - Subscribes to a typed Effecord Gateway event (e.g. `"Ready"`, `"MessageCreate"`). Requires `GatewayCapability` (provided automatically by `BotRunner`).
 - **`Middleware` & Ordered `MiddlewareStack`:**
   - `Middleware.make({ name, phase?, scope?, run })`
-    - `phase`: `"pre-ack"` (runs before `ackPolicy` / ACK; cannot require responders; provided services flow into `ackPolicy` and Phase 2) or `"post-ack"` (default; runs around handler execution).
+    - `phase`: `"pre-ack"` (runs before `ackPolicy` / ACK; cannot require responders; provided services flow into `ackPolicy` and Phase 2 via captured context, **but exits before deferred Phase 2 handlers run**) or `"post-ack"` (default; wraps handler execution after ACK — put `Effect.onExit` / `Effect.ensuring` / `Effect.acquireRelease` cleanup, timing, or lock-release around deferred commands here).
     - `scope`: `"all"` (default when no responder is required; runs on both execute and autocomplete) or `"execute"` (required when yielding any responder; skipped during autocomplete).
   - `MiddlewareStack`: Pipeable, left-to-right FIFO ordered middleware composition via `Middleware.empty`, `Middleware.from(mw)`, `Middleware.andThen(mw)`, and `Middleware.concat(otherStack)`:
     - Example: `Middleware.empty.pipe(Middleware.andThen(mwA), Middleware.andThen(mwB))` or `Middleware.from(mwA).pipe(Middleware.andThen(mwB))`.

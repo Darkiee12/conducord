@@ -3,6 +3,8 @@ title: Middleware & Guards
 description: Compose left-to-right ordered MiddlewareStacks, phased/scoped interaction middleware, and stateless pre-ack Guards with compile-time responder checks.
 ---
 
+import { Aside } from "@astrojs/starlight/components";
+
 Conducord middleware wraps interaction execution in an outer-to-inner Effect pipeline. Middleware can run at the app level (`Conducord.make`), plugin level (`Plugin.make`), command group level (`CommandGroup.meta` / `CommandGroup.make` / `SubcommandGroup.meta` / `SubcommandGroup.make`), or individual command/action level (`Command.*` / `Action.*`).
 
 ## Execution Order
@@ -75,8 +77,12 @@ Plain middleware tuple arrays (`[mw1, mw2]`) remain accepted via `MiddlewareInpu
 
 | Option | Values | Default | Behavior |
 | --- | --- | --- | --- |
-| `phase` | `"pre-ack"` \| `"post-ack"` | `"post-ack"` | `"pre-ack"` runs before `ackPolicy` evaluation and Discord ACK; services provided by `"pre-ack"` middleware flow into both dynamic `ackPolicy` functions and Phase 2 handlers. `"post-ack"` runs around the handler after ACK. |
+| `phase` | `"pre-ack"` \| `"post-ack"` | `"post-ack"` | `"pre-ack"` runs before `ackPolicy` evaluation and Discord ACK; services provided in `"pre-ack"` flow into dynamic `ackPolicy` and Phase 2, but `"pre-ack"` exits before deferred Phase 2 handlers start. `"post-ack"` wraps handler execution after ACK. |
 | `scope` | `"all"` \| `"execute"` | `"all"` if no responder required, else `"execute"` | `"all"` runs on both execute and autocomplete interactions. `"execute"` skips autocomplete and is required whenever a middleware yields a responder. |
+
+<Aside type="caution" title="Pre-ACK Exits Before Deferred Handlers">
+  For deferred policies (`"Defer"`, `"DeferEphemeral"`, `"DeferUpdate"`), Phase 1 `"pre-ack"` middleware finishes and exits as soon as `ackPolicy` resolves — **before** Phase 2 deferred handlers run. Services provided via `Effect.provide` in `"pre-ack"` propagate to Phase 2 via captured context, but any `Effect.onExit`, `Effect.ensuring`, `Effect.acquireRelease`, timing, or lock-release wrapping a deferred command **must** live in `phase: "post-ack"` (otherwise cleanup fires on ACK before the handler starts).
+</Aside>
 
 ```ts
 import { Context, Effect, Layer } from "effect";
