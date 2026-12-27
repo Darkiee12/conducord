@@ -124,4 +124,20 @@ describe("bundle isolation guardrails", () => {
       expect(source).not.toMatch(/from\s+["']node:/);
     }
   });
+
+  it("keeps dist/command-tree and dist/internal free of effecord/gateway and node:* imports", async () => {
+    for (const sub of ["command-tree", "internal"]) {
+      const dir = join(DIST_DIR, sub);
+      const files = (await readdir(dir)).filter((name) => name.endsWith(".js"));
+
+      expect(files.length).toBeGreaterThan(0);
+
+      const sources = await Promise.all(files.map((file) => readFile(join(dir, file), "utf8")));
+
+      for (const source of sources) {
+        expect(source).not.toMatch(/from\s+["']effecord\/gateway/);
+        expect(source).not.toMatch(/from\s+["']node:/);
+      }
+    }
+  });
 });

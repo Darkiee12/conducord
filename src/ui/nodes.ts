@@ -341,6 +341,7 @@ export type ModalControlPart = Data.TaggedEnum<{
     readonly minValues: Option.Option<number>;
     readonly maxValues: Option.Option<number>;
     readonly required: Option.Option<boolean>;
+    readonly fileTypes: Option.Option<ReadonlyArray<string>>;
   };
   readonly Checkbox: {
     readonly field: string;
