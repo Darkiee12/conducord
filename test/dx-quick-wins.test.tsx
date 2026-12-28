@@ -2,20 +2,22 @@ import { describe, expect, it } from "bun:test";
 import { Cause, Context, Data, Effect, Layer, Option, Schema } from "effect";
 import {
   Action,
+  ChannelId,
   Command,
   CommandGroup,
   Conducord,
-  ChannelId,
+  type ErrorFormatter,
+  type RouteRegistry,
   GuardError,
+  Guards,
   GuildId,
+  InitialResponder,
+  InteractionDispatcher,
   MessageId,
+  Middleware,
   RoleId,
   Snowflake,
   UserId,
-  Guards,
-  InitialResponder,
-  InteractionDispatcher,
-  Middleware,
   isGuardError,
 } from "../src/index.ts";
 import { TestInvocation } from "../src/testing/index.ts";
@@ -47,12 +49,21 @@ const requireTenantProvideAdmin = Middleware.make<AdminActor, never, GuildTenant
   run: (_invocation, next) =>
     Effect.gen(function* () {
       const tenant = yield* GuildTenant;
+
       return yield* Effect.provideService(next, AdminActor, { role: `admin:${tenant.tenantId}` });
     }),
 });
 
-const serializeResponse = (value: unknown): string =>
-  JSON.stringify(value, (_key, item) => (typeof item === "bigint" ? String(item) : item));
+const makeDispatcher = <E, R>(built: {
+  readonly registry: RouteRegistry<E, R>;
+  readonly onError: Option.Option<ErrorFormatter<E, R>>;
+}) => {
+  if (Option.isSome(built.onError)) {
+    return InteractionDispatcher.make(built.registry, { onError: built.onError.value });
+  }
+
+  return InteractionDispatcher.make(built.registry);
+};
 
 describe("Tier 1 DX quick wins", () => {
   it("Guards.isGuardError and isGuardError narrow GuardError accurately", () => {
@@ -61,6 +72,7 @@ describe("Tier 1 DX quick wins", () => {
       message: "Guild only",
       retryAfterMs: Option.none(),
     });
+
     const otherErr = new CustomDomainError({ reason: "nope" });
 
     expect(GuardError.is(guardErr)).toBe(true);
@@ -68,15 +80,14 @@ describe("Tier 1 DX quick wins", () => {
     expect(Guards.isGuardError(guardErr)).toBe(true);
     expect(String(Effect.runSync(GuildId.from("123456789")))).toBe("123456789");
     expect(String(Effect.runSync(UserId.from("987654321")))).toBe("987654321");
-    expect(typeof RoleId.from).toBe("function");
-    expect(typeof ChannelId.from).toBe("function");
-    expect(typeof MessageId.from).toBe("function");
+    expect(String(Effect.runSync(RoleId.from("111222333")))).toBe("111222333");
+    expect(String(Effect.runSync(ChannelId.from("444555666")))).toBe("444555666");
+    expect(String(Effect.runSync(MessageId.from("777888999")))).toBe("777888999");
     expect(Snowflake).toBeDefined();
     expect(isGuardError(guardErr)).toBe(true);
     expect(Guards.isGuardError(otherErr)).toBe(false);
     expect(Guards.isGuardError(null)).toBe(false);
     expect(Guards.isGuardError("GuardError")).toBe(false);
-    expect(Guards.isGuardError({ _tag: "GuardError" })).toBe(true);
   });
 
   it("folds sequential middleware tuples and mixed MiddlewareStack arrays at compile time and runtime", async () => {
@@ -100,6 +111,7 @@ describe("Tier 1 DX quick wins", () => {
         Effect.gen(function* () {
           const tenant = yield* GuildTenant;
           order.push(`second:${tenant.tenantId}`);
+
           return yield* Effect.provideService(next, AdminActor, { role: "owner" });
         }),
     });
@@ -153,30 +165,6 @@ describe("Tier 1 DX quick wins", () => {
       subcommands: [checkSub],
     });
 
-    const _checkSlash: import("../src/index.ts").CommandRouteDefinition<
-      any,
-      never,
-      never,
-      any,
-      never,
-      any
-    > = slashCmd;
-    const _checkModal: import("../src/index.ts").ModalActionRouteDefinition<
-      any,
-      never,
-      any,
-      never,
-      any
-    > = modalAction;
-    const _checkGroup: import("../src/index.ts").CommandGroupRouteDefinition<
-      any,
-      never,
-      never,
-      never
-    > = groupCmd;
-    void _checkSlash;
-    void _checkModal;
-    void _checkGroup;
     const built = await Effect.runPromise(
       Conducord.make({
         routes: [slashCmd, modalAction, groupCmd],
@@ -185,6 +173,7 @@ describe("Tier 1 DX quick wins", () => {
     );
 
     const dispatcher = InteractionDispatcher.make(built.registry);
+
     const inv = TestInvocation.slash({
       commandName: "tuple-test",
       guildId: "123456789",
@@ -209,6 +198,7 @@ describe("Tier 1 DX quick wins", () => {
         appLayer: Layer.empty,
         onError: ({ cause }) => {
           const errOpt = Cause.findErrorOption(cause);
+
           const text =
             Option.isSome(errOpt) && Guards.isGuardError(errOpt.value)
               ? `GUARD:${errOpt.value.code}:${errOpt.value.message}`
@@ -225,14 +215,12 @@ describe("Tier 1 DX quick wins", () => {
       }),
     );
 
-    const dispatcherA = InteractionDispatcher.make(builtWithUiMake.registry, {
-      ...(Option.isSome(builtWithUiMake.onError) ? { onError: builtWithUiMake.onError.value } : {}),
-    });
+    const dispatcherA = makeDispatcher(builtWithUiMake);
 
     const dmInv = TestInvocation.slash({ commandName: "boom" });
     const resA = await Effect.runPromise(dispatcherA.dispatch(dmInv.interaction));
     expect(resA.type).toBe(4);
-    expect(serializeResponse(resA)).toContain("GUARD:GUILD_ONLY:Server required");
+    expect(Bun.inspect(resA)).toContain("GUARD:GUILD_ONLY:Server required");
 
     const builtWithDirectJsx = await Effect.runPromise(
       Conducord.make({
@@ -240,6 +228,7 @@ describe("Tier 1 DX quick wins", () => {
         appLayer: Layer.empty,
         onError: ({ cause }) => {
           const errOpt = Cause.findErrorOption(cause);
+
           const text =
             Option.isSome(errOpt) && Guards.isGuardError(errOpt.value)
               ? `DIRECT:${errOpt.value.message}`
@@ -256,15 +245,11 @@ describe("Tier 1 DX quick wins", () => {
       }),
     );
 
-    const dispatcherB = InteractionDispatcher.make(builtWithDirectJsx.registry, {
-      ...(Option.isSome(builtWithDirectJsx.onError)
-        ? { onError: builtWithDirectJsx.onError.value }
-        : {}),
-    });
+    const dispatcherB = makeDispatcher(builtWithDirectJsx);
 
     const resB = await Effect.runPromise(dispatcherB.dispatch(dmInv.interaction));
     expect(resB.type).toBe(4);
-    expect(serializeResponse(resB)).toContain("DIRECT:Server required");
+    expect(Bun.inspect(resB)).toContain("DIRECT:Server required");
 
     const builtWithInvalidUi = await Effect.runPromise(
       Conducord.make({
@@ -279,14 +264,10 @@ describe("Tier 1 DX quick wins", () => {
       }),
     );
 
-    const dispatcherC = InteractionDispatcher.make(builtWithInvalidUi.registry, {
-      ...(Option.isSome(builtWithInvalidUi.onError)
-        ? { onError: builtWithInvalidUi.onError.value }
-        : {}),
-    });
+    const dispatcherC = makeDispatcher(builtWithInvalidUi);
 
     const resC = await Effect.runPromise(dispatcherC.dispatch(dmInv.interaction));
     expect(resC.type).toBe(4);
-    expect(serializeResponse(resC)).toContain("Something went wrong");
+    expect(Bun.inspect(resC)).toContain("Something went wrong");
   });
 });

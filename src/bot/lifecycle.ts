@@ -374,6 +374,7 @@ const formatFallbackError = <E, R>(
       ),
     onSome: (formatter) => {
       const result = formatter(context);
+
       const effect = Effect.isEffect(result)
         ? Effect.flatMap(result, resolveErrorFormatterOutput)
         : resolveErrorFormatterOutput(result);
