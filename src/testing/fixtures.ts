@@ -218,9 +218,11 @@ export const TestFixtures = {
     commandName: string,
     target: ContextMenuTarget,
     base: NormalizedTestInvocationBase,
-  ): ApplicationCommandInteraction =>
-    decodeSlashOrMenuInteraction({
-      ...resolveBaseFields(base),
+  ): ApplicationCommandInteraction => {
+    const resolvedBase = resolveBaseFields(base);
+
+    return decodeSlashOrMenuInteraction({
+      ...resolvedBase,
       type: InteractionType.enums.ApplicationCommand,
       data: ContextMenuTarget.$match(target, {
         User: ({ targetId }) => ({
@@ -228,15 +230,53 @@ export const TestFixtures = {
           name: commandName,
           type: ApplicationCommandType.enums.User,
           target_id: targetId,
+          resolved: {
+            users: {
+              [targetId]: {
+                id: targetId,
+                username: "target",
+                discriminator: "0",
+                global_name: null,
+                avatar: null,
+              },
+            },
+          },
         }),
         Message: ({ targetId }) => ({
           id: defaults.commandId,
           name: commandName,
           type: ApplicationCommandType.enums.Message,
           target_id: targetId,
+          resolved: {
+            messages: {
+              [targetId]: {
+                id: targetId,
+                channel_id: resolvedBase.channel_id,
+                author: {
+                  id: resolvedBase.member?.user.id ?? resolvedBase.user?.id ?? defaults.userId,
+                  username: "author",
+                  discriminator: "0",
+                  global_name: null,
+                  avatar: null,
+                },
+                content: "",
+                timestamp: "2026-01-01T00:00:00.000Z",
+                edited_timestamp: null,
+                tts: false,
+                mention_everyone: false,
+                mentions: [],
+                mention_roles: [],
+                attachments: [],
+                embeds: [],
+                pinned: false,
+                type: 0,
+              },
+            },
+          },
         }),
       }),
-    }),
+    });
+  },
 
   buildAutocompleteInteraction: (
     commandName: string,

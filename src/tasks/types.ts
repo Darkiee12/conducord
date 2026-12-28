@@ -1,5 +1,9 @@
 import { Brand, Data, type Duration, type Effect, type Option, type Schema } from "effect";
-import type { TaskExecutionError, TaskPayloadEncodeError } from "./errors.ts";
+import type {
+  TaskExecutionError,
+  TaskPayloadDecodeError,
+  TaskPayloadEncodeError,
+} from "./errors.ts";
 
 export type TaskJobId = Brand.Branded<string, "TaskJobId">;
 
@@ -99,13 +103,50 @@ export type TaskPayloadArgs<A> = [A] extends [undefined] ? readonly [] : readonl
 
 export const TaskTypeId: unique symbol = Symbol.for("conducord/tasks/Task");
 
+export const TaskSpecTypeId: unique symbol = Symbol.for("conducord/tasks/TaskSpec");
+
+export interface TaskEnqueueContract<Name extends string = string, A = undefined, I = undefined> {
+  readonly name: Name;
+  readonly schema: Option.Option<Schema.Codec<A, I, never, never>>;
+  readonly schedule: Option.Option<TaskSchedule>;
+  readonly retry: Option.Option<TaskRetryPolicy>;
+  readonly concurrency: Option.Option<number>;
+  readonly encodeArgs: (
+    args: TaskPayloadArgs<A>,
+  ) => Effect.Effect<Option.Option<string>, TaskPayloadEncodeError>;
+  readonly decodePayload: (
+    rawPayload: Option.Option<string>,
+    jobId: TaskJobId,
+  ) => Effect.Effect<A, TaskPayloadDecodeError>;
+}
+
+export interface TaskSpec<
+  Name extends string = string,
+  A = undefined,
+  I = undefined,
+> extends TaskEnqueueContract<Name, A, I> {
+  readonly [TaskSpecTypeId]: {
+    readonly payload?: (value: A) => void;
+    readonly encoded?: (value: I) => void;
+  };
+  readonly kind: "TaskSpec";
+}
+
+export interface AnyTaskSpec {
+  readonly kind: "TaskSpec" | "Task";
+  readonly name: string;
+  readonly schedule: Option.Option<TaskSchedule>;
+  readonly retry: Option.Option<TaskRetryPolicy>;
+  readonly concurrency: Option.Option<number>;
+}
+
 export interface TaskDefinition<
   Name extends string = string,
   A = undefined,
   I = undefined,
   E = never,
   R = never,
-> {
+> extends TaskEnqueueContract<Name, A, I> {
   readonly [TaskTypeId]: {
     readonly payload?: (value: A) => void;
     readonly encoded?: (value: I) => void;
@@ -113,16 +154,8 @@ export interface TaskDefinition<
     readonly requires?: () => R;
   };
   readonly kind: "Task";
-  readonly name: Name;
-  readonly schema: Option.Option<Schema.Codec<A, I, never, never>>;
-  readonly schedule: Option.Option<TaskSchedule>;
-  readonly retry: Option.Option<TaskRetryPolicy>;
-  readonly concurrency: Option.Option<number>;
   readonly prepare: Option.Option<(ctx: TaskContext<A>) => Effect.Effect<boolean, E, R>>;
   readonly execute: (ctx: TaskContext<A>) => Effect.Effect<void, E, R>;
-  readonly encodeArgs: (
-    args: TaskPayloadArgs<A>,
-  ) => Effect.Effect<Option.Option<string>, TaskPayloadEncodeError>;
   readonly executeRaw: (
     rawPayload: Option.Option<string>,
     meta: TaskAttemptMeta,

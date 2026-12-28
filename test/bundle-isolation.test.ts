@@ -55,6 +55,20 @@ describe("bundle isolation guardrails", () => {
     }
   });
 
+  it("keeps dist/tasks/*.js (excluding drivers/bullmq.js) free of effecord/gateway and node:* imports", async () => {
+    const tasksDir = join(DIST_DIR, "tasks");
+    const files = (await readdir(tasksDir)).filter((name) => name.endsWith(".js"));
+
+    expect(files.length).toBeGreaterThan(0);
+
+    const sources = await Promise.all(files.map((file) => readFile(join(tasksDir, file), "utf8")));
+
+    for (const source of sources) {
+      expect(source).not.toMatch(/from\s+["']effecord\/gateway/);
+      expect(source).not.toMatch(/from\s+["']node:/);
+    }
+  });
+
   it("keeps dist/prefix decoupled from #ui/* and ../ui/*", async () => {
     const prefixDir = join(DIST_DIR, "prefix");
     const files = (await readdir(prefixDir)).filter((name) => name.endsWith(".js"));

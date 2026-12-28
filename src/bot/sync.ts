@@ -73,7 +73,7 @@ const runCommandSync = (
 
 export const CommandSync = {
   syncGlobal: <E, RouteR, AppR, AppE, HttpR, HttpE>(
-    app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+    app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
     options: SyncGlobalOptions = {},
   ): Effect.Effect<CommandSyncResult, CommandSyncError | CommandSyncEmptyError, DiscordRest> =>
     runCommandSync(
@@ -85,7 +85,7 @@ export const CommandSync = {
     ),
 
   syncGuild: <E, RouteR, AppR, AppE, HttpR, HttpE>(
-    app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+    app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
     guildId: GuildId,
     options: SyncGuildOptions = {},
   ): Effect.Effect<CommandSyncResult, CommandSyncError | CommandSyncEmptyError, DiscordRest> => {

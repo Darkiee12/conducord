@@ -167,7 +167,7 @@ function callWebHandler<Provided = never>(
 }
 
 const buildAppHttpLayer = <E, RouteR, AppR, AppE, HttpR, HttpE>(
-  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
   rpcPath: HttpRouter.PathInput,
   strict: boolean | undefined,
 ) => {
@@ -205,7 +205,7 @@ function fromApp<
   SchedE = unknown,
   HE = never,
 >(
-  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
   options: HttpEdgeFromAppBaseOptions<
     Env,
     AppR,
@@ -233,7 +233,7 @@ function fromApp<
   SchedE = unknown,
   HE = never,
 >(
-  app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE>,
+  app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE, never, unknown>,
   options: HttpEdgeFromAppBaseOptions<
     Env,
     AppR,
@@ -434,7 +434,7 @@ function httpFromApp<
   HttpE = never,
   HE = never,
 >(
-  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
   options: HttpEdgeHttpFromAppOptions<HE, AppR> = {},
 ): HttpEdgeHandler {
   const rpcPath: HttpRouter.PathInput = options.rpcPath ?? "/api/rpc";

@@ -1,5 +1,6 @@
 import { type Context, Effect, Layer, ManagedRuntime, Option, Predicate } from "effect";
 import type { HttpRouter } from "effect/http";
+import type { DiscordRest } from "effecord/rest";
 import {
   WebFetchHandler,
   type InteractionCodec,
@@ -70,10 +71,13 @@ export interface ConducordApp<
   AppE = never,
   HttpR = never,
   HttpE = never,
+  RuntimeOut = never,
+  RuntimeE = never,
 > {
   readonly kind: "ConducordApp";
   readonly registry: RouteRegistry<E, RouteR>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
+  readonly runtimeLayer: Layer.Layer<RuntimeOut, RuntimeE, AppR | DiscordRest>;
   readonly onError: Option.Option<ErrorFormatter<E, RouteR>>;
   readonly defaultAllowedMentions: AllowedMentionsPolicy;
   readonly validateUi: boolean;
@@ -359,6 +363,23 @@ type ValidatePlugins<Plugins extends ReadonlyArray<unknown>, AppR> = [
   ? ValidatePluginLayerOrder<Plugins, AppR>
   : ConducordTypeError<"All entries in plugins must be PluginDefinition values created with Plugin.make">;
 
+const isNoPluginsOptions = <AppR, Plugins extends ReadonlyArray<AnyPlugin>, RuntimeE>(
+  options:
+    | {
+        readonly plugins?: undefined;
+        readonly runtimeLayer?: Layer.Layer<never, RuntimeE, AppR | DiscordRest> | undefined;
+      }
+    | {
+        readonly plugins: Plugins;
+        readonly runtimeLayer?:
+          | Layer.Layer<never, RuntimeE, AppR | PluginProvides<Plugins[number]> | DiscordRest>
+          | undefined;
+      },
+): options is {
+  readonly plugins?: undefined;
+  readonly runtimeLayer?: Layer.Layer<never, RuntimeE, AppR | DiscordRest> | undefined;
+} => options.plugins === undefined;
+
 function makeConducord<
   AppR,
   AppE,
@@ -373,10 +394,19 @@ function makeConducord<
   RawR = never,
   DaemonE = never,
   DaemonR = never,
+  RuntimeOut = never,
+  RuntimeE = never,
 >(options: {
   readonly routes: Routes;
   readonly plugins?: Plugins & ValidatePlugins<NoInfer<Plugins>, NoInfer<AppR>>;
   readonly appLayer: Layer.Layer<AppR, AppE, never>;
+  readonly runtimeLayer?:
+    | Layer.Layer<
+        RuntimeOut,
+        RuntimeE,
+        NoInfer<AppR> | PluginProvides<ValidPluginElements<NoInfer<Plugins>>> | DiscordRest
+      >
+    | undefined;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
   readonly ingressInterceptors?: ReadonlyArray<IngressInterceptor<IngressR>>;
   readonly rpcGroup?: PluginRpcGroup;
@@ -421,7 +451,9 @@ function makeConducord<
     AppR | PluginProvides<ValidPluginElements<Plugins>>,
     AppE | PluginLayerE<ValidPluginElements<Plugins>>,
     PluginHttpR<ValidPluginElements<Plugins>> | RawR,
-    PluginHttpE<ValidPluginElements<Plugins>> | RawE
+    PluginHttpE<ValidPluginElements<Plugins>> | RawE,
+    RuntimeOut,
+    RuntimeE
   >,
   [Plugins] extends [readonly []]
     ? RouteCollisionError | CommandHierarchyError
@@ -444,24 +476,37 @@ function makeConducord<
   RawR = never,
   DaemonE = never,
   DaemonR = never,
->(options: {
-  readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
-  readonly plugins?: Plugins;
-  readonly appLayer: Layer.Layer<AppR, AppE, never>;
-  readonly middleware?: Mws;
-  readonly ingressInterceptors?: ReadonlyArray<IngressInterceptor<IngressR>>;
-  readonly rpcGroup?: PluginRpcGroup;
-  readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
-  readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
-  readonly daemons?: ReadonlyArray<PluginDaemon<DaemonE, DaemonR>>;
-  readonly commandDefaults?: CommandDefaults;
-  readonly defaultAllowedMentions?: AllowedMentionsPolicy;
-  readonly validateUi?: boolean;
-  readonly onError?: ErrorFormatter<
-    E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
-    ErrR
-  >;
-}): Effect.Effect<
+  RuntimeE = never,
+>(
+  options: {
+    readonly routes: ReadonlyArray<AnyBotRoute<E, RouteR, RouteAckR, RouteAutoR>>;
+    readonly appLayer: Layer.Layer<AppR, AppE, never>;
+    readonly middleware?: Mws;
+    readonly ingressInterceptors?: ReadonlyArray<IngressInterceptor<IngressR>>;
+    readonly rpcGroup?: PluginRpcGroup;
+    readonly rpcGroups?: ReadonlyArray<PluginRpcGroup>;
+    readonly rawRoutes?: ReadonlyArray<HttpRouter.Route<RawE, RawR>>;
+    readonly daemons?: ReadonlyArray<PluginDaemon<DaemonE, DaemonR>>;
+    readonly commandDefaults?: CommandDefaults;
+    readonly defaultAllowedMentions?: AllowedMentionsPolicy;
+    readonly validateUi?: boolean;
+    readonly onError?: ErrorFormatter<
+      E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
+      ErrR
+    >;
+  } & (
+    | {
+        readonly plugins?: undefined;
+        readonly runtimeLayer?: Layer.Layer<never, RuntimeE, AppR | DiscordRest> | undefined;
+      }
+    | {
+        readonly plugins: Plugins;
+        readonly runtimeLayer?:
+          | Layer.Layer<never, RuntimeE, AppR | PluginProvides<Plugins[number]> | DiscordRest>
+          | undefined;
+      }
+  ),
+): Effect.Effect<
   | ConducordApp<
       E | MiddlewareInputError<Mws>,
       | Exclude<RouteR, MiddlewareInputProvides<Mws>>
@@ -474,7 +519,9 @@ function makeConducord<
       AppR,
       AppE,
       RawR,
-      RawE
+      RawE,
+      never,
+      RuntimeE
     >
   | ConducordApp<
       E | PluginRouteE<Plugins[number]> | PluginMwE<Plugins[number]> | MiddlewareInputError<Mws>,
@@ -500,7 +547,9 @@ function makeConducord<
       AppR | PluginProvides<Plugins[number]>,
       AppE | PluginLayerE<Plugins[number]>,
       PluginHttpR<Plugins[number]> | RawR,
-      PluginHttpE<Plugins[number]> | RawE
+      PluginHttpE<Plugins[number]> | RawE,
+      never,
+      RuntimeE
     >,
   RouteCollisionError | CommandHierarchyError | PluginCollisionError
 > {
@@ -558,7 +607,7 @@ function makeConducord<
       }
     });
 
-  if (Predicate.isUndefined(options.plugins)) {
+  if (isNoPluginsOptions(options)) {
     const registryEffect = Predicate.isNotUndefined(options.middleware)
       ? Predicate.isNotUndefined(options.commandDefaults)
         ? buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes, {
@@ -574,6 +623,9 @@ function makeConducord<
           })
         : buildRouteRegistry<typeof options.routes, MwE, MwR, Mws>(options.routes);
 
+    const runtimeLayer: Layer.Layer<never, RuntimeE, AppR | DiscordRest> =
+      options.runtimeLayer ?? Layer.empty;
+
     return Effect.gen(function* () {
       yield* registerTopLevelHttp(new Set<string>(), new Set<string>());
       const registry = yield* registryEffect;
@@ -582,6 +634,7 @@ function makeConducord<
         kind: "ConducordApp" as const,
         registry,
         appLayer: options.appLayer,
+        runtimeLayer,
         onError: Option.fromUndefinedOr(options.onError),
         defaultAllowedMentions,
         validateUi,
@@ -689,6 +742,7 @@ function makeConducord<
       kind: "ConducordApp" as const,
       registry,
       appLayer,
+      runtimeLayer: options.runtimeLayer ?? Layer.empty,
       onError: Option.fromUndefinedOr(options.onError),
       defaultAllowedMentions,
       validateUi,
@@ -797,7 +851,7 @@ export function makeDiscordWorkerFetch<
   ReqE = never,
   SchedE = unknown,
 >(
-  app: ConducordApp<E, RouteR, AppR, AppE, unknown, unknown>,
+  app: ConducordApp<E, RouteR, AppR, AppE, unknown, unknown, never, unknown>,
   options: WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
     readonly memoMap?: Layer.MemoMap;
   } & WorkerRequestProvisionOption<Env, AppR, RouteR, ReqR, ReqE>,
@@ -811,7 +865,7 @@ export function makeDiscordWorkerFetch<
   ReqE = never,
   SchedE = unknown,
 >(
-  app: ConducordApp<E, AppR, AppR, AppE, unknown, unknown>,
+  app: ConducordApp<E, AppR, AppR, AppE, unknown, unknown, never, unknown>,
   options: WorkerHandlerBaseOptions<Env, AppR, SchedE> & {
     readonly memoMap?: Layer.MemoMap;
     readonly requestLayer?:
@@ -934,7 +988,7 @@ function makeWorkerHandler<
   ReqE = never,
   SchedE = unknown,
 >(
-  app: ConducordApp<E, RouteR, AppR, AppE, unknown, unknown>,
+  app: ConducordApp<E, RouteR, AppR, AppE, unknown, unknown, never, unknown>,
   options: WorkerHandlerBaseOptions<Env, AppR, SchedE> &
     WorkerRequestProvisionOption<Env, AppR, RouteR, ReqR, ReqE>,
 ): WorkerHandlerExport<Env> {

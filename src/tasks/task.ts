@@ -10,11 +10,35 @@ import {
   type TaskContext,
   type TaskDefinition,
   TaskExecutionOutcome,
+  type TaskJobId,
   type TaskPayloadArgs,
   type TaskRetryPolicy,
   type TaskSchedule,
+  type TaskSpec,
+  TaskSpecTypeId,
   TaskTypeId,
 } from "./types.ts";
+
+export interface VoidTaskSpecOptions<Name extends string> {
+  readonly name: Name;
+  readonly schema?: undefined;
+  readonly schedule?: TaskSchedule | undefined;
+  readonly retry?: TaskRetryPolicy | undefined;
+  readonly concurrency?: number | undefined;
+}
+
+export interface SchemaTaskSpecOptions<Name extends string, A, I> {
+  readonly name: Name;
+  readonly schema: Schema.Codec<A, I, never, never>;
+  readonly schedule?: undefined;
+  readonly retry?: TaskRetryPolicy | undefined;
+  readonly concurrency?: number | undefined;
+}
+
+export interface TaskHandlerOptions<A, PrepE = never, PrepR = never, ExecE = never, ExecR = never> {
+  readonly prepare?: ((ctx: TaskContext<A>) => Effect.Effect<boolean, PrepE, PrepR>) | undefined;
+  readonly execute: (ctx: TaskContext<A>) => Effect.Effect<void, ExecE, ExecR>;
+}
 
 export interface VoidTaskMakeOptions<
   Name extends string,
@@ -22,17 +46,8 @@ export interface VoidTaskMakeOptions<
   PrepR = never,
   ExecE = never,
   ExecR = never,
-> {
-  readonly name: Name;
-  readonly schema?: undefined;
-  readonly schedule?: TaskSchedule | undefined;
-  readonly retry?: TaskRetryPolicy | undefined;
-  readonly concurrency?: number | undefined;
-  readonly prepare?:
-    | ((ctx: TaskContext<undefined>) => Effect.Effect<boolean, PrepE, PrepR>)
-    | undefined;
-  readonly execute: (ctx: TaskContext<undefined>) => Effect.Effect<void, ExecE, ExecR>;
-}
+>
+  extends VoidTaskSpecOptions<Name>, TaskHandlerOptions<undefined, PrepE, PrepR, ExecE, ExecR> {}
 
 export interface SchemaTaskMakeOptions<
   Name extends string,
@@ -42,15 +57,8 @@ export interface SchemaTaskMakeOptions<
   PrepR = never,
   ExecE = never,
   ExecR = never,
-> {
-  readonly name: Name;
-  readonly schema: Schema.Codec<A, I, never, never>;
-  readonly schedule?: undefined;
-  readonly retry?: TaskRetryPolicy | undefined;
-  readonly concurrency?: number | undefined;
-  readonly prepare?: ((ctx: TaskContext<A>) => Effect.Effect<boolean, PrepE, PrepR>) | undefined;
-  readonly execute: (ctx: TaskContext<A>) => Effect.Effect<void, ExecE, ExecR>;
-}
+>
+  extends SchemaTaskSpecOptions<Name, A, I>, TaskHandlerOptions<A, PrepE, PrepR, ExecE, ExecR> {}
 
 const mapHandlerCause = <E>(
   taskName: string,
@@ -66,84 +74,26 @@ const mapHandlerCause = <E>(
     }),
   );
 
-const buildVoidTask = <
-  const Name extends string,
-  PrepE = never,
-  PrepR = never,
-  ExecE = never,
-  ExecR = never,
->(
-  options: VoidTaskMakeOptions<Name, PrepE, PrepR, ExecE, ExecR>,
-): TaskDefinition<Name, undefined, undefined, PrepE | ExecE, PrepR | ExecR> => {
-  const scheduleOption = Option.fromUndefinedOr(options.schedule);
-  const retryOption = Option.fromUndefinedOr(options.retry);
-  const concurrencyOption = Option.fromUndefinedOr(options.concurrency);
-  const prepareOption = Option.fromUndefinedOr(options.prepare);
+const buildVoidTaskSpec = <const Name extends string>(
+  options: VoidTaskSpecOptions<Name>,
+): TaskSpec<Name, undefined, undefined> => ({
+  [TaskSpecTypeId]: {},
+  kind: "TaskSpec",
+  name: options.name,
+  schema: Option.none(),
+  schedule: Option.fromUndefinedOr(options.schedule),
+  retry: Option.fromUndefinedOr(options.retry),
+  concurrency: Option.fromUndefinedOr(options.concurrency),
+  encodeArgs: (_args: TaskPayloadArgs<undefined>) => Effect.succeedNone,
+  decodePayload: (_rawPayload: Option.Option<string>, _jobId: TaskJobId) => Effect.undefined,
+});
 
-  const encodeArgs = (
-    _args: TaskPayloadArgs<undefined>,
-  ): Effect.Effect<Option.Option<string>, TaskPayloadEncodeError> => Effect.succeedNone;
-
-  const executeRaw = (
-    _rawPayload: Option.Option<string>,
-    meta: TaskAttemptMeta,
-  ): Effect.Effect<TaskExecutionOutcome, TaskExecutionError, PrepR | ExecR> =>
-    Effect.gen(function* () {
-      const ctx: TaskContext<undefined> = {
-        taskName: options.name,
-        jobId: meta.jobId,
-        attempt: meta.attempt,
-        attemptId: meta.attemptId,
-        scheduledAt: meta.scheduledAt,
-        startedAt: meta.startedAt,
-        data: undefined,
-      };
-
-      if (Option.isSome(prepareOption)) {
-        const shouldRun = yield* prepareOption.value(ctx);
-
-        if (!shouldRun) {
-          return TaskExecutionOutcome.Skipped({ reason: "prepare returned false" });
-        }
-      }
-
-      yield* options.execute(ctx);
-
-      return TaskExecutionOutcome.Executed({ attempt: meta.attempt });
-    }).pipe(Effect.catchCause((cause) => mapHandlerCause(options.name, meta, cause)));
-
-  return {
-    [TaskTypeId]: {},
-    kind: "Task",
-    name: options.name,
-    schema: Option.none(),
-    schedule: scheduleOption,
-    retry: retryOption,
-    concurrency: concurrencyOption,
-    prepare: prepareOption,
-    execute: options.execute,
-    encodeArgs,
-    executeRaw,
-  };
-};
-
-const buildSchemaTask = <
-  const Name extends string,
-  A,
-  I,
-  PrepE = never,
-  PrepR = never,
-  ExecE = never,
-  ExecR = never,
->(
-  options: SchemaTaskMakeOptions<Name, A, I, PrepE, PrepR, ExecE, ExecR>,
-): TaskDefinition<Name, A, I, PrepE | ExecE, PrepR | ExecR> => {
+const buildSchemaTaskSpec = <const Name extends string, A, I>(
+  options: SchemaTaskSpecOptions<Name, A, I>,
+): TaskSpec<Name, A, I> => {
   const jsonCodec = Schema.fromJsonString(options.schema);
   const encodeJson = Schema.encodeEffect(jsonCodec);
   const decodeJson = Schema.decodeEffect(jsonCodec);
-  const retryOption = Option.fromUndefinedOr(options.retry);
-  const concurrencyOption = Option.fromUndefinedOr(options.concurrency);
-  const prepareOption = Option.fromUndefinedOr(options.prepare);
 
   const encodeArgs = (
     args: TaskPayloadArgs<A>,
@@ -171,32 +121,104 @@ const buildSchemaTask = <
     );
   };
 
+  const decodePayload = (
+    rawPayload: Option.Option<string>,
+    jobId: TaskJobId,
+  ): Effect.Effect<A, TaskPayloadDecodeError> => {
+    if (Option.isNone(rawPayload)) {
+      return Effect.fail(
+        new TaskPayloadDecodeError({
+          taskName: options.name,
+          jobId,
+          reason: "Missing required JSON payload for schema-validated task",
+        }),
+      );
+    }
+
+    return decodeJson(rawPayload.value).pipe(
+      Effect.mapError(
+        (error) =>
+          new TaskPayloadDecodeError({
+            taskName: options.name,
+            jobId,
+            reason: error.message,
+          }),
+      ),
+    );
+  };
+
+  return {
+    [TaskSpecTypeId]: {},
+    kind: "TaskSpec",
+    name: options.name,
+    schema: Option.some(options.schema),
+    schedule: Option.none(),
+    retry: Option.fromUndefinedOr(options.retry),
+    concurrency: Option.fromUndefinedOr(options.concurrency),
+    encodeArgs,
+    decodePayload,
+  };
+};
+
+const isSchemaSpecOptions = <Name extends string, A, I>(
+  options: VoidTaskSpecOptions<Name> | SchemaTaskSpecOptions<Name, A, I>,
+): options is SchemaTaskSpecOptions<Name, A, I> => Predicate.isNotUndefined(options.schema);
+
+function createTaskSpec<const Name extends string>(
+  options: VoidTaskSpecOptions<Name>,
+): TaskSpec<Name, undefined, undefined>;
+function createTaskSpec<const Name extends string, A, I>(
+  options: SchemaTaskSpecOptions<Name, A, I>,
+): TaskSpec<Name, A, I>;
+function createTaskSpec<const Name extends string, A, I>(
+  options: VoidTaskSpecOptions<Name> | SchemaTaskSpecOptions<Name, A, I>,
+): TaskSpec<Name, undefined, undefined> | TaskSpec<Name, A, I> {
+  return isSchemaSpecOptions(options) ? buildSchemaTaskSpec(options) : buildVoidTaskSpec(options);
+}
+
+const runTaskBody = <A, PrepE, PrepR, ExecE, ExecR>(
+  prepareOption: Option.Option<(ctx: TaskContext<A>) => Effect.Effect<boolean, PrepE, PrepR>>,
+  execute: (ctx: TaskContext<A>) => Effect.Effect<void, ExecE, ExecR>,
+  ctx: TaskContext<A>,
+  meta: TaskAttemptMeta,
+): Effect.Effect<TaskExecutionOutcome, PrepE | ExecE, PrepR | ExecR> =>
+  Effect.gen(function* () {
+    if (Option.isSome(prepareOption)) {
+      const shouldRun = yield* prepareOption.value(ctx);
+
+      if (!shouldRun) {
+        return TaskExecutionOutcome.Skipped({ reason: "prepare returned false" });
+      }
+    }
+
+    yield* execute(ctx);
+
+    return TaskExecutionOutcome.Executed({ attempt: meta.attempt });
+  });
+
+const createTaskHandler = <
+  Name extends string,
+  A,
+  I,
+  PrepE = never,
+  PrepR = never,
+  ExecE = never,
+  ExecR = never,
+>(
+  spec: TaskSpec<Name, A, I>,
+  options: TaskHandlerOptions<A, PrepE, PrepR, ExecE, ExecR>,
+): TaskDefinition<Name, A, I, PrepE | ExecE, PrepR | ExecR> => {
+  const prepareOption = Option.fromUndefinedOr(options.prepare);
+
   const executeRaw = (
     rawPayload: Option.Option<string>,
     meta: TaskAttemptMeta,
   ): Effect.Effect<TaskExecutionOutcome, TaskExecutionError, PrepR | ExecR> =>
     Effect.gen(function* () {
-      if (Option.isNone(rawPayload)) {
-        return yield* new TaskPayloadDecodeError({
-          taskName: options.name,
-          jobId: meta.jobId,
-          reason: "Missing required JSON payload for schema-validated task",
-        });
-      }
-
-      const decoded = yield* decodeJson(rawPayload.value).pipe(
-        Effect.mapError(
-          (error) =>
-            new TaskPayloadDecodeError({
-              taskName: options.name,
-              jobId: meta.jobId,
-              reason: error.message,
-            }),
-        ),
-      );
+      const decoded = yield* spec.decodePayload(rawPayload, meta.jobId);
 
       const ctx: TaskContext<A> = {
-        taskName: options.name,
+        taskName: spec.name,
         jobId: meta.jobId,
         attempt: meta.attempt,
         attemptId: meta.attemptId,
@@ -205,46 +227,26 @@ const buildSchemaTask = <
         data: decoded,
       };
 
-      const runBody = Effect.gen(function* () {
-        if (Option.isSome(prepareOption)) {
-          const shouldRun = yield* prepareOption.value(ctx);
-
-          if (!shouldRun) {
-            return TaskExecutionOutcome.Skipped({ reason: "prepare returned false" });
-          }
-        }
-
-        yield* options.execute(ctx);
-
-        return TaskExecutionOutcome.Executed({ attempt: meta.attempt });
-      });
-
-      return yield* runBody.pipe(
-        Effect.catchCause((cause) => mapHandlerCause(options.name, meta, cause)),
+      return yield* runTaskBody(prepareOption, options.execute, ctx, meta).pipe(
+        Effect.catchCause((cause) => mapHandlerCause(spec.name, meta, cause)),
       );
     });
 
   return {
     [TaskTypeId]: {},
     kind: "Task",
-    name: options.name,
-    schema: Option.some(options.schema),
-    schedule: Option.none(),
-    retry: retryOption,
-    concurrency: concurrencyOption,
+    name: spec.name,
+    schema: spec.schema,
+    schedule: spec.schedule,
+    retry: spec.retry,
+    concurrency: spec.concurrency,
     prepare: prepareOption,
     execute: options.execute,
-    encodeArgs,
+    encodeArgs: spec.encodeArgs,
+    decodePayload: spec.decodePayload,
     executeRaw,
   };
 };
-
-const isSchemaOptions = <Name extends string, A, I, PrepE, PrepR, ExecE, ExecR>(
-  options:
-    | VoidTaskMakeOptions<Name, PrepE, PrepR, ExecE, ExecR>
-    | SchemaTaskMakeOptions<Name, A, I, PrepE, PrepR, ExecE, ExecR>,
-): options is SchemaTaskMakeOptions<Name, A, I, PrepE, PrepR, ExecE, ExecR> =>
-  Predicate.isNotUndefined(options.schema);
 
 function createTask<
   const Name extends string,
@@ -281,9 +283,15 @@ function createTask<
 ):
   | TaskDefinition<Name, undefined, undefined, PrepE | ExecE, PrepR | ExecR>
   | TaskDefinition<Name, A, I, PrepE | ExecE, PrepR | ExecR> {
-  return isSchemaOptions(options) ? buildSchemaTask(options) : buildVoidTask(options);
+  if (isSchemaSpecOptions(options)) {
+    return createTaskHandler(buildSchemaTaskSpec(options), options);
+  }
+
+  return createTaskHandler(buildVoidTaskSpec(options), options);
 }
 
 export const Task = {
+  spec: createTaskSpec,
+  handler: createTaskHandler,
   make: createTask,
 } as const;

@@ -12,6 +12,7 @@ import { ComponentType } from "effecord/model/message";
 import { RoleId } from "effecord/model/role";
 import {
   Conducord,
+  GuardError,
   Guards,
   InitialResponder,
   InteractionDispatcher,
@@ -924,5 +925,351 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
     await run(makeButtonInteraction(submitBtn));
     expect(submitCount).toBe(1);
     expect(paramErrors).toContain("DraftExpired");
+  });
+
+  it("enforces leaf middleware and opens both 1-5 param modals and 6+ param wizards through selectAction", async () => {
+    const { map, layer } = makeInMemoryDraftStoreLayer();
+    let allow = false;
+    let middlewareCalls = 0;
+
+    const gateMiddleware = Middleware.make<never, GuardError, never>({
+      name: "select-gate",
+      phase: "pre-ack",
+      run: (_ctx, next) =>
+        Effect.suspend(() => {
+          middlewareCalls += 1;
+
+          if (!allow) {
+            return Effect.fail(
+              new GuardError({
+                code: "RATE_LIMITED",
+                message: "BLOCKED_BY_MW",
+                retryAfterMs: Option.none(),
+              }),
+            );
+          }
+
+          return Effect.void;
+        }).pipe(Effect.andThen(next)),
+    });
+
+    const tree = CommandTree.root("sel", {
+      description: "Select flow",
+      children: [
+        CommandTree.branch("ops", {
+          description: "Operations",
+          paramMode: "modal",
+          children: [
+            CommandTree.leaf("short", {
+              description: "One param action",
+              middleware: [gateMiddleware],
+              params: [TreeParam.string("note", { description: "Note", required: true })],
+              handler: () =>
+                Effect.gen(function* () {
+                  const responder = yield* InitialResponder;
+
+                  yield* responder.reply("short-ok");
+                }),
+            }),
+            CommandTree.leaf("long", {
+              description: "Six param wizard",
+              params: [
+                TreeParam.string("p1", { description: "P1", required: true }),
+                TreeParam.string("p2", { description: "P2" }),
+                TreeParam.string("p3", { description: "P3" }),
+                TreeParam.string("p4", { description: "P4" }),
+                TreeParam.string("p5", { description: "P5" }),
+                TreeParam.string("p6", { description: "P6", required: true }),
+              ],
+              handler: () =>
+                Effect.gen(function* () {
+                  const responder = yield* InitialResponder;
+
+                  yield* responder.reply("long-ok");
+                }),
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const plugin = CommandTreePlugin.make({ trees: [tree] });
+
+    const app = await Effect.runPromise(
+      Conducord.make({ routes: [], appLayer: Layer.empty, plugins: [plugin] }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
+
+    const run = (ix: Interaction) =>
+      Effect.runPromise(dispatcher.dispatch(ix).pipe(Effect.provide(layer)));
+
+    const menuResp = await run(makeSubcommandSlash("sel", "ops"));
+    expect(menuResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+    const selectId =
+      menuResp.type === InteractionCallbackType.enums.ChannelMessageWithSource
+        ? findFirstSelectCustomId(menuResp.data.components)
+        : undefined;
+
+    expect(selectId).toBeDefined();
+
+    if (selectId === undefined) {
+      throw new Error("Expected select customId");
+    }
+
+    const blockedResp = await run(makeSelectInteraction(selectId, ["0"]));
+    expect(middlewareCalls).toBe(1);
+    expect(blockedResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+    allow = true;
+
+    const modalResp = await run(makeSelectInteraction(selectId, ["0"]));
+    expect(middlewareCalls).toBe(2);
+    expect(modalResp.type).toBe(InteractionCallbackType.enums.Modal);
+
+    const wizardResp = await run(makeSelectInteraction(selectId, ["1"]));
+    expect(wizardResp.type).toBe(InteractionCallbackType.enums.UpdateMessage);
+    expect(map.size).toBe(1);
+  });
+
+  it("clears attachments via Clear file and deletes draft via Cancel wizard buttons", async () => {
+    const { map, layer } = makeInMemoryDraftStoreLayer();
+
+    const tree = CommandTree.root("wizc", {
+      description: "Wizard clear and cancel",
+      children: [
+        CommandTree.branch("form", {
+          description: "Form",
+          paramMode: "modal",
+          children: [
+            CommandTree.leaf("apply", {
+              description: "Apply",
+              params: [
+                TreeParam.string("f1", { description: "F1", required: true }),
+                TreeParam.attachment("resume", { description: "Resume", required: true }),
+                TreeParam.string("f3", { description: "F3" }),
+                TreeParam.string("f4", { description: "F4" }),
+                TreeParam.string("f5", { description: "F5" }),
+                TreeParam.string("f6", { description: "F6", required: true }),
+              ],
+              handler: () =>
+                Effect.gen(function* () {
+                  const responder = yield* InitialResponder;
+
+                  yield* responder.reply("done");
+                }),
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const plugin = CommandTreePlugin.make({ trees: [tree] });
+
+    const app = await Effect.runPromise(
+      Conducord.make({ routes: [], appLayer: Layer.empty, plugins: [plugin] }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
+
+    const run = (ix: Interaction) =>
+      Effect.runPromise(dispatcher.dispatch(ix).pipe(Effect.provide(layer)));
+
+    const cardResp = await run(
+      makeSubcommandSlash("wizc", "form", [{ name: "action", type: 3, value: "apply" }]),
+    );
+
+    const buttons =
+      cardResp.type === InteractionCallbackType.enums.ChannelMessageWithSource
+        ? collectButtonCustomIds(cardResp.data.components)
+        : [];
+
+    const openPage0 = buttons.find((id) => id.includes(":open:0"));
+    const cancelBtn = buttons.find((id) => id.endsWith(":cancel"));
+
+    if (openPage0 === undefined || cancelBtn === undefined) {
+      throw new Error("Expected open:0 and cancel buttons");
+    }
+
+    const modal0 = await run(makeButtonInteraction(openPage0));
+
+    const modal0Id =
+      modal0.type === InteractionCallbackType.enums.Modal ? modal0.data.customId : "";
+
+    const afterUpload = await run(
+      makeModalSubmitInteraction(
+        modal0Id,
+        [
+          {
+            type: ComponentType.enums.Label,
+            component: { type: ComponentType.enums.TextInput, custom_id: "f1", value: "Bob" },
+          },
+          {
+            type: ComponentType.enums.Label,
+            component: {
+              type: ComponentType.enums.FileUpload,
+              custom_id: "resume",
+              values: ["700000000000000101"],
+            },
+          },
+          {
+            type: ComponentType.enums.Label,
+            component: { type: ComponentType.enums.TextInput, custom_id: "f3", value: "" },
+          },
+          {
+            type: ComponentType.enums.Label,
+            component: { type: ComponentType.enums.TextInput, custom_id: "f4", value: "" },
+          },
+          {
+            type: ComponentType.enums.Label,
+            component: { type: ComponentType.enums.TextInput, custom_id: "f5", value: "" },
+          },
+        ],
+        {
+          withMessage: true,
+          attachments: {
+            "700000000000000101": {
+              id: "700000000000000101",
+              filename: "bob-cv.pdf",
+              size: 2048,
+              url: "https://cdn.discordapp.com/attachments/1/2/bob-cv.pdf",
+              proxy_url: "https://media.discordapp.net/attachments/1/2/bob-cv.pdf",
+              content_type: "application/pdf",
+            },
+          },
+        },
+      ),
+    );
+
+    const buttonsAfterUpload =
+      afterUpload.type === InteractionCallbackType.enums.UpdateMessage
+        ? collectButtonCustomIds(afterUpload.data?.components)
+        : [];
+
+    const clearBtn = buttonsAfterUpload.find((id) => id.includes(":clear:resume"));
+    expect(clearBtn).toBeDefined();
+
+    if (clearBtn === undefined) {
+      throw new Error("Expected clear:resume button");
+    }
+
+    const afterClear = await run(makeButtonInteraction(clearBtn));
+    expect(afterClear.type).toBe(InteractionCallbackType.enums.UpdateMessage);
+
+    const draftAfterClear = Array.from(map.values())[0];
+    expect(draftAfterClear?.attachments["resume"]).toBeUndefined();
+    expect(draftAfterClear?.fields["resume"]).toBeUndefined();
+
+    const buttonsAfterClear =
+      afterClear.type === InteractionCallbackType.enums.UpdateMessage
+        ? collectButtonCustomIds(afterClear.data?.components)
+        : [];
+
+    expect(buttonsAfterClear.some((id) => id.includes(":clear:resume"))).toBe(false);
+
+    const afterCancel = await run(makeButtonInteraction(cancelBtn));
+    expect(afterCancel.type).toBe(InteractionCallbackType.enums.UpdateMessage);
+    expect(map.size).toBe(0);
+  });
+
+  it("dispatches UnknownAction for malformed, unknown-leaf, and out-of-bounds wizard custom IDs", async () => {
+    const { layer } = makeInMemoryDraftStoreLayer();
+    const errorTags: Array<string> = [];
+
+    const tree = CommandTree.root("wize", {
+      description: "Wizard boundary errors",
+      children: [
+        CommandTree.branch("form", {
+          description: "Form",
+          paramMode: "modal",
+          onParamError: (err) => {
+            errorTags.push(err._tag);
+
+            return Effect.succeed({ content: `ERR:${err._tag}`, ephemeral: true });
+          },
+          children: [
+            CommandTree.leaf("apply", {
+              description: "Apply",
+              params: [
+                TreeParam.string("f1", { description: "F1", required: true }),
+                TreeParam.string("f2", { description: "F2" }),
+                TreeParam.string("f3", { description: "F3" }),
+                TreeParam.string("f4", { description: "F4" }),
+                TreeParam.string("f5", { description: "F5" }),
+                TreeParam.string("f6", { description: "F6", required: true }),
+              ],
+              handler: () =>
+                Effect.gen(function* () {
+                  const responder = yield* InitialResponder;
+
+                  yield* responder.reply("ok");
+                }),
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const plugin = CommandTreePlugin.make({ trees: [tree] });
+
+    const app = await Effect.runPromise(
+      Conducord.make({ routes: [], appLayer: Layer.empty, plugins: [plugin] }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
+
+    const run = (ix: Interaction) =>
+      Effect.runPromise(dispatcher.dispatch(ix).pipe(Effect.provide(layer)));
+
+    const cardResp = await run(
+      makeSubcommandSlash("wize", "form", [{ name: "action", type: 3, value: "apply" }]),
+    );
+
+    const buttons =
+      cardResp.type === InteractionCallbackType.enums.ChannelMessageWithSource
+        ? collectButtonCustomIds(cardResp.data.components)
+        : [];
+
+    const openPage0 = buttons.find((id) => id.includes(":open:0"));
+
+    if (openPage0 === undefined) {
+      throw new Error("Expected open:0 button");
+    }
+
+    const modal0 = await run(makeButtonInteraction(openPage0));
+
+    const modal0Id =
+      modal0.type === InteractionCallbackType.enums.Modal ? modal0.data.customId : "";
+
+    const btnParts = openPage0.split(":");
+    const modalParts = modal0Id.split(":");
+
+    const nanPageBtn = [...btnParts.slice(0, 6), "NaN"].join(":");
+    const oobPageBtn = [...btnParts.slice(0, 6), "99"].join(":");
+    const unknownOpBtn = [...btnParts.slice(0, 5), "bogus"].join(":");
+    const unknownLeafBtn = [btnParts[0], btnParts[1], "999", ...btnParts.slice(3)].join(":");
+
+    const unknownLeafModal = [modalParts[0], modalParts[1], "999", ...modalParts.slice(3)].join(
+      ":",
+    );
+
+    const oobPageModal = [...modalParts.slice(0, 5), "99"].join(":");
+
+    await run(makeButtonInteraction(nanPageBtn));
+    await run(makeButtonInteraction(oobPageBtn));
+    await run(makeButtonInteraction(unknownOpBtn));
+    await run(makeButtonInteraction(unknownLeafBtn));
+    await run(makeModalSubmitInteraction(unknownLeafModal, [], { withMessage: true }));
+    await run(makeModalSubmitInteraction(oobPageModal, [], { withMessage: true }));
+
+    expect(errorTags).toEqual([
+      "UnknownAction",
+      "UnknownAction",
+      "UnknownAction",
+      "UnknownAction",
+      "UnknownAction",
+      "UnknownAction",
+    ]);
   });
 });

@@ -45,7 +45,7 @@ export interface HmrClientOptions {
   readonly shardState?: DiscordClientLayerOptions["shardState"];
 }
 
-type AnyHmrApp = ConducordApp<never, never, never, Error, unknown, unknown>;
+type AnyHmrApp = ConducordApp<never, never, never, Error, unknown, unknown, never, unknown>;
 
 export interface HmrLoadedEntry {
   readonly app: AnyHmrApp;

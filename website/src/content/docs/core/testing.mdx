@@ -106,6 +106,61 @@ expect(Option.isSome(result.value)).toBe(true);
 
 `result.value` is an Effect `Option.Option<A>` (`Option.some(value)` when `nextEffect` runs, `Option.none()` when a middleware short-circuits without calling `next`). Both single middlewares and ordered `MiddlewareStack`s propagate their provided services into `nextEffect` at compile time.
 
+## End-to-End Command & Action Harness (`TestCommand` & `TestAction`)
+
+Beyond unit-testing individual middlewares, `TestCommand` and `TestAction` run full Conducord routes end-to-end through `RouteRegistry` and `InteractionDispatcher` — including options decoding, middleware, `ackPolicy`, deferred Phase 2 followups, modal validation, and `onError` — and return a `CapturedInteractionResult`:
+
+```ts
+import { describe, expect, it } from "bun:test";
+import { Effect, Exit } from "effect";
+import { TestAction, TestCommand } from "conducord/testing";
+import { confirmButton, deferredCommand, failingCommand, searchCommand } from "./routes";
+
+describe("end-to-end route tests", () => {
+  it("captures deferred ACK, edits, followups, and deleteReply", async () => {
+    const res = await Effect.runPromise(
+      TestCommand.execute(deferredCommand, {
+        options: { note: "hello" },
+        layer: myServiceTestLayer,
+      }),
+    );
+
+    expect(res.ackPolicy).toBe("DeferEphemeral");
+    expect(res.edits.length).toBe(1);
+    expect(res.followups.length).toBe(1);
+    expect(res.deletedReply).toBe(true);
+    expect(res.outcome).toBe("succeeded");
+  });
+
+  it("propagates raw Cause when propagateErrors: true", async () => {
+    const exit = await Effect.runPromiseExit(
+      TestCommand.execute(failingCommand, { propagateErrors: true }),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+  });
+
+  it("executes autocomplete and returns sanitized choices", async () => {
+    const choices = await Effect.runPromise(
+      TestCommand.autocomplete(searchCommand, {
+        focusedOptionName: "query",
+        focusedOptionValue: "effect",
+      }),
+    );
+    expect(choices[0]?.value).toBe("effect");
+  });
+
+  it("executes Action.button / Action.select / Action.modal via customId", async () => {
+    const res = await Effect.runPromise(
+      TestAction.execute(confirmButton, { params: ["abc123"] }),
+    );
+    expect(res.ackPolicy).toBe("DeferUpdate");
+    expect(res.outcome).toBe("succeeded");
+  });
+});
+```
+
+`CapturedInteractionResult` exposes `{ ack, ackPolicy, edits, followups, deletedReply, modal, outcome }` where `outcome` is `"succeeded" | "guard_denied" | "rate_limited" | "failed"`. By default, handler errors are caught and formatted through `onError` (mirroring production); pass `propagateErrors: true` to re-fail with the raw Effect `Cause`.
+
 ## Low-Level Fixtures (`TestFixtures` & `ContextMenuTarget`)
 
 When you need raw decoded `effecord` interaction models directly, use the `TestFixtures` namespace and the `ContextMenuTarget` `Data.TaggedEnum` (`ContextMenuTarget.User({ targetId })` / `ContextMenuTarget.Message({ targetId })`).

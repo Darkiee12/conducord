@@ -152,7 +152,7 @@ const validateGuildSyncConfig = (
 type SyncedCommands = CommandSyncResult["commands"];
 
 const syncGuildWithSnapshot = (
-  app: ConducordApp<never, never, never, Error, unknown, unknown>,
+  app: ConducordApp<never, never, never, Error, unknown, unknown, never, unknown>,
   config: ValidatedGuildSyncConfig,
   lastSyncedRef: Ref.Ref<Option.Option<SyncedCommands>>,
   renderer: CliRendererService,
@@ -377,7 +377,8 @@ export const runDev = (
           const onAppLoaded = Option.match(validatedSyncConfig, {
             onNone: () => undefined,
             onSome:
-              (syncCfg) => (app: ConducordApp<never, never, never, Error, unknown, unknown>) =>
+              (syncCfg) =>
+              (app: ConducordApp<never, never, never, Error, unknown, unknown, never, unknown>) =>
                 syncGuildWithSnapshot(app, syncCfg, lastSyncedRef, renderer),
           });
 

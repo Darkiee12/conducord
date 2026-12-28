@@ -67,6 +67,36 @@ export default Action.modal({
 });
 ```
 
+### Schema-Validated Modal Text Fields (`ModalField.text`)
+
+Use `ModalField.text({ schema })` with an Effect `Schema` to decode and validate modal text inputs automatically before your handler runs:
+
+```ts
+import { Effect, Option, Schema } from "effect";
+import { Action, DeferredResponder, ModalField } from "conducord";
+
+const PositiveInt = Schema.FiniteFromString.pipe(Schema.check(Schema.isInt(), Schema.isGreaterThan(0)));
+
+export default Action.modal({
+  fields: {
+    amount: ModalField.text({ schema: PositiveInt }),
+    note: ModalField.text({ required: false, schema: Schema.Trim.pipe(Schema.check(Schema.isMinLength(3))) }),
+  },
+  handler: ({ fields }) =>
+    Effect.gen(function* () {
+      const deferred = yield* DeferredResponder;
+      // fields.amount is `number`, fields.note is `Option.Option<string>`
+      const suffix = Option.getOrElse(fields.note, () => "none");
+      yield* deferred.editReply(`Amount: ${String(fields.amount)} (note: ${suffix})`);
+    }),
+});
+```
+
+- **Required schema fields**: Empty or invalid submissions fail with `ModalFieldDecodeError` (which includes the field name and schema issue, and routes through `onError`).
+- **Optional schema fields** (`required: false`): Empty or missing submissions bypass the schema and resolve to `Option.none()`; non-empty invalid submissions fail with `ModalFieldDecodeError`.
+
+All `Action.*` builders also support `routeMeta` and scoped `onError` (with `context.fallback()`).
+
 ## `ActionLinks` & Action IDs
 
 When you place actions under `src/routes/bot/actions/`, `conducord generate` emits `src/conducord.actions.gen.ts` with a typed `ActionLinks` tree matching your folder structure. Both zero-parameter (`ActionLinks.hello()`) and parameterized (`ActionLinks.confirm(guildId, page)`) links return their branded `CustomId` synchronously (no `yield*`) and automatically run the route's `Schema` codecs (including `SnowflakeBase62`) once `Action.bindPath` binds the route at startup:

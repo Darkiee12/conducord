@@ -56,11 +56,44 @@ const app = Conducord.make({
 });
 ```
 
+### Per-Group & Leaf `onError` with Fallthrough
+
+In addition to app-wide `onError` on `Conducord.make`, you can attach scoped `onError` formatters directly to `Command.*`, `Action.*`, `CommandGroup.meta`/`make`, and `SubcommandGroup.meta`/`make`.
+
+When an interaction fails, Conducord walks formatters inner-to-outer:
+
+1. **Leaf** (`Command.*` or `Action.*`)
+2. **`SubcommandGroup`**
+3. **`CommandGroup`**
+4. **App `onError`** (`Conducord.make`)
+5. **Built-in default** (`GuardError`, `ModalFieldDecodeError`, or `Reference: <traceId>`)
+
+Return `context.fallback()` from any scoped formatter to delegate unhandled errors to the next outer formatter in the chain:
+
+```ts
+import { Cause } from "effect";
+import { CommandGroup } from "conducord";
+
+export const billingGroup = CommandGroup.meta({
+  description: "Billing commands",
+  onError: (ctx) => {
+    const failure = Cause.findErrorOption(ctx.cause);
+    if (failure._tag === "Some" && failure.value._tag === "QuotaExceededError") {
+      return { content: "Your server has reached its plan limit.", ephemeral: true };
+    }
+    return ctx.fallback();
+  },
+});
+```
+
+Scoped `onError` formatters can return Effects and require services (`ErrR`), which propagate cleanly into the route and app `R` channel.
+
 ### Built-In Typed Errors
 
 | Error | Cause |
 | --- | --- |
 | `GuardError` | Denied by `Guards.*` or `conducord/rate-limit` (logged at `Debug`, defaults to ephemeral reply) |
+| `ModalFieldDecodeError` | `ModalField.text({ schema })` failed Schema decoding on modal submit |
 | `StaleInteractionError` | Interaction token expired (> 3s before ACK or > 15m before followup) |
 | `AckPolicyViolationError` | Handler attempted an invalid ACK transition |
 | `UiValidationError` | JSX tree violated Discord component limits at runtime |

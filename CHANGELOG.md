@@ -4,6 +4,33 @@ All notable changes to `conducord` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Deep Command Trees (`conducord/command-tree`)**:
+  - Added edge-safe `conducord/command-tree` subpath (`CommandTree.root`, `CommandTree.group`, `CommandTree.branch`, `CommandTree.leaf`, `CommandTreePlugin.make`) for arbitrarily structured command hierarchies beyond Discord's 3-level subcommand cap.
+  - Added 2-argument `(name, config)` `TreeParam.*` (`string`, `integer`, `number`, `boolean`, `user`, `role`, `channel`, `mentionable`, `choices`, `color`, `attachment`) and `TreeShared.*` builders, `VisibilityGuard` filtering, and `TreeParamError` (`UnknownAction`, `MissingRequired`, `InvalidValue`, `OutOfRange`, `InvalidLength`, `InvalidChoice`, `DraftExpired`) with customizable `onParamError`.
+  - Added `"positional"`, `"autocomplete"`, and `"modal"` branch modes: stateless 1–5 parameter Modal V2 forms, 6+ parameter multi-modal wizards backed by `CommandTreeDraftStore` / `CommandTreeDraftStoreFromCacheLayer`, `fastPath`, `renderMenu`, and `invokerOnly` protection.
+- **Producer-Only Task Specs (`conducord/tasks`)**:
+  - Added `Task.spec` (shared name + `Schema` payload contract), `Task.handler` (worker implementation bound to a spec), `TaskProducer` (`enqueue`, `scheduleOnce`, `scheduleDelay`, `scheduleCron`, `cancel`), and `TasksPlugin.producer` so edge Workers can enqueue/schedule background jobs without importing worker handlers or `BullMQ`.
+  - `TasksPlugin.make` now provides both `TaskScheduler` and `TaskProducer`.
+- **Route Metadata, Scoped `onError`, and `runtimeLayer` (`conducord`)**:
+  - Added typed `RouteMeta` (`RouteMeta.key`, `RouteMeta.entry`), `routeMeta` on `Command.*` / `CommandGroup.*` / `SubcommandGroup.*` with shallow outer-to-inner merge, and `Invocation.meta` / `Invocation.metaOrElse` accessors for declarative middleware policies.
+  - Added per-group and per-leaf `onError` handlers with `ctx.fallback()` fallthrough (`leaf -> SubcommandGroup -> CommandGroup -> app -> built-in default`).
+  - Added `runtimeLayer` on `Conducord.make` for Gateway/daemon-only services (provided in `BotRunner.make` on the shared `memoMap` and ignored by `HttpEdge`, `WorkerHandler`, and `CommandSync`).
+- **Zero-Gateway Command & Action Test Harness (`conducord/testing`)**:
+  - Added `TestCommand.execute`, `TestCommand.autocomplete`, and `TestAction.execute` (including modal field simulation) returning typed `TestHarnessResult` with zero Gateway or `node:*` imports.
+- **Schema-Decoded Modal Fields (`conducord`)**:
+  - Added `ModalField.schema` and `ModalField.schemaOptional` for validating and decoding modal submissions directly with Effect v4 `Schema`.
+
+### Changed
+
+- **Effecord `^0.4.2` Upgrade**:
+  - Upgraded `effecord` dependency and CLI scaffold templates to `^0.4.2`.
+- **Documentation, `llms.txt` & Agent Skill Sync**:
+  - Added `website/src/content/docs/core/command-tree.mdx`, updated Starlight guides (`tasks`, `commands`, `middleware`, `events`, `runtimes`, `actions`, `testing`, `responders`), `llms.txt`, `README.md`, and `.agents/skills/conducord/*`, verified by zero-context blind doc audits.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added

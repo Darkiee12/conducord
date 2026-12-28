@@ -64,7 +64,18 @@ import {
   type SlashOptionMap,
 } from "#bot/invocation";
 import { runMiddlewareChain, type AnyMiddleware } from "#bot/middleware";
-import type { SlashOptionError } from "#bot/options";
+import {
+  EMPTY_ERROR_FORMATTER_CHAIN,
+  ERROR_FORMATTER_FALLBACK,
+  isErrorFormatterFallback,
+  type ErrorFormatter,
+  type ErrorFormatterContext,
+  type ErrorFormatterFallback,
+  type ErrorFormatterResult,
+  type LifecycleError,
+  type StoredErrorFormatter,
+} from "#bot/error-formatter";
+import type { RouteMetaMap } from "#bot/route-meta";
 import type { AutocompleteInvocationValue, CommandTrigger } from "#bot/command";
 import type { AckPolicy, AllResponders } from "#bot/primitives";
 import {
@@ -87,10 +98,10 @@ import { decodeCustomIdSync } from "#custom-id/codec";
 import {
   AckPolicyViolationError,
   type GuardError,
+  type ModalFieldDecodeError,
   ResponderError,
   RouteNotFoundError,
   StaleInteractionError,
-  type CustomIdDecodeError,
 } from "#errors";
 import {
   CurrentTelemetryRun,
@@ -107,28 +118,13 @@ import {
 } from "#observability";
 import type { RouteRegistry } from "#registry";
 
-export type LifecycleError =
-  | RouteNotFoundError
-  | CustomIdDecodeError
-  | AckPolicyViolationError
-  | ResponderError
-  | SlashOptionError
-  | StaleInteractionError
-  | MissingCommandTargetError;
-
-export interface ErrorFormatterContext<E = never> {
-  readonly cause: Cause.Cause<E | LifecycleError>;
-  readonly traceId: Option.Option<string>;
-  readonly interaction: Interaction;
-  readonly routeKey: Option.Option<string>;
-  readonly invocation: Option.Option<Invocation>;
-  readonly locale: Option.Option<string>;
-  readonly guildLocale: Option.Option<string>;
-}
-
-export type ErrorFormatter<E = never, R = never> = (
-  context: ErrorFormatterContext<E>,
-) => FollowupEditInput | Effect.Effect<FollowupEditInput, never, R>;
+export type {
+  ErrorFormatter,
+  ErrorFormatterContext,
+  ErrorFormatterFallback,
+  ErrorFormatterResult,
+  LifecycleError,
+};
 
 export type InitialResponsePayload = CreateInteractionResponseBody | MultipartInteractionResponse;
 
@@ -340,6 +336,20 @@ const extractGuardError = <E>(cause: Cause.Cause<E>): Option.Option<GuardError> 
   return Option.filter(errOption, isGuardErrorValue);
 };
 
+const isModalFieldDecodeErrorValue = (value: unknown): value is ModalFieldDecodeError =>
+  Predicate.isTagged(value, "ModalFieldDecodeError");
+
+const extractModalFieldDecodeError = <E>(
+  cause: Cause.Cause<E>,
+): Option.Option<ModalFieldDecodeError> => {
+  const errOption = Cause.findErrorOption(cause);
+
+  return Option.filter(errOption, isModalFieldDecodeErrorValue);
+};
+
+const formatModalFieldDecodeDefaultMessage = (error: ModalFieldDecodeError): string =>
+  `Invalid value for "${error.field}": ${error.reason}`;
+
 const formatGuardDefaultMessage = (error: GuardError): string =>
   Option.match(error.retryAfterMs, {
     onNone: () => error.message,
@@ -349,23 +359,41 @@ const formatGuardDefaultMessage = (error: GuardError): string =>
 const guardOutcomeFor = (error: GuardError): "rate_limited" | "guard_denied" =>
   error.code === "RATE_LIMITED" ? "rate_limited" : "guard_denied";
 
-const formatFallbackError = <E, R>(
-  onError: Option.Option<ErrorFormatter<E, R>>,
-  context: ErrorFormatterContext<E>,
-): Effect.Effect<FollowupEditInput, never, R> =>
-  Option.match(onError, {
+const builtInDefaultFallbackError = <E>(context: ErrorFormatterContext<E>): FollowupEditInput =>
+  Option.match(extractGuardError(context.cause), {
+    onSome: formatGuardDefaultMessage,
     onNone: () =>
-      Effect.succeed(
-        Option.match(extractGuardError(context.cause), {
-          onSome: formatGuardDefaultMessage,
-          onNone: () => defaultErrorFormatter(context.traceId),
-        }),
-      ),
-    onSome: (formatter) => {
-      const result = formatter(context);
+      Option.match(extractModalFieldDecodeError(context.cause), {
+        onSome: formatModalFieldDecodeDefaultMessage,
+        onNone: () => defaultErrorFormatter(context.traceId),
+      }),
+  });
 
-      return Effect.isEffect(result) ? result : Effect.succeed(result);
-    },
+const formatFallbackError = <E, RouteR, ErrR>(
+  routeChain: ReadonlyArray<StoredErrorFormatter<RouteR>>,
+  onError: Option.Option<ErrorFormatter<E, ErrR>>,
+  context: ErrorFormatterContext<E>,
+): Effect.Effect<FollowupEditInput, never, RouteR | ErrR> =>
+  Effect.gen(function* () {
+    for (const formatter of routeChain) {
+      const raw = formatter.format(context);
+      const resolved: ErrorFormatterResult = Effect.isEffect(raw) ? yield* raw : raw;
+
+      if (!isErrorFormatterFallback(resolved)) {
+        return resolved;
+      }
+    }
+
+    if (Option.isSome(onError)) {
+      const raw = onError.value(context);
+      const resolved: ErrorFormatterResult = Effect.isEffect(raw) ? yield* raw : raw;
+
+      if (!isErrorFormatterFallback(resolved)) {
+        return resolved;
+      }
+    }
+
+    return builtInDefaultFallbackError(context);
   });
 
 const toEphemeralResponsePayload = (
@@ -657,9 +685,10 @@ const buildCommandInvocation = (
   interaction: ApplicationCommandInteraction,
   routeKey: string,
   subcommandPath: ExtractedSubcommandPath,
+  routeMeta?: RouteMetaMap,
 ): Effect.Effect<Invocation, MissingCommandTargetError> => {
   const data = interaction.data;
-  const installMeta = invocationInstallMetadata(interaction);
+  const installMeta = invocationInstallMetadata(interaction, routeMeta);
 
   if (data.type === ApplicationCommandType.enums.User) {
     const key = String(data.targetId);
@@ -1205,6 +1234,7 @@ interface ResolvedRouteExecution<E, R> {
   readonly trigger: string;
   readonly allowUpdate: boolean;
   readonly invocation: Invocation;
+  readonly onErrorChain: ReadonlyArray<StoredErrorFormatter<R>>;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, R>;
   readonly execute: (
@@ -1295,12 +1325,18 @@ const resolveInteractionRoute = <E, R>(
           if (Option.isSome(matchedLeaf)) {
             const leaf = matchedLeaf.value;
 
-            return buildCommandInvocation(cmdInteraction, leaf.routeKey, subcommandPath).pipe(
+            return buildCommandInvocation(
+              cmdInteraction,
+              leaf.routeKey,
+              subcommandPath,
+              leaf.routeMeta,
+            ).pipe(
               Effect.map((invocation) => ({
                 routeKey: leaf.routeKey,
                 trigger,
                 allowUpdate: false,
                 invocation,
+                onErrorChain: leaf.onErrorChain,
                 preAckMiddleware: leaf.preAckMiddleware,
                 resolveAckPolicy: leaf.resolveAckPolicy,
                 execute: (responders) => leaf.execute(invocation, responders),
@@ -1327,12 +1363,18 @@ const resolveInteractionRoute = <E, R>(
         const route = matched.value;
         const routeKey = `${trigger}:${name}`;
 
-        return buildCommandInvocation(cmdInteraction, routeKey, subcommandPath).pipe(
+        return buildCommandInvocation(
+          cmdInteraction,
+          routeKey,
+          subcommandPath,
+          route.routeMeta,
+        ).pipe(
           Effect.map((invocation) => ({
             routeKey,
             trigger,
             allowUpdate: false,
             invocation,
+            onErrorChain: route.onErrorChain,
             preAckMiddleware: route.preAckMiddleware,
             resolveAckPolicy: route.resolveAckPolicy,
             execute: (responders) => route.execute(invocation, responders),
@@ -1349,16 +1391,22 @@ const resolveInteractionRoute = <E, R>(
       const route = matched.value;
       const routeKey = `${trigger}:${name}`;
 
-      return buildCommandInvocation(cmdInteraction, routeKey, {
-        subcommandGroup: Option.none(),
-        subcommand: Option.none(),
-        leafOptions: Option.none(),
-      }).pipe(
+      return buildCommandInvocation(
+        cmdInteraction,
+        routeKey,
+        {
+          subcommandGroup: Option.none(),
+          subcommand: Option.none(),
+          leafOptions: Option.none(),
+        },
+        route.routeMeta,
+      ).pipe(
         Effect.map((invocation) => ({
           routeKey,
           trigger,
           allowUpdate: false,
           invocation,
+          onErrorChain: route.onErrorChain,
           preAckMiddleware: route.preAckMiddleware,
           resolveAckPolicy: route.resolveAckPolicy,
           execute: (responders) => route.execute(invocation, responders),
@@ -1397,7 +1445,7 @@ const resolveInteractionRoute = <E, R>(
       const invocation = Invocation.ComponentInvocation({
         interaction: compInteraction,
         routeKey: decoded.routeKey,
-        ...invocationInstallMetadata(compInteraction),
+        ...invocationInstallMetadata(compInteraction, route.routeMeta),
         customId: rawCustomId,
         rawParams: decoded.params,
       });
@@ -1407,6 +1455,7 @@ const resolveInteractionRoute = <E, R>(
         trigger: "component",
         allowUpdate: true,
         invocation,
+        onErrorChain: route.onErrorChain,
         preAckMiddleware: route.preAckMiddleware,
         resolveAckPolicy: route.resolveAckPolicy,
         execute: (responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>) =>
@@ -1446,7 +1495,7 @@ const resolveInteractionRoute = <E, R>(
       const invocation = Invocation.ModalInvocation({
         interaction: modalInteraction,
         routeKey: decoded.routeKey,
-        ...invocationInstallMetadata(modalInteraction),
+        ...invocationInstallMetadata(modalInteraction, route.routeMeta),
         customId: rawCustomId,
         rawParams: decoded.params,
       });
@@ -1456,6 +1505,7 @@ const resolveInteractionRoute = <E, R>(
         trigger: "modal",
         allowUpdate: Predicate.isNotUndefined(modalInteraction.message),
         invocation,
+        onErrorChain: route.onErrorChain,
         preAckMiddleware: route.preAckMiddleware,
         resolveAckPolicy: route.resolveAckPolicy,
         execute: (responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>) =>
@@ -1540,6 +1590,7 @@ const sanitizeAutocompleteChoices = (
 
 interface ResolvedAutocompleteRoute<E, R> {
   readonly routeKey: string;
+  readonly routeMeta: RouteMetaMap;
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly executeAutocomplete: (
     invocation: AutocompleteInvocationValue,
@@ -1558,6 +1609,7 @@ const resolveAutocompleteRoute = <E, R>(
         (leaf) =>
           Option.map(leaf.executeAutocomplete, (executeAutocomplete) => ({
             routeKey: leaf.routeKey,
+            routeMeta: leaf.routeMeta,
             autocompleteMiddleware: leaf.autocompleteMiddleware,
             executeAutocomplete,
           })),
@@ -1568,6 +1620,7 @@ const resolveAutocompleteRoute = <E, R>(
   return Option.flatMap(registry.findCommand("slash", commandName), (route) =>
     Option.map(route.executeAutocomplete, (executeAutocomplete) => ({
       routeKey: `slash:${commandName}`,
+      routeMeta: route.routeMeta,
       autocompleteMiddleware: route.autocompleteMiddleware,
       executeAutocomplete,
     })),
@@ -1839,7 +1892,7 @@ const dispatchAutocomplete = <E, R>(
       routeKey: route.routeKey,
       focusedOptionName: focused.name,
       focusedOptionValue: focused.value,
-      ...invocationInstallMetadata(interaction),
+      ...invocationInstallMetadata(interaction, route.routeMeta),
       options: slashOptions,
     });
 
@@ -1997,15 +2050,20 @@ export const InteractionDispatcher = {
 
               const { locale, guildLocale } = invocationInstallMetadata(interaction);
 
-              const fallbackMessage = yield* formatFallbackError(onError, {
-                cause,
-                traceId,
-                interaction,
-                routeKey: Option.none(),
-                invocation: Option.none(),
-                locale,
-                guildLocale,
-              });
+              const fallbackMessage = yield* formatFallbackError(
+                EMPTY_ERROR_FORMATTER_CHAIN,
+                onError,
+                {
+                  cause,
+                  traceId,
+                  interaction,
+                  routeKey: Option.none(),
+                  invocation: Option.none(),
+                  locale,
+                  guildLocale,
+                  fallback: () => ERROR_FORMATTER_FALLBACK,
+                },
+              );
 
               return {
                 _tag: "Fallback" as const,
@@ -2132,7 +2190,7 @@ export const InteractionDispatcher = {
                 yield* Effect.logError("Immediate interaction handler failed", cause);
               }
 
-              const fallbackMessage = yield* formatFallbackError(onError, {
+              const fallbackMessage = yield* formatFallbackError(resolved.onErrorChain, onError, {
                 cause,
                 traceId,
                 interaction,
@@ -2140,6 +2198,7 @@ export const InteractionDispatcher = {
                 invocation: Option.some(resolved.invocation),
                 locale: resolved.invocation.locale,
                 guildLocale: resolved.invocation.guildLocale,
+                fallback: () => ERROR_FORMATTER_FALLBACK,
               });
 
               return Option.some(
@@ -2285,7 +2344,7 @@ export const InteractionDispatcher = {
                   yield* Effect.logError("Deferred interaction handler failed", cause);
                 }
 
-                const fallbackMessage = yield* formatFallbackError(onError, {
+                const fallbackMessage = yield* formatFallbackError(resolved.onErrorChain, onError, {
                   cause,
                   traceId,
                   interaction,
@@ -2293,6 +2352,7 @@ export const InteractionDispatcher = {
                   invocation: Option.some(resolved.invocation),
                   locale: resolved.invocation.locale,
                   guildLocale: resolved.invocation.guildLocale,
+                  fallback: () => ERROR_FORMATTER_FALLBACK,
                 });
 
                 yield* deferredResponders.deferred
@@ -2391,15 +2451,20 @@ export const InteractionDispatcher = {
                   };
                 }
 
-                const fallbackMessage = yield* formatFallbackError(onError, {
-                  cause,
-                  traceId,
-                  interaction,
-                  routeKey: Option.none(),
-                  invocation: Option.none(),
-                  locale,
-                  guildLocale,
-                });
+                const fallbackMessage = yield* formatFallbackError(
+                  EMPTY_ERROR_FORMATTER_CHAIN,
+                  onError,
+                  {
+                    cause,
+                    traceId,
+                    interaction,
+                    routeKey: Option.none(),
+                    invocation: Option.none(),
+                    locale,
+                    guildLocale,
+                    fallback: () => ERROR_FORMATTER_FALLBACK,
+                  },
+                );
 
                 return {
                   _tag: "DefectFallback" as const,

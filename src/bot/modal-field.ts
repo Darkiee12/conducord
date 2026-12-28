@@ -1,4 +1,4 @@
-import { Effect, Option, Record as EffectRecord } from "effect";
+import { Effect, Option, Record as EffectRecord, Schema } from "effect";
 import type { ModalFields } from "effecord/interactions";
 import type { ChannelId } from "effecord/model/channel";
 import type { AttachmentId } from "effecord/model/message";
@@ -6,26 +6,45 @@ import type { RoleId } from "effecord/model/role";
 import type { Snowflake as SnowflakeSchema } from "effecord/model/snowflake";
 import type { UserId } from "effecord/model/user";
 import type { ModalFieldHandle, ModalFieldKind } from "#bot/ui-protocol";
-import { StaleInteractionError } from "#errors";
+import { ModalFieldDecodeError, StaleInteractionError } from "#errors";
+
+export const ModalFieldDescriptorTypeId: unique symbol = Symbol.for(
+  "conducord/ModalFieldDescriptor",
+);
 
 export interface ModalFieldOptions<Required extends boolean = boolean> {
-  readonly required?: Required;
+  readonly required?: Required | undefined;
 }
 
 export interface ModalFieldDescriptor<
   Kind extends ModalFieldKind = ModalFieldKind,
   Required extends boolean = boolean,
+  A = string,
 > {
+  readonly [ModalFieldDescriptorTypeId]?: {
+    readonly kind?: Kind;
+    readonly required?: Required;
+    readonly decoded?: () => A;
+  };
   readonly kind: Kind;
   readonly required: Required;
+  readonly schema?: Schema.Codec<A, string, never, never> | undefined;
+}
+
+export interface AnyModalFieldDescriptor {
+  readonly kind: ModalFieldKind;
+  readonly required: boolean;
+  readonly schema?: Schema.Codec<unknown, string, never, never> | undefined;
 }
 
 function makeDescriptor<Kind extends ModalFieldKind>(kind: Kind) {
-  function create(): ModalFieldDescriptor<Kind, true>;
-  function create<const Required extends boolean>(
+  function create(): ModalFieldDescriptor<Kind, true, string>;
+  function create<const Required extends boolean = true>(
     options: ModalFieldOptions<Required>,
-  ): ModalFieldDescriptor<Kind, Required>;
-  function create(options?: ModalFieldOptions<boolean>): ModalFieldDescriptor<Kind, boolean> {
+  ): ModalFieldDescriptor<Kind, Required, string>;
+  function create(
+    options?: ModalFieldOptions<boolean>,
+  ): ModalFieldDescriptor<Kind, boolean, string> {
     return {
       kind,
       required: options?.required ?? true,
@@ -35,8 +54,40 @@ function makeDescriptor<Kind extends ModalFieldKind>(kind: Kind) {
   return create;
 }
 
+function makeTextDescriptor() {
+  function create(): ModalFieldDescriptor<"text", true, string>;
+  function create<const Required extends boolean = true>(options: {
+    readonly required?: Required | undefined;
+    readonly schema?: undefined;
+  }): ModalFieldDescriptor<"text", Required, string>;
+  function create<A>(options: {
+    readonly required?: true | undefined;
+    readonly schema: Schema.Codec<A, string, never, never>;
+  }): ModalFieldDescriptor<"text", true, A>;
+  function create<A>(options: {
+    readonly required: false;
+    readonly schema: Schema.Codec<A, string, never, never>;
+  }): ModalFieldDescriptor<"text", false, A>;
+  function create<A, const Required extends boolean = true>(options: {
+    readonly required?: Required | undefined;
+    readonly schema: Schema.Codec<A, string, never, never>;
+  }): ModalFieldDescriptor<"text", Required, A>;
+  function create(options?: {
+    readonly required?: boolean | undefined;
+    readonly schema?: Schema.Codec<unknown, string, never, never> | undefined;
+  }): ModalFieldDescriptor<"text", boolean, unknown> {
+    return {
+      kind: "text",
+      required: options?.required ?? true,
+      schema: options?.schema,
+    };
+  }
+
+  return create;
+}
+
 export const ModalField = {
-  text: makeDescriptor("text"),
+  text: makeTextDescriptor(),
   stringSelect: makeDescriptor("stringSelect"),
   userSelect: makeDescriptor("userSelect"),
   roleSelect: makeDescriptor("roleSelect"),
@@ -49,36 +100,36 @@ export const ModalField = {
   colorPicker: makeDescriptor("colorPicker"),
 } as const;
 
-export type ModalFieldsRecord = Readonly<Record<string, ModalFieldDescriptor>>;
+export type ModalFieldsRecord = Readonly<Record<string, AnyModalFieldDescriptor>>;
 
 export type ModalFieldsInput = ReadonlyArray<string> | ModalFieldsRecord;
 
-export type ModalFieldValueFor<D extends ModalFieldDescriptor> =
-  D extends ModalFieldDescriptor<"text", infer Req>
+export type ModalFieldValueFor<D extends AnyModalFieldDescriptor> =
+  D extends ModalFieldDescriptor<"text", infer Req, infer A>
     ? Req extends false
-      ? Option.Option<string>
-      : string
-    : D extends ModalFieldDescriptor<"radio", infer Req>
+      ? Option.Option<A>
+      : A
+    : D extends ModalFieldDescriptor<"radio", infer Req, string>
       ? Req extends false
         ? Option.Option<string>
         : string
-      : D extends ModalFieldDescriptor<"stringSelect">
+      : D extends ModalFieldDescriptor<"stringSelect", boolean, string>
         ? ReadonlyArray<string>
-        : D extends ModalFieldDescriptor<"userSelect">
+        : D extends ModalFieldDescriptor<"userSelect", boolean, string>
           ? ReadonlyArray<UserId>
-          : D extends ModalFieldDescriptor<"roleSelect">
+          : D extends ModalFieldDescriptor<"roleSelect", boolean, string>
             ? ReadonlyArray<RoleId>
-            : D extends ModalFieldDescriptor<"channelSelect">
+            : D extends ModalFieldDescriptor<"channelSelect", boolean, string>
               ? ReadonlyArray<ChannelId>
-              : D extends ModalFieldDescriptor<"mentionableSelect">
+              : D extends ModalFieldDescriptor<"mentionableSelect", boolean, string>
                 ? ReadonlyArray<typeof SnowflakeSchema.Type>
-                : D extends ModalFieldDescriptor<"fileUpload">
+                : D extends ModalFieldDescriptor<"fileUpload", boolean, string>
                   ? ReadonlyArray<AttachmentId>
-                  : D extends ModalFieldDescriptor<"checkboxGroup">
+                  : D extends ModalFieldDescriptor<"checkboxGroup", boolean, string>
                     ? ReadonlyArray<string>
-                    : D extends ModalFieldDescriptor<"checkbox">
+                    : D extends ModalFieldDescriptor<"checkbox", boolean, string>
                       ? boolean
-                      : D extends ModalFieldDescriptor<"colorPicker", infer Req>
+                      : D extends ModalFieldDescriptor<"colorPicker", infer Req, string>
                         ? Req extends false
                           ? Option.Option<number>
                           : number
@@ -106,18 +157,6 @@ export type ModalFieldValues<Fields extends ModalFieldsInput> =
         }
       : never;
 
-type ModalFieldExtractedValue =
-  | string
-  | number
-  | boolean
-  | Option.Option<string | number>
-  | ReadonlyArray<string>
-  | ReadonlyArray<UserId>
-  | ReadonlyArray<RoleId>
-  | ReadonlyArray<ChannelId>
-  | ReadonlyArray<typeof SnowflakeSchema.Type>
-  | ReadonlyArray<AttachmentId>;
-
 const missingModalFieldError = (
   routeKey: string,
   key: string,
@@ -143,19 +182,45 @@ const extractCollectionField = <T>(
       required ? Effect.fail(missingModalFieldError(routeKey, key, kind)) : Effect.succeed([]),
   });
 
+const decodeTextValue = (
+  key: string,
+  val: string,
+  descriptor: AnyModalFieldDescriptor,
+  routeKey: string,
+): Effect.Effect<unknown, ModalFieldDecodeError> => {
+  if (!descriptor.required && val.length === 0) {
+    return Effect.succeedNone;
+  }
+
+  const schema = descriptor.schema;
+
+  if (schema === undefined) {
+    return Effect.succeed(descriptor.required ? val : Option.some(val));
+  }
+
+  return Schema.decodeEffect(schema)(val).pipe(
+    Effect.map((decoded) => (descriptor.required ? decoded : Option.some(decoded))),
+    Effect.mapError(
+      (issue) =>
+        new ModalFieldDecodeError({
+          field: key,
+          reason: issue.message,
+          routeKey,
+        }),
+    ),
+  );
+};
+
 const extractSingleModalField = (
   key: string,
-  descriptor: ModalFieldDescriptor,
+  descriptor: AnyModalFieldDescriptor,
   modalFields: ModalFields,
   routeKey: string,
-): Effect.Effect<ModalFieldExtractedValue, StaleInteractionError> => {
+): Effect.Effect<unknown, StaleInteractionError | ModalFieldDecodeError> => {
   switch (descriptor.kind) {
     case "text":
       return Option.match(modalFields.getText(key), {
-        onSome: (val) =>
-          descriptor.required
-            ? Effect.succeed(val)
-            : Effect.succeed(val.length > 0 ? Option.some(val) : Option.none()),
+        onSome: (val) => decodeTextValue(key, val, descriptor, routeKey),
         onNone: () =>
           descriptor.required
             ? Effect.fail(missingModalFieldError(routeKey, key, "text"))
@@ -267,17 +332,19 @@ export function extractDeclaredModalFields<const Fields extends ModalFieldsInput
   declared: Option.Option<Fields>,
   modalFields: ModalFields,
   routeKey: string,
-): Effect.Effect<ModalFieldValues<Fields>, StaleInteractionError>;
+): Effect.Effect<ModalFieldValues<Fields>, StaleInteractionError | ModalFieldDecodeError>;
 export function extractDeclaredModalFields(
   declared: Option.Option<ModalFieldsInput>,
   modalFields: ModalFields,
   routeKey: string,
-): Effect.Effect<Record<string, ModalFieldExtractedValue>, StaleInteractionError> {
+): Effect.Effect<object, StaleInteractionError | ModalFieldDecodeError> {
   return Option.match(declared, {
-    onNone: () => Effect.succeed(EffectRecord.empty<string, ModalFieldExtractedValue>()),
+    onNone: () => Effect.succeed(EffectRecord.empty<string, unknown>()),
     onSome: (fields) => {
-      const entries: ReadonlyArray<readonly [string, ModalFieldDescriptor]> = isFieldsArray(fields)
-        ? fields.map((key) => [key, { kind: "text", required: true }] as const)
+      const entries: ReadonlyArray<readonly [string, AnyModalFieldDescriptor]> = isFieldsArray(
+        fields,
+      )
+        ? fields.map((key) => [key, ModalField.text()] as const)
         : Object.entries(fields);
 
       return Effect.forEach(entries, ([key, descriptor]) =>

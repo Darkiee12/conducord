@@ -228,7 +228,7 @@
     "fmt": "oxfmt --write src test",
     "fmt:check": "oxfmt --check src test",
     "check": "bun run typecheck && bun run lint && bun run fmt:check",
-    "prepare": "[ -x ./node_modules/.bin/effect-tsgo ] && ./node_modules/.bin/effect-tsgo patch --typescript --oxlint || true",
+    "prepare": "([ -d .git ] && git config core.hooksPath .githooks || true) && ([ -x ./node_modules/.bin/effect-tsgo ] && ./node_modules/.bin/effect-tsgo patch --typescript --oxlint || true)",
     "validate": "bun run build && bun run check && bun test",
     "prepublishOnly": "bun run validate"
   },

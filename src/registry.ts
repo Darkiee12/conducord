@@ -42,6 +42,7 @@ import {
   CommandHierarchyError,
   RouteCollisionError,
   type CustomIdDecodeError,
+  type ModalFieldDecodeError,
   type StaleInteractionError,
 } from "#errors";
 
@@ -165,7 +166,7 @@ const wrapActionRoute = <E, R, AckR, MwE, MwR>(
         ? route.execute(invocation, rawParams, responders)
         : runMiddlewareChain<
             Invocation,
-            E | MwE | CustomIdDecodeError | StaleInteractionError,
+            E | MwE | CustomIdDecodeError | StaleInteractionError | ModalFieldDecodeError,
             R | MwR
           >(globalPostAck, invocation, route.execute(invocation, rawParams, responders)),
   };

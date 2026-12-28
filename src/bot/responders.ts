@@ -152,42 +152,39 @@ const serializeUiMessageForResponder = (
   node: UiSerializable,
   operation: string,
 ): Effect.Effect<SerializedUiPayload, UiValidationError> => {
-  const serializerOption = Option.fromUndefinedOr(node[UiSerializeSymbol]);
+  const serializer = node[UiSerializeSymbol];
 
-  const serializeEffect = Option.match(serializerOption, {
-    onSome: (serializer) =>
-      Option.match(Option.fromUndefinedOr(serializer.toMessageWith), {
-        onSome: (toMessageWith) =>
-          Effect.flatMap(ValidateUi, (validateUi) =>
+  let serializeEffect: Effect.Effect<SerializedUiPayload, UiValidationError>;
+
+  if (serializer !== undefined) {
+    const toMessageWith = serializer.toMessageWith;
+
+    serializeEffect =
+      toMessageWith !== undefined
+        ? Effect.flatMap(ValidateUi, (validateUi) =>
             validateUi ? serializer.toMessage : toMessageWith(SKIP_VALIDATION_OPTIONS),
-          ),
-        onNone: () => serializer.toMessage,
-      }),
-    onNone: () =>
-      Option.match(
-        Option.fromUndefinedOr(getDefaultUiSerializer()).pipe(
-          Option.filter((fallback) => fallback.isSupported(node)),
-        ),
-        {
-          onSome: (fallback) =>
-            Effect.flatMap(ValidateUi, (validateUi) =>
-              validateUi
-                ? fallback.toMessage(node)
-                : fallback.toMessage(node, SKIP_VALIDATION_OPTIONS),
-            ),
-          onNone: () =>
-            Effect.fail(
-              new UiValidationError({
-                code: "BUILDER_VALIDATION",
-                path: "root",
-                limit: Option.none(),
-                actual: Option.none(),
-                message: "Expected a Conducord UI element created with conducord/ui.",
-              }),
-            ),
-        },
-      ),
-  });
+          )
+        : serializer.toMessage;
+  } else {
+    const fallback = getDefaultUiSerializer();
+
+    serializeEffect =
+      fallback !== undefined && fallback.isSupported(node)
+        ? Effect.flatMap(ValidateUi, (validateUi) =>
+            validateUi
+              ? fallback.toMessage(node)
+              : fallback.toMessage(node, SKIP_VALIDATION_OPTIONS),
+          )
+        : Effect.fail(
+            new UiValidationError({
+              code: "BUILDER_VALIDATION",
+              path: "root",
+              limit: Option.none(),
+              actual: Option.none(),
+              message: "Expected a Conducord UI element created with conducord/ui.",
+            }),
+          );
+  }
 
   return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {
@@ -201,40 +198,37 @@ const serializeUiMessageForResponder = (
 const serializeUiModalForResponder = (
   node: UiSerializable,
 ): Effect.Effect<InteractionModalCallbackData, UiValidationError> => {
-  const serializerOption = Option.fromUndefinedOr(node[UiSerializeSymbol]);
+  const serializer = node[UiSerializeSymbol];
 
-  const serializeEffect = Option.match(serializerOption, {
-    onSome: (serializer) =>
-      Option.match(Option.fromUndefinedOr(serializer.toModalWith), {
-        onSome: (toModalWith) =>
-          Effect.flatMap(ValidateUi, (validateUi) =>
+  let serializeEffect: Effect.Effect<InteractionModalCallbackData, UiValidationError>;
+
+  if (serializer !== undefined) {
+    const toModalWith = serializer.toModalWith;
+
+    serializeEffect =
+      toModalWith !== undefined
+        ? Effect.flatMap(ValidateUi, (validateUi) =>
             validateUi ? serializer.toModal : toModalWith(SKIP_VALIDATION_OPTIONS),
-          ),
-        onNone: () => serializer.toModal,
-      }),
-    onNone: () =>
-      Option.match(
-        Option.fromUndefinedOr(getDefaultUiSerializer()).pipe(
-          Option.filter((fallback) => fallback.isSupported(node)),
-        ),
-        {
-          onSome: (fallback) =>
-            Effect.flatMap(ValidateUi, (validateUi) =>
-              validateUi ? fallback.toModal(node) : fallback.toModal(node, SKIP_VALIDATION_OPTIONS),
-            ),
-          onNone: () =>
-            Effect.fail(
-              new UiValidationError({
-                code: "BUILDER_VALIDATION",
-                path: "root",
-                limit: Option.none(),
-                actual: Option.none(),
-                message: "Expected a Conducord Modal element created with conducord/ui.",
-              }),
-            ),
-        },
-      ),
-  });
+          )
+        : serializer.toModal;
+  } else {
+    const fallback = getDefaultUiSerializer();
+
+    serializeEffect =
+      fallback !== undefined && fallback.isSupported(node)
+        ? Effect.flatMap(ValidateUi, (validateUi) =>
+            validateUi ? fallback.toModal(node) : fallback.toModal(node, SKIP_VALIDATION_OPTIONS),
+          )
+        : Effect.fail(
+            new UiValidationError({
+              code: "BUILDER_VALIDATION",
+              path: "root",
+              limit: Option.none(),
+              actual: Option.none(),
+              message: "Expected a Conducord Modal element created with conducord/ui.",
+            }),
+          );
+  }
 
   return serializeEffect.pipe(
     Effect.withSpan("conducord.ui.serialize", {

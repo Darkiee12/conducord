@@ -14,6 +14,12 @@ import type {
   ApplicationCommandOptionChoice,
 } from "effecord/model/interaction";
 import type { CreateApplicationCommandBody } from "effecord/rest";
+import {
+  EMPTY_ERROR_FORMATTER_CHAIN,
+  toStoredErrorFormatterChain,
+  type ErrorFormatter,
+  type StoredErrorFormatter,
+} from "#bot/error-formatter";
 import type { Invocation } from "#bot/invocation";
 import type {
   ConducordTypeError,
@@ -58,6 +64,12 @@ import {
   type AllResponders,
   type ResponderRequirementsFor,
 } from "#bot/primitives";
+import {
+  buildRouteMetaMap,
+  EMPTY_ROUTE_META,
+  type RouteMetaInput,
+  type RouteMetaMap,
+} from "#bot/route-meta";
 import {
   buildSubcommandOption,
   compileCommandBodies,
@@ -159,6 +171,7 @@ type SlashCommandOptions<
   E,
   R,
   AutoMap,
+  ErrR = never,
 > = CommandTopLevelMetadata & {
   readonly name?: Name & ValidOptionalSlashName<NoInfer<Name>>;
   readonly description: Desc & ValidCommandDescription<NoInfer<Desc>>;
@@ -166,6 +179,13 @@ type SlashCommandOptions<
   readonly autocomplete?: AutoMap;
   readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
   readonly middleware?: Mws;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?:
+    | ErrorFormatter<
+        NoInfer<E | AckE | AutocompleteMapError<AutoMap> | MiddlewareInputError<Mws>>,
+        ErrR
+      >
+    | undefined;
   readonly handler: (context: SlashCommandHandlerContext<Opts>) => Effect.Effect<void, E, R>;
 };
 
@@ -182,6 +202,7 @@ type SubcommandOptions<
   E,
   R,
   AutoMap,
+  ErrR = never,
 > = CommandLocalizationMetadata & {
   readonly name?: Name & ValidOptionalSlashName<NoInfer<Name>>;
   readonly description: Desc & ValidCommandDescription<NoInfer<Desc>>;
@@ -189,6 +210,13 @@ type SubcommandOptions<
   readonly autocomplete?: AutoMap;
   readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
   readonly middleware?: Mws;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?:
+    | ErrorFormatter<
+        NoInfer<E | AckE | AutocompleteMapError<AutoMap> | MiddlewareInputError<Mws>>,
+        ErrR
+      >
+    | undefined;
   readonly handler: (context: SlashCommandHandlerContext<Opts>) => Effect.Effect<void, E, R>;
 };
 
@@ -202,10 +230,15 @@ type UserMenuOptions<
   Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
+  ErrR = never,
 > = ContextMenuTopLevelMetadata & {
   readonly name: Name & ValidContextMenuName<NoInfer<Name>>;
   readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
   readonly middleware?: Mws;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?:
+    | ErrorFormatter<NoInfer<E | AckE | MiddlewareInputError<Mws>>, ErrR>
+    | undefined;
   readonly handler: (context: UserMenuHandlerContext) => Effect.Effect<void, E, R>;
 };
 
@@ -219,10 +252,15 @@ type MessageMenuOptions<
   Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
+  ErrR = never,
 > = ContextMenuTopLevelMetadata & {
   readonly name: Name & ValidContextMenuName<NoInfer<Name>>;
   readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
   readonly middleware?: Mws;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?:
+    | ErrorFormatter<NoInfer<E | AckE | MiddlewareInputError<Mws>>, ErrR>
+    | undefined;
   readonly handler: (context: MessageMenuHandlerContext) => Effect.Effect<void, E, R>;
 };
 
@@ -256,6 +294,7 @@ const buildCommandRoute = <
   AutoR,
   MwE,
   MwR,
+  ErrR,
   Scope extends CommandRouteScope,
   Opts extends CommandOptionsSchema,
   Triggers extends TriggerTuple = TriggerTuple,
@@ -266,6 +305,8 @@ const buildCommandRoute = <
   triggers: Triggers,
   compiledOptions: CompiledCommandOptions<Opts>,
   metadata: NormalizedCommandMetadata,
+  routeMeta: RouteMetaMap,
+  onErrorChain: ReadonlyArray<StoredErrorFormatter<ErrR>>,
   resolveAckPolicy: AckPolicyResolver<AckPolicy, E, AckR>,
   middleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   handler: (context: CommandHandlerContext<Opts, Triggers>) => Effect.Effect<void, E, R>,
@@ -274,7 +315,7 @@ const buildCommandRoute = <
   >,
 ): CommandRouteDefinition<
   E | AutoE | MwE,
-  Exclude<R | MwR, AllResponders>,
+  Exclude<R | MwR, AllResponders> | ErrR,
   AckR,
   Scope,
   AutoR | MwR,
@@ -373,6 +414,8 @@ const buildCommandRoute = <
     triggers,
     hasTopLevelMetadata: topLevelMeta,
     registration: Option.getOrElse(metadata.registration, () => "global"),
+    routeMeta,
+    onErrorChain,
     resolveAckPolicy,
     preAckMiddleware: partitioned.preAck,
     postAckMiddleware: partitioned.postAck,
@@ -395,6 +438,7 @@ interface RawSlashConfig<
   R,
   AutoE,
   AutoR,
+  ErrR = never,
 > extends CommandMetadataInput {
   readonly name?: string;
   readonly description: string;
@@ -402,6 +446,8 @@ interface RawSlashConfig<
   readonly autocomplete?: Record<string, RawAutocompleteHandler<AutoE, AutoR>>;
   readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
   readonly middleware?: MiddlewareInput<MwE, MwR>;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?: ErrorFormatter<E | AckE | AutoE | MwE, ErrR> | undefined;
   readonly handler: (context: SlashCommandHandlerContext<Opts>) => Effect.Effect<void, E, R>;
 }
 
@@ -417,12 +463,19 @@ const createSlashOrSubcommand = <
   R,
   AutoE,
   AutoR,
+  ErrR = never,
 >(
   scope: Scope,
-  config: RawSlashConfig<Opts, Policy, AckE, AckR, MwE, MwR, E, R, AutoE, AutoR>,
+  config: RawSlashConfig<Opts, Policy, AckE, AckR, MwE, MwR, E, R, AutoE, AutoR, ErrR>,
 ):
-  | CommandRouteDefinition<E | AckE | AutoE | MwE, R | MwR, AckR, Scope, AutoR | MwR>
-  | UnboundCommandRouteDefinition<E | AckE | AutoE | MwE, R | MwR, AckR, Scope, AutoR | MwR> => {
+  | CommandRouteDefinition<E | AckE | AutoE | MwE, R | MwR | ErrR, AckR, Scope, AutoR | MwR>
+  | UnboundCommandRouteDefinition<
+      E | AckE | AutoE | MwE,
+      R | MwR | ErrR,
+      AckR,
+      Scope,
+      AutoR | MwR
+    > => {
   const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
     Option.fromUndefinedOr(config.ackPolicy),
     "Immediate",
@@ -432,6 +485,8 @@ const createSlashOrSubcommand = <
   const middleware = resolveMiddlewareList(config.middleware);
   const autocompleteHandlers = normalizeAutocompleteHandlers<AutoE, AutoR>(config.autocomplete);
   const metadata = normalizeCommandMetadata(config);
+  const routeMeta = buildRouteMetaMap(config.routeMeta);
+  const onErrorChain = toStoredErrorFormatterChain(config.onError);
 
   if (Predicate.isString(config.name)) {
     return buildCommandRoute<
@@ -442,6 +497,7 @@ const createSlashOrSubcommand = <
       AutoR,
       MwE,
       MwR,
+      ErrR,
       Scope,
       Opts,
       readonly ["slash"]
@@ -452,6 +508,8 @@ const createSlashOrSubcommand = <
       DEFAULT_TRIGGERS,
       compiledOptions,
       metadata,
+      routeMeta,
+      onErrorChain,
       resolveAckPolicy,
       middleware,
       config.handler,
@@ -464,13 +522,27 @@ const createSlashOrSubcommand = <
     scope,
     description: config.description,
     bind: (name: string) =>
-      buildCommandRoute<E | AckE, R, AckR, AutoE, AutoR, MwE, MwR, Scope, Opts, readonly ["slash"]>(
+      buildCommandRoute<
+        E | AckE,
+        R,
+        AckR,
+        AutoE,
+        AutoR,
+        MwE,
+        MwR,
+        ErrR,
+        Scope,
+        Opts,
+        readonly ["slash"]
+      >(
         scope,
         name,
         config.description,
         DEFAULT_TRIGGERS,
         compiledOptions,
         metadata,
+        routeMeta,
+        onErrorChain,
         resolveAckPolicy,
         middleware,
         config.handler,
@@ -488,17 +560,26 @@ const createContextMenuCommand = <
   MwR,
   E,
   R,
+  ErrR = never,
 >(
   triggers: readonly [Trigger],
   config: CommandMetadataInput & {
     readonly name: string;
     readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
     readonly middleware?: MiddlewareInput<MwE, MwR>;
+    readonly routeMeta?: RouteMetaInput | undefined;
+    readonly onError?: ErrorFormatter<E | AckE | MwE, ErrR> | undefined;
     readonly handler: (context: {
       readonly invocation: InvocationForTriggers<readonly [Trigger]>;
     }) => Effect.Effect<void, E, R>;
   },
-): TopLevelCommandRouteDefinition<E | AckE | MwE, R | MwR, AckR, MwR, readonly [Trigger]> => {
+): TopLevelCommandRouteDefinition<
+  E | AckE | MwE,
+  R | MwR | ErrR,
+  AckR,
+  MwR,
+  readonly [Trigger]
+> => {
   const resolveAckPolicy = toAckPolicyResolver<AckPolicy, AckE, AckR>(
     Option.fromUndefinedOr(config.ackPolicy),
     "Immediate",
@@ -506,6 +587,8 @@ const createContextMenuCommand = <
 
   const middleware = resolveMiddlewareList(config.middleware);
   const metadata = normalizeCommandMetadata(config);
+  const routeMeta = buildRouteMetaMap(config.routeMeta);
+  const onErrorChain = toStoredErrorFormatterChain(config.onError);
 
   return buildCommandRoute<
     E | AckE,
@@ -515,6 +598,7 @@ const createContextMenuCommand = <
     never,
     MwE,
     MwR,
+    ErrR,
     "top-level",
     EmptyCommandOptions,
     readonly [Trigger]
@@ -525,6 +609,8 @@ const createContextMenuCommand = <
     triggers,
     emptyCompiledCommandOptions<EmptyCommandOptions>(),
     metadata,
+    routeMeta,
+    onErrorChain,
     resolveAckPolicy,
     middleware,
     ({ invocation }) => config.handler({ invocation }),
@@ -549,17 +635,33 @@ function makeSlashCommand<
     never,
     never
   >,
+  ErrR = never,
 >(
-  config: SlashCommandOptions<Name, Desc, Opts, Policy, AckE, AckR, MwE, MwR, Mws, E, R, AutoMap> &
+  config: SlashCommandOptions<
+    Name,
+    Desc,
+    Opts,
+    Policy,
+    AckE,
+    AckR,
+    MwE,
+    MwR,
+    Mws,
+    E,
+    R,
+    AutoMap,
+    ErrR
+  > &
     AutocompletePresenceCheck<NoInfer<Opts>>,
 ): SlashCommandResult<
   Name,
   "top-level",
   E | AckE | AutocompleteMapError<AutoMap> | MiddlewareInputError<Mws>,
-  Exclude<
-    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-    ResponderRequirementsFor<Policy>
-  >,
+  | Exclude<
+      Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
+      ResponderRequirementsFor<Policy>
+    >
+  | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   | Exclude<AutocompleteMapRequirements<AutoMap>, MiddlewareInputAutoProvides<Mws>>
   | MiddlewareInputAutoRequirements<Mws>
@@ -575,11 +677,18 @@ function makeSlashCommand<
   R,
   AutoE,
   AutoR,
+  ErrR = never,
 >(
-  config: RawSlashConfig<Opts, Policy, AckE, AckR, MwE, MwR, E, R, AutoE, AutoR>,
+  config: RawSlashConfig<Opts, Policy, AckE, AckR, MwE, MwR, E, R, AutoE, AutoR, ErrR>,
 ):
-  | CommandRouteDefinition<E | AckE | AutoE | MwE, R | MwR, AckR, "top-level", AutoR | MwR>
-  | UnboundCommandRouteDefinition<E | AckE | AutoE | MwE, R | MwR, AckR, "top-level", AutoR | MwR> {
+  | CommandRouteDefinition<E | AckE | AutoE | MwE, R | MwR | ErrR, AckR, "top-level", AutoR | MwR>
+  | UnboundCommandRouteDefinition<
+      E | AckE | AutoE | MwE,
+      R | MwR | ErrR,
+      AckR,
+      "top-level",
+      AutoR | MwR
+    > {
   return createSlashOrSubcommand("top-level", config);
 }
 
@@ -600,17 +709,33 @@ function makeSubcommand<
     never,
     never
   >,
+  ErrR = never,
 >(
-  config: SubcommandOptions<Name, Desc, Opts, Policy, AckE, AckR, MwE, MwR, Mws, E, R, AutoMap> &
+  config: SubcommandOptions<
+    Name,
+    Desc,
+    Opts,
+    Policy,
+    AckE,
+    AckR,
+    MwE,
+    MwR,
+    Mws,
+    E,
+    R,
+    AutoMap,
+    ErrR
+  > &
     AutocompletePresenceCheck<NoInfer<Opts>>,
 ): SlashCommandResult<
   Name,
   "leaf",
   E | AckE | AutocompleteMapError<AutoMap> | MiddlewareInputError<Mws>,
-  Exclude<
-    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-    ResponderRequirementsFor<Policy>
-  >,
+  | Exclude<
+      Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
+      ResponderRequirementsFor<Policy>
+    >
+  | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   | Exclude<AutocompleteMapRequirements<AutoMap>, MiddlewareInputAutoProvides<Mws>>
   | MiddlewareInputAutoRequirements<Mws>
@@ -626,11 +751,18 @@ function makeSubcommand<
   R,
   AutoE,
   AutoR,
+  ErrR = never,
 >(
-  config: RawSlashConfig<Opts, Policy, AckE, AckR, MwE, MwR, E, R, AutoE, AutoR>,
+  config: RawSlashConfig<Opts, Policy, AckE, AckR, MwE, MwR, E, R, AutoE, AutoR, ErrR>,
 ):
-  | CommandRouteDefinition<E | AckE | AutoE | MwE, R | MwR, AckR, "leaf", AutoR | MwR>
-  | UnboundCommandRouteDefinition<E | AckE | AutoE | MwE, R | MwR, AckR, "leaf", AutoR | MwR> {
+  | CommandRouteDefinition<E | AckE | AutoE | MwE, R | MwR | ErrR, AckR, "leaf", AutoR | MwR>
+  | UnboundCommandRouteDefinition<
+      E | AckE | AutoE | MwE,
+      R | MwR | ErrR,
+      AckR,
+      "leaf",
+      AutoR | MwR
+    > {
   return createSlashOrSubcommand("leaf", config);
 }
 
@@ -644,25 +776,29 @@ function makeUserMenuCommand<
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
+  ErrR = never,
 >(
-  config: UserMenuOptions<Name, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: UserMenuOptions<Name, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): UserMenuCommandRouteDefinition<
   E | AckE | MiddlewareInputError<Mws>,
-  Exclude<
-    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-    ResponderRequirementsFor<Policy>
-  >,
+  | Exclude<
+      Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
+      ResponderRequirementsFor<Policy>
+    >
+  | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   never
 >;
-function makeUserMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, E, R>(
+function makeUserMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, E, R, ErrR = never>(
   config: CommandMetadataInput & {
     readonly name: string;
     readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
     readonly middleware?: MiddlewareInput<MwE, MwR>;
+    readonly routeMeta?: RouteMetaInput | undefined;
+    readonly onError?: ErrorFormatter<E | AckE | MwE, ErrR> | undefined;
     readonly handler: (context: UserMenuHandlerContext) => Effect.Effect<void, E, R>;
   },
-): UserMenuCommandRouteDefinition<E | AckE | MwE, R | MwR, AckR, MwR> {
+): UserMenuCommandRouteDefinition<E | AckE | MwE, R | MwR | ErrR, AckR, MwR> {
   return createContextMenuCommand(USER_MENU_TRIGGERS, config);
 }
 
@@ -676,25 +812,29 @@ function makeMessageMenuCommand<
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
+  ErrR = never,
 >(
-  config: MessageMenuOptions<Name, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: MessageMenuOptions<Name, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): MessageMenuCommandRouteDefinition<
   E | AckE | MiddlewareInputError<Mws>,
-  Exclude<
-    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-    ResponderRequirementsFor<Policy>
-  >,
+  | Exclude<
+      Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
+      ResponderRequirementsFor<Policy>
+    >
+  | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   never
 >;
-function makeMessageMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, E, R>(
+function makeMessageMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, E, R, ErrR = never>(
   config: CommandMetadataInput & {
     readonly name: string;
     readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
     readonly middleware?: MiddlewareInput<MwE, MwR>;
+    readonly routeMeta?: RouteMetaInput | undefined;
+    readonly onError?: ErrorFormatter<E | AckE | MwE, ErrR> | undefined;
     readonly handler: (context: MessageMenuHandlerContext) => Effect.Effect<void, E, R>;
   },
-): MessageMenuCommandRouteDefinition<E | AckE | MwE, R | MwR, AckR, MwR> {
+): MessageMenuCommandRouteDefinition<E | AckE | MwE, R | MwR | ErrR, AckR, MwR> {
   return createContextMenuCommand(MESSAGE_MENU_TRIGGERS, config);
 }
 
@@ -958,6 +1098,7 @@ export const buildDynamicSubcommandRoute = <E, R, AckR, AutoR>(config: {
     AutoR,
     never,
     never,
+    never,
     "leaf",
     CommandOptionsSchema,
     readonly ["slash"]
@@ -968,6 +1109,8 @@ export const buildDynamicSubcommandRoute = <E, R, AckR, AutoR>(config: {
     DEFAULT_TRIGGERS,
     compiledOptions,
     metadata,
+    EMPTY_ROUTE_META,
+    EMPTY_ERROR_FORMATTER_CHAIN,
     config.resolveAckPolicy,
     emptyMiddleware,
     config.handler,

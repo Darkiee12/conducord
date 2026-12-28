@@ -36,3 +36,11 @@ Notes:
 - Put each new official plugin or subpath module in its own directory under `src/<module>/` with dedicated tests in `test/<module>.test.ts`.
 - Avoid modifying core files (`src/app.ts`, `src/bot/*`, `src/http/*`) from plugin branches; compose via `Plugin.make`, `Middleware.make`, `Action.*`, `Guards`, `HttpEdge.fromApp`, and `WorkerHandler.make`.
 - `package.json` `exports` is the primary shared merge point for new subpaths; keep export entries sorted and matching the existing `{ types, workerd, node, default }` (or `browser` when applicable) structure.
+
+## Release, Docs & Doc-Comment Checklist
+
+Whenever `CHANGELOG.md` is staged, `.githooks/pre-commit` runs automatically (bypass only for pure internal/bugfix releases with `SKIP_DOCS_CHECK=1`):
+
+1. **Docs & examples coverage:** Update at least one file under `README.md`, `llms.txt`, `docs/`, `website/src/content/docs/`, or `.agents/skills/` in the commit or branch diff against `origin/master` (`master`). Check whether any new feature deserves a dedicated docs section with a runnable code snippet, and whether any changed API/option/function signature made existing docs, skills, or `llms.txt` stale.
+2. **Doc-comment coverage on new public exports:** Newly added public exports (`function`, `const`, `class`, `interface`, `type`, `enum`) under `src/` are scanned for leading `/** ... */` JSDoc/TSDoc comments so Starlight/TypeDoc can index and cross-link them.
+3. **Modified/removed public signatures:** Any modified or removed `export` line in `src/` is printed as an audit reminder even when docs were edited—verify every affected signature across `docs/`, `website/src/content/docs/`, `README.md`, `.agents/skills/*`, and `llms.txt`.
