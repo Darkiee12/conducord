@@ -3,6 +3,7 @@ import type { FollowupEditInput, MissingCommandTargetError } from "effecord/inte
 import type { Interaction } from "effecord/model/interaction";
 import type { Invocation } from "#bot/invocation";
 import type { SlashOptionError } from "#bot/options";
+import type { UiSerializable } from "#bot/ui-protocol";
 import type {
   AckPolicyViolationError,
   CustomIdDecodeError,
@@ -10,6 +11,7 @@ import type {
   ResponderError,
   RouteNotFoundError,
   StaleInteractionError,
+  UiValidationError,
 } from "#errors";
 
 export type LifecycleError =
@@ -37,7 +39,7 @@ export const ERROR_FORMATTER_FALLBACK: ErrorFormatterFallback = {
 export const isErrorFormatterFallback = (value: unknown): value is ErrorFormatterFallback =>
   Predicate.isObject(value) && Predicate.hasProperty(value, ErrorFormatterFallbackSymbol);
 
-export type ErrorFormatterResult = FollowupEditInput | ErrorFormatterFallback;
+export type ErrorFormatterResult = FollowupEditInput | UiSerializable | ErrorFormatterFallback;
 
 export interface ErrorFormatterContext<E = never> {
   readonly cause: Cause.Cause<E | LifecycleError>;
@@ -52,18 +54,18 @@ export interface ErrorFormatterContext<E = never> {
 
 export type ErrorFormatter<E = never, R = never> = (
   context: ErrorFormatterContext<E>,
-) => ErrorFormatterResult | Effect.Effect<ErrorFormatterResult, never, R>;
+) => ErrorFormatterResult | Effect.Effect<ErrorFormatterResult, UiValidationError, R>;
 
 export interface StoredErrorFormatter<out R = never> {
   format(
     context: ErrorFormatterContext<unknown>,
-  ): ErrorFormatterResult | Effect.Effect<ErrorFormatterResult, never, R>;
+  ): ErrorFormatterResult | Effect.Effect<ErrorFormatterResult, UiValidationError, R>;
 }
 
 interface BivariantErrorFormatter<E, out R> {
   format(
     context: ErrorFormatterContext<E>,
-  ): ErrorFormatterResult | Effect.Effect<ErrorFormatterResult, never, R>;
+  ): ErrorFormatterResult | Effect.Effect<ErrorFormatterResult, UiValidationError, R>;
 }
 
 export const EMPTY_ERROR_FORMATTER_CHAIN: ReadonlyArray<StoredErrorFormatter<never>> = [];

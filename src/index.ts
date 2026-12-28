@@ -87,6 +87,7 @@ export { Event, type EventMakeOptions, type EventRouteDefinition } from "#bot/ev
 
 export {
   Guards,
+  isGuardError,
   type GuardDenyOptions,
   type GuardMiddleware,
   type RequireRolesOptions,
@@ -175,6 +176,7 @@ export {
   type MiddlewareScopeOf,
   type MiddlewareStack,
   type MiddlewareTuple,
+  type MiddlewareTupleItem,
   type PartitionedMiddleware,
   type PostAckMiddlewareProvides,
   type PreAckMiddlewareProvides,
@@ -336,3 +338,5 @@ export {
   RuntimeBindings,
   type GatewayCapabilityService,
 } from "#runtime/context";
+
+export { ChannelId, GuildId, MessageId, RoleId, Snowflake, UserId } from "effecord/model";

@@ -148,7 +148,26 @@ export const normalizeFollowupSendPayload = (
 
 const SKIP_VALIDATION_OPTIONS = { skipComponentValidation: true } as const;
 
-const serializeUiMessageForResponder = (
+const isTaggedObject = (value: unknown): value is { readonly _tag: string } =>
+  Predicate.isObject(value) &&
+  Predicate.hasProperty(value, "_tag") &&
+  Predicate.isString(value._tag);
+
+export const isUiSerializable = (value: unknown): value is UiSerializable => {
+  if (!isTaggedObject(value)) {
+    return false;
+  }
+
+  if (Predicate.hasProperty(value, UiSerializeSymbol)) {
+    return true;
+  }
+
+  return Option.fromUndefinedOr(getDefaultUiSerializer()).pipe(
+    Option.exists((serializer) => serializer.isSupported(value)),
+  );
+};
+
+export const serializeUiMessageForResponder = (
   node: UiSerializable,
   operation: string,
 ): Effect.Effect<SerializedUiPayload, UiValidationError> => {

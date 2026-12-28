@@ -85,7 +85,9 @@ import {
   InitialResponder,
   UpdateResponder,
   ValidateUi,
+  isUiSerializable,
   normalizeFollowupEditPayload,
+  serializeUiMessageForResponder,
   normalizeFollowupSendPayload,
   normalizeResponsePayload,
   normalizeUpdatePayload,
@@ -102,7 +104,10 @@ import {
   ResponderError,
   RouteNotFoundError,
   StaleInteractionError,
+  type UiValidationError,
 } from "#errors";
+import { isGuardError } from "#bot/guards";
+import type { UiSerializable } from "#bot/ui-protocol";
 import {
   CurrentTelemetryRun,
   currentTraceId,
@@ -327,13 +332,10 @@ const defaultErrorFormatter = (traceId: Option.Option<string>): FollowupEditInpu
       `Something went wrong while handling this interaction.\n-# Reference ID: \`${id}\``,
   });
 
-const isGuardErrorValue = (value: unknown): value is GuardError =>
-  Predicate.isTagged(value, "GuardError");
-
 const extractGuardError = <E>(cause: Cause.Cause<E>): Option.Option<GuardError> => {
   const errOption = Cause.findErrorOption(cause);
 
-  return Option.filter(errOption, isGuardErrorValue);
+  return Option.filter(errOption, isGuardError);
 };
 
 const isModalFieldDecodeErrorValue = (value: unknown): value is ModalFieldDecodeError =>
@@ -369,6 +371,37 @@ const builtInDefaultFallbackError = <E>(context: ErrorFormatterContext<E>): Foll
       }),
   });
 
+const resolveErrorFormatterOutput = (
+  output: FollowupEditInput | UiSerializable,
+): Effect.Effect<FollowupEditInput, UiValidationError> =>
+  isUiSerializable(output)
+    ? serializeUiMessageForResponder(output, "onError")
+    : Effect.succeed(output);
+
+const resolveErrorFormatterResult = (
+  resolved: ErrorFormatterResult,
+): Effect.Effect<FollowupEditInput | ErrorFormatterFallback, UiValidationError> =>
+  isErrorFormatterFallback(resolved)
+    ? Effect.succeed(resolved)
+    : resolveErrorFormatterOutput(resolved);
+
+const runSingleErrorFormatter = <E, R>(
+  raw: ErrorFormatterResult | Effect.Effect<ErrorFormatterResult, UiValidationError, R>,
+  context: ErrorFormatterContext<E>,
+): Effect.Effect<FollowupEditInput | ErrorFormatterFallback, never, R> => {
+  const effect = Effect.isEffect(raw)
+    ? Effect.flatMap(raw, resolveErrorFormatterResult)
+    : resolveErrorFormatterResult(raw);
+
+  return Effect.catch(effect, (err) =>
+    Effect.logWarning("ErrorFormatter failed to serialize UI payload", {
+      error: err.message,
+      code: err.code,
+      routeKey: Option.getOrUndefined(context.routeKey),
+    }).pipe(Effect.as(defaultErrorFormatter(context.traceId))),
+  );
+};
+
 const formatFallbackError = <E, RouteR, ErrR>(
   routeChain: ReadonlyArray<StoredErrorFormatter<RouteR>>,
   onError: Option.Option<ErrorFormatter<E, ErrR>>,
@@ -376,8 +409,7 @@ const formatFallbackError = <E, RouteR, ErrR>(
 ): Effect.Effect<FollowupEditInput, never, RouteR | ErrR> =>
   Effect.gen(function* () {
     for (const formatter of routeChain) {
-      const raw = formatter.format(context);
-      const resolved: ErrorFormatterResult = Effect.isEffect(raw) ? yield* raw : raw;
+      const resolved = yield* runSingleErrorFormatter(formatter.format(context), context);
 
       if (!isErrorFormatterFallback(resolved)) {
         return resolved;
@@ -385,8 +417,7 @@ const formatFallbackError = <E, RouteR, ErrR>(
     }
 
     if (Option.isSome(onError)) {
-      const raw = onError.value(context);
-      const resolved: ErrorFormatterResult = Effect.isEffect(raw) ? yield* raw : raw;
+      const resolved = yield* runSingleErrorFormatter(onError.value(context), context);
 
       if (!isErrorFormatterFallback(resolved)) {
         return resolved;
