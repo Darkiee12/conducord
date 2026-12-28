@@ -16,7 +16,11 @@ import {
   TreeShared,
   type DraftFieldValue,
 } from "../src/command-tree/index";
-import { SENTINEL_HINT, SENTINEL_UNUSED, truncateSurrogateSafe } from "../src/command-tree/shared";
+import {
+  SENTINEL_HINT,
+  SENTINEL_UNUSED,
+  truncateSurrogateSafe,
+} from "../src/command-tree/compile/shared";
 
 const decodeInteraction = Schema.decodeSync(Interaction);
 

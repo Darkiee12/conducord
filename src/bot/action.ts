@@ -344,7 +344,6 @@ export interface BaseActionMakeOptions<
   MwE,
   MwR,
   Mws extends MiddlewareInput<MwE, MwR>,
-  ErrE = unknown,
   ErrR = never,
 > {
   readonly id?: string;
@@ -353,7 +352,7 @@ export interface BaseActionMakeOptions<
   readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
   readonly middleware?: Mws;
   readonly routeMeta?: RouteMetaInput | undefined;
-  readonly onError?: ErrorFormatter<NoInfer<ErrE>, ErrR> | undefined;
+  readonly onError?: ErrorFormatter<unknown, ErrR> | undefined;
 }
 
 export interface ButtonActionMakeOptions<
@@ -367,17 +366,7 @@ export interface ButtonActionMakeOptions<
   E,
   R,
   ErrR = never,
-> extends BaseActionMakeOptions<
-  Params,
-  Policy,
-  AckE,
-  AckR,
-  MwE,
-  MwR,
-  Mws,
-  E | AckE | MiddlewareInputError<Mws>,
-  ErrR
-> {
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
   readonly handler: (context: ButtonActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
 }
 
@@ -392,17 +381,7 @@ export interface MenuItemActionMakeOptions<
   E,
   R,
   ErrR = never,
-> extends BaseActionMakeOptions<
-  Params,
-  Policy,
-  AckE,
-  AckR,
-  MwE,
-  MwR,
-  Mws,
-  E | AckE | MiddlewareInputError<Mws>,
-  ErrR
-> {
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
   readonly handler: (context: MenuItemActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
 }
 
@@ -418,17 +397,7 @@ export interface SelectActionMakeOptions<
   E,
   R,
   ErrR = never,
-> extends BaseActionMakeOptions<
-  Params,
-  Policy,
-  AckE,
-  AckR,
-  MwE,
-  MwR,
-  Mws,
-  E | AckE | MiddlewareInputError<Mws>,
-  ErrR
-> {
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
   readonly kind: Kind;
   readonly handler: (
     context: SelectActionHandlerContext<Kind, Params>,
@@ -447,17 +416,7 @@ export interface ModalActionMakeOptions<
   E,
   R,
   ErrR = never,
-> extends BaseActionMakeOptions<
-  Params,
-  Policy,
-  AckE,
-  AckR,
-  MwE,
-  MwR,
-  Mws,
-  E | AckE | MiddlewareInputError<Mws>,
-  ErrR
-> {
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
   readonly fields?: Fields;
   readonly handler: (
     context: ModalActionHandlerContext<Params, Fields>,

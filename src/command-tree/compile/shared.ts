@@ -1,4 +1,4 @@
-import { Effect, Match, Option, Predicate, Ref, Result, Schema } from "effect";
+import { Effect, Option, Predicate, Ref, Result, Schema } from "effect";
 import type { ApplicationCommandOptionChoice } from "effecord/model/interaction";
 import type { Invocation } from "#bot/invocation";
 import { CommandDescription, SlashCommandName } from "#bot/metadata";
@@ -21,8 +21,14 @@ import {
 } from "#bot/responders";
 import { Container, Message, TextDisplay } from "#ui/components";
 import type { UiNode } from "#ui/nodes";
-import type { DraftFieldPrimitive, DraftFieldValue } from "./draft-store.ts";
-import type { AnyTreeSharedDescriptor, TreeParamError } from "./params.ts";
+import type { DraftFieldPrimitive, DraftFieldValue } from "../draft/index.ts";
+import {
+  type AnyTreeSharedDescriptor,
+  type TreeParamError,
+  formatTreeParamErrorMessage,
+} from "../params/index.ts";
+import { truncateSurrogateSafe } from "../util.ts";
+
 import type {
   AnyCommandTreeBranchChild,
   AnyCommandTreeBranchNode,
@@ -31,7 +37,9 @@ import type {
   TreeErrorResponse,
   TreeValueRecord,
   VisibilityGuard,
-} from "./types.ts";
+} from "../types.ts";
+
+export { formatTreeParamErrorMessage, truncateSurrogateSafe };
 
 export const SENTINEL_HINT = "\u200B__ct:hint__";
 export const SENTINEL_UNUSED = "\u200B__ct:unused__";
@@ -79,24 +87,6 @@ export const flattenBranchLeaves = <E, R, AckR, AutoR>(
   visit(branch.children, "", [...inheritedMiddleware, ...branch.middleware]);
 
   return out;
-};
-
-export const truncateSurrogateSafe = (value: string, maxLen = MAX_AUTOCOMPLETE_LENGTH): string => {
-  if (value.length <= maxLen) {
-    return value;
-  }
-
-  let end = maxLen;
-
-  if (end > 0) {
-    const code = value.charCodeAt(end - 1);
-
-    if (code >= 0xd800 && code <= 0xdbff) {
-      end -= 1;
-    }
-  }
-
-  return value.slice(0, end);
 };
 
 export const truncateTailPreserving = (value: string, maxLen = MAX_AUTOCOMPLETE_LENGTH): string => {
@@ -385,39 +375,6 @@ export const executeLeafWithMiddleware = <E, R>(
 
   return runMiddlewareChain(preAck, invocation, withPostAck);
 };
-
-export const formatTreeParamErrorMessage = (error: TreeParamError): string =>
-  Match.valueTags(error, {
-    UnknownAction: ({ input, validActions }) =>
-      `Unknown action \`${input}\`. Available actions: ${validActions.slice(0, 10).join(", ")}.`,
-    MissingRequired: ({ action, param, expected }) =>
-      `Missing required parameter \`${param}\` (${expected}) for \`${action}\`.`,
-    InvalidValue: ({ action, param, input, expected }) =>
-      `Invalid value \`${input}\` for \`${param}\` in \`${action}\` (expected ${expected}).`,
-    OutOfRange: ({ action, param, minValue, maxValue }) => {
-      const bounds = [
-        minValue !== undefined ? `at least ${String(minValue)}` : undefined,
-        maxValue !== undefined ? `at most ${String(maxValue)}` : undefined,
-      ]
-        .filter((b): b is string => b !== undefined)
-        .join(", ");
-
-      return `Parameter \`${param}\` in \`${action}\` is out of range (${bounds}).`;
-    },
-    InvalidLength: ({ action, param, minLength, maxLength }) => {
-      const bounds = [
-        minLength !== undefined ? `at least ${String(minLength)} characters` : undefined,
-        maxLength !== undefined ? `at most ${String(maxLength)} characters` : undefined,
-      ]
-        .filter((b): b is string => b !== undefined)
-        .join(", ");
-
-      return `Parameter \`${param}\` in \`${action}\` has invalid length (${bounds}).`;
-    },
-    InvalidChoice: ({ action, param, choices }) =>
-      `Invalid choice for \`${param}\` in \`${action}\`. Valid options: ${choices.slice(0, 10).join(", ")}.`,
-    DraftExpired: () => "This form session expired after 15 minutes.",
-  });
 
 export const renderDefaultParamErrorCard = (error: TreeParamError): UiNode =>
   Message({

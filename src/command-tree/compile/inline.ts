@@ -12,14 +12,14 @@ import {
   type InferCommandOptions,
 } from "#bot/options";
 import type { AllResponders } from "#bot/primitives";
-import type { DraftFieldValue } from "./draft-store.ts";
-import { toDefaultDraftValue } from "./modal-wire.ts";
+import type { DraftFieldValue } from "../draft/index.ts";
+import { toDefaultDraftValue } from "../draft/index.ts";
 import {
   type AnyTreeParamDescriptor,
   TreeParamError,
   decodeInlineParamValue,
   expectedLabelForParam,
-} from "./params.ts";
+} from "../params/index.ts";
 import {
   type FlattenedLeaf,
   MAX_AUTOCOMPLETE_CHOICES,
@@ -34,7 +34,7 @@ import {
   truncateChoice,
   truncateTailPreserving,
 } from "./shared.ts";
-import type { AnyCommandTreeBranchNode } from "./types.ts";
+import type { AnyCommandTreeBranchNode } from "../types.ts";
 
 const isSentinel = (raw: string): boolean => raw === SENTINEL_HINT || raw === SENTINEL_UNUSED;
 

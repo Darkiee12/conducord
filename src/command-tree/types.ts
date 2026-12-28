@@ -16,7 +16,7 @@ import type {
 } from "#bot/middleware";
 import type { AckPolicy, AllResponders, ResponderRequirementsFor } from "#bot/primitives";
 import type { UiNode, UiSerializable } from "#ui/nodes";
-import type { CommandTreeDraftStore, DraftFieldValue } from "./draft-store.ts";
+import type { CommandTreeDraftStore, DraftFieldValue } from "./draft/index.ts";
 import type {
   AnyTreeParamDescriptor,
   AnyTreeSharedDescriptor,
@@ -31,7 +31,7 @@ import type {
   ValidInlineCount,
   ValidModalCount,
   ValidStatelessModalCount,
-} from "./params.ts";
+} from "./params/index.ts";
 
 export type ParamMode = "positional" | "autocomplete" | "modal";
 

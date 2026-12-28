@@ -114,3 +114,17 @@ export const app = Conducord.make({
 <Aside type="tip" title="Edge-Safe Subpath">
   `conducord/command-tree` has zero `effecord/gateway` or `node:*` imports and runs identically on Cloudflare Workers (`workerd`) and Bun/Node Gateway deployments.
 </Aside>
+
+### Notes on Draft Storage & `onParamError`
+
+- Reuse a single `const cacheLayer = CacheDriver.memory()` variable when wiring both `CachePlugin.make({ driver: cacheLayer })` and `CommandTreeDraftStoreFromCacheLayer.pipe(Layer.provide(cacheLayer))` so both share the same in-memory store.
+- `CommandTreeDraftStoreFromCacheLayer` serializes concurrent `claim()` calls per isolate via an in-process `Semaphore`. Multi-isolate deployments (such as Cloudflare Workers or multi-replica Redis) should use an atomic store implementation (e.g., Redis `GETDEL` or Lua) for cross-isolate single-claim guarantees.
+- Custom `onParamError` handlers receive a `TreeParamError` union and return `{ content, ephemeral: true }` or a `Ui.make(...)` payload:
+
+```ts
+onParamError: (error) =>
+  Effect.succeed({
+    content: error._tag === "DraftExpired" ? "This wizard expired. Run the command again." : `Invalid input (${error._tag}).`,
+    ephemeral: true,
+  })
+```

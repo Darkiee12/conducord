@@ -20,7 +20,7 @@ export {
   type CommandTreeDraftStoreService,
   type DraftStatus,
   type SavedDraftAttachment,
-} from "./draft-store.ts";
+} from "./draft/index.ts";
 
 export {
   TreeParam,
@@ -49,7 +49,7 @@ export {
   type ValidInlineCount,
   type ValidModalCount,
   type ValidStatelessModalCount,
-} from "./params.ts";
+} from "./params/index.ts";
 
 export type {
   AnyCommandTreeBranchChild,

@@ -134,3 +134,50 @@ If an action references its own `ActionLinks.<self>` inside its handler, annotat
 ## Manual `CustomId` Escape Hatches
 
 If you need to construct a raw `custom_id` outside `Action.*` (for example, when integrating with an external system), use `CustomId.unsafeButton(raw)`, `CustomId.unsafeSelect<Kind>(raw)`, or `CustomId.unsafeModal(raw)`.
+
+## Overflow Menu Items (`Action.menuItem`)
+
+For Discord Components v2 `<OverflowMenu>` items (`componentType: 26`), use `Action.menuItem` — it mirrors `Action.button` and returns a branded `MenuItemCustomId`:
+
+```ts
+import { Action, InitialResponder } from "conducord";
+import { Effect } from "effect";
+
+export const archiveItem = Action.menuItem({
+  id: "ticket-archive",
+  handler: () =>
+    Effect.gen(function* () {
+      const responder = yield* InitialResponder;
+      yield* responder.reply({ content: "Archived.", ephemeral: true });
+    }),
+});
+```
+
+## Narrowing `ModalFieldDecodeError` in `onError`
+
+`ModalFieldDecodeError` is exported from `"conducord"` and can be narrowed alongside `Ui.make` and `context.fallback()`:
+
+```tsx
+import { Action, ModalField, ModalFieldDecodeError } from "conducord";
+import { Message, TextDisplay, Ui } from "conducord/ui";
+import { Cause, Option, Schema } from "effect";
+
+export const budgetModal = Action.modal({
+  id: "set-budget",
+  fields: {
+    amount: ModalField.text({ schema: Schema.FiniteFromString, required: false }),
+  },
+  onError: (ctx) => {
+    const err = Cause.findErrorOption(ctx.cause);
+    if (Option.isSome(err) && ModalFieldDecodeError.is(err.value)) {
+      return Ui.make(
+        <Message ephemeral>
+          <TextDisplay>Invalid value for {err.value.field}.</TextDisplay>
+        </Message>,
+      );
+    }
+    return ctx.fallback();
+  },
+  handler: ({ fields }) => /* ... */,
+});
+```

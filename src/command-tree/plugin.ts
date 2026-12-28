@@ -5,9 +5,9 @@ import type { Invocation } from "#bot/invocation";
 import type { AnyMiddleware } from "#bot/middleware";
 import { Plugin } from "#bot/plugin";
 import type { AllResponders, AnyBotRoute } from "#bot/primitives";
-import { compileInlineBranch } from "./compile-inline.ts";
-import { compileModalBranch, type ModalBranchError } from "./compile-modal.ts";
-import { toCommandDescription, toSlashCommandName } from "./shared.ts";
+import { compileInlineBranch } from "./compile/inline.ts";
+import { compileModalBranch, type ModalBranchError } from "./compile/modal.ts";
+import { toCommandDescription, toSlashCommandName } from "./compile/shared.ts";
 import type { AnyCommandTreeBranchNode, AnyCommandTreeRootNode } from "./types.ts";
 
 export interface CommandTreePluginConfig<

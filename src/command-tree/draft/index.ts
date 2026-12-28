@@ -1,67 +1,23 @@
-import {
-  Context,
-  Effect,
-  Layer,
-  Option,
-  Predicate,
-  Record as Rec,
-  Schema,
-  Semaphore,
-} from "effect";
+import { Effect, Layer, Option, Predicate, Record as Rec, Schema, Semaphore } from "effect";
 import type { GuildId } from "effecord/model/guild";
 import { AttachmentId, type Attachment } from "effecord/model/message";
 import { UserId } from "effecord/model/user";
 import { CacheStore } from "#cache/store";
 import { encodeBase62 } from "#custom-id/codec";
-
-export const COMMAND_TREE_DRAFT_TTL_MS = 900_000;
-
-export interface SavedDraftAttachment {
-  readonly id: AttachmentId;
-  readonly filename: string;
-  readonly size: number;
-  readonly url: string;
-  readonly proxyUrl: string;
-  readonly contentType?: string;
-}
-
-export type DraftStatus = "editing" | "submitting";
-
-export type DraftFieldPrimitive =
-  | string
-  | number
-  | boolean
-  | bigint
-  | ReadonlyArray<string>
-  | ReadonlyArray<SavedDraftAttachment>;
-
-export type DraftFieldValue = DraftFieldPrimitive | Option.Option<DraftFieldPrimitive>;
-
-export interface CommandTreeDraftRecord {
-  readonly wizardId: string;
-  readonly ownerId: UserId;
-  readonly status: DraftStatus;
-  readonly leafPath: string;
-  readonly sharedValues: Readonly<Record<string, DraftFieldValue>>;
-  readonly fields: Readonly<Record<string, DraftFieldValue>>;
-  readonly attachments: Readonly<Record<string, ReadonlyArray<SavedDraftAttachment>>>;
-}
-
-export interface CommandTreeDraftStoreService {
-  readonly get: (key: string) => Effect.Effect<Option.Option<CommandTreeDraftRecord>>;
-  readonly set: (
-    key: string,
-    record: CommandTreeDraftRecord,
-    ttlMs?: number,
-  ) => Effect.Effect<void>;
-  readonly delete: (key: string) => Effect.Effect<void>;
-  readonly claim?: (key: string) => Effect.Effect<Option.Option<CommandTreeDraftRecord>>;
-}
-
-export class CommandTreeDraftStore extends Context.Service<
+import {
+  COMMAND_TREE_DRAFT_TTL_MS,
   CommandTreeDraftStore,
-  CommandTreeDraftStoreService
->()("conducord/CommandTreeDraftStore") {}
+  type CommandTreeDraftRecord,
+  type CommandTreeDraftStoreService,
+  type DraftDescriptorMeta,
+  type DraftFieldPrimitive,
+  type DraftFieldRecord,
+  type DraftFieldValue,
+  type DraftParamMeta,
+  type SavedDraftAttachment,
+} from "./model.ts";
+
+export * from "./model.ts";
 
 export const buildDraftKey = (
   guildId: Option.Option<GuildId>,
@@ -107,6 +63,32 @@ export const toSavedDraftAttachment = (attachment: Attachment): SavedDraftAttach
   };
 };
 
+interface WireBigInt {
+  readonly __ctTag: "bigint";
+  readonly value: bigint;
+}
+
+type WireDraftPrimitive =
+  | string
+  | number
+  | boolean
+  | WireBigInt
+  | ReadonlyArray<string>
+  | ReadonlyArray<SavedDraftAttachment>;
+
+interface WireSomeValue {
+  readonly __ctTag: "some";
+  readonly value: WireDraftPrimitive;
+}
+
+interface WireNoneValue {
+  readonly __ctTag: "none";
+}
+
+type WireDraftValue = WireDraftPrimitive | WireSomeValue | WireNoneValue;
+
+type WireDraftRecordMap = Readonly<Record<string, WireDraftValue>>;
+
 const SavedDraftAttachmentSchema = Schema.Struct({
   id: AttachmentId,
   filename: Schema.String,
@@ -151,20 +133,18 @@ const WireDraftRecordSchema = Schema.fromJsonString(
   }),
 );
 
-type WireDraftPrimitive = Schema.Schema.Type<typeof DraftFieldPrimitiveSchema>;
-
-type WireDraftValue = Schema.Schema.Type<typeof DraftFieldValueSchema>;
-
 const toWirePrimitive = (value: DraftFieldPrimitive): WireDraftPrimitive =>
   Predicate.isBigInt(value) ? { __ctTag: "bigint", value } : value;
 
-const fromWirePrimitive = (value: WireDraftPrimitive): DraftFieldPrimitive => {
-  if (Predicate.isObject(value) && "__ctTag" in value) {
-    return value.value;
-  }
+const isTaggedWirePrimitive = (value: WireDraftPrimitive): value is WireBigInt =>
+  Predicate.hasProperty(value, "__ctTag");
 
-  return value;
-};
+const isTaggedWireValue = (
+  value: WireDraftValue,
+): value is WireBigInt | WireSomeValue | WireNoneValue => Predicate.hasProperty(value, "__ctTag");
+
+const fromWirePrimitive = (value: WireDraftPrimitive): DraftFieldPrimitive =>
+  isTaggedWirePrimitive(value) ? value.value : value;
 
 const toWireValue = (value: DraftFieldValue): WireDraftValue => {
   if (Option.isOption(value)) {
@@ -177,7 +157,7 @@ const toWireValue = (value: DraftFieldValue): WireDraftValue => {
 };
 
 const fromWireValue = (value: WireDraftValue): DraftFieldValue => {
-  if (Predicate.isObject(value) && "__ctTag" in value) {
+  if (isTaggedWireValue(value)) {
     if (value.__ctTag === "none") {
       return Option.none();
     }
@@ -192,17 +172,13 @@ const fromWireValue = (value: WireDraftValue): DraftFieldValue => {
   return value;
 };
 
-type WireDraftRecordMap = Record<string, WireDraftValue>;
+const toWireRecordMap = (map: DraftFieldRecord): WireDraftRecordMap => Rec.map(map, toWireValue);
 
-type DraftFieldRecordMap = Record<string, DraftFieldValue>;
-
-const toWireRecordMap = (map: Readonly<DraftFieldRecordMap>): WireDraftRecordMap =>
-  Rec.map(map, toWireValue);
-
-const fromWireRecordMap = (map: Readonly<WireDraftRecordMap>): DraftFieldRecordMap =>
+const fromWireRecordMap = (map: WireDraftRecordMap): DraftFieldRecord =>
   Rec.map(map, fromWireValue);
 
 const encodeWireDraft = Schema.encodeSync(WireDraftRecordSchema);
+
 const decodeWireDraft = Schema.decodeUnknownOption(WireDraftRecordSchema);
 
 const serializeDraftRecord = (record: CommandTreeDraftRecord): string =>
@@ -281,3 +257,107 @@ export const CommandTreeDraftStoreFromCacheLayer: Layer.Layer<
     };
   }),
 );
+
+export const toDefaultDraftValue = (desc: DraftDescriptorMeta): DraftFieldValue => {
+  const val = desc.defaultValue;
+
+  if (
+    Predicate.isString(val) ||
+    Predicate.isNumber(val) ||
+    Predicate.isBoolean(val) ||
+    Predicate.isBigInt(val)
+  ) {
+    return val;
+  }
+
+  if (Array.isArray(val) && val.every(Predicate.isString)) {
+    return val;
+  }
+
+  return Option.none();
+};
+
+export const wrapDraftValueForDescriptor = (
+  desc: DraftDescriptorMeta,
+  value: DraftFieldValue,
+): DraftFieldValue => {
+  if (desc.required || desc.hasDefault) {
+    return value;
+  }
+
+  if (Option.isOption(value)) {
+    return value;
+  }
+
+  return Option.some(value);
+};
+
+export const toDraftPrimitiveOption = (
+  value: DraftFieldValue,
+): Option.Option<DraftFieldPrimitive> => (Option.isOption(value) ? value : Option.some(value));
+
+export const readDraftPrimitive = (
+  fields: DraftFieldRecord,
+  name: string,
+): Option.Option<DraftFieldPrimitive> =>
+  Option.flatMap(Rec.get(fields, name), toDraftPrimitiveOption);
+
+export const isParamSatisfied = (param: DraftParamMeta, draft: CommandTreeDraftRecord): boolean => {
+  if (!param.required) {
+    return true;
+  }
+
+  if (param.kind === "attachment") {
+    return Option.match(Rec.get(draft.attachments, param.name), {
+      onNone: () => false,
+      onSome: (items) => items.length > 0,
+    });
+  }
+
+  return Option.match(Rec.get(draft.fields, param.name), {
+    onNone: () => false,
+    onSome: (val) => (Option.isOption(val) ? Option.isSome(val) : true),
+  });
+};
+
+export const claimWizardDraft = (
+  store: Pick<CommandTreeDraftStoreService, "get" | "delete" | "claim">,
+  key: string,
+): Effect.Effect<Option.Option<CommandTreeDraftRecord>> => {
+  if (store.claim !== undefined) {
+    return store.claim(key);
+  }
+
+  return Effect.gen(function* () {
+    const existing = yield* store.get(key);
+
+    if (Option.isNone(existing) || existing.value.status !== "editing") {
+      return Option.none<CommandTreeDraftRecord>();
+    }
+
+    yield* store.delete(key);
+
+    return existing;
+  });
+};
+
+export const buildFinalWizardParams = (
+  fields: DraftFieldRecord,
+  params: ReadonlyArray<DraftParamMeta>,
+): DraftFieldRecord =>
+  params.reduce<DraftFieldRecord>(
+    (acc, param) =>
+      Option.isSome(Rec.get(acc, param.name))
+        ? acc
+        : Rec.set(acc, param.name, param.hasDefault ? toDefaultDraftValue(param) : Option.none()),
+    fields,
+  );
+
+export const clearDraftField = (
+  draft: CommandTreeDraftRecord,
+  fieldName: string,
+): CommandTreeDraftRecord => ({
+  ...draft,
+  fields: Rec.remove(draft.fields, fieldName),
+  attachments: Rec.remove(draft.attachments, fieldName),
+});

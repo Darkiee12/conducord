@@ -1,9 +1,9 @@
 import { Effect, HashMap, Option, Predicate } from "effect";
 import type { ApplicationCommandOptionChoice } from "effecord/model/interaction";
+import type { UserId } from "effecord/model/user";
 import { Action, type ActionRouteDefinition } from "#bot/action";
 import { buildDynamicSubcommandRoute } from "#bot/command/leaf";
 import type { LeafCommandRouteDefinition } from "#bot/command/types";
-import { Guards } from "#bot/guards";
 import { Invocation } from "#bot/invocation";
 import type { AnyMiddleware } from "#bot/middleware";
 import {
@@ -16,7 +16,12 @@ import {
 import type { AckPolicy, AllResponders } from "#bot/primitives";
 import { InitialResponder, UpdateResponder } from "#bot/responders";
 import { CustomId } from "#custom-id/codec";
-import type { AckPolicyViolationError, GuardError, UiValidationError } from "#errors";
+import type {
+  AckPolicyViolationError,
+  CustomIdOverflowError,
+  GuardError,
+  UiValidationError,
+} from "#errors";
 import {
   ActionRow,
   Container,
@@ -32,36 +37,37 @@ import {
   CommandTreeDraftStore,
   buildDraftKey,
   createWizardId,
-} from "./draft-store.ts";
+} from "../draft/index.ts";
 import {
   buildFinalWizardParams,
   claimWizardDraft,
   clearDraftField,
-  extractModalBatch,
   isParamSatisfied,
-} from "./modal-extract.ts";
-import { buildModalUiForParams, buildWizardCardUi } from "./modal-ui.ts";
+} from "../draft/index.ts";
+import { ActionPathSchema, ModalExtract } from "../extract/index.ts";
+import { buildParamModalUi, buildWizardCardUi } from "../modal-ui/index.ts";
 import {
-  MODAL_FIELD_LIMIT,
+  LeafIndex,
+  ModalWireFrame,
   PAGE_SIZE,
   WizardButtonOp,
-  encodeModalCustomId,
-  encodeOwnerB62,
-  encodeSelectCustomId,
-  encodeWizardButtonCustomId,
-  encodeWizardModalCustomId,
-  modalPageCount,
-  packCompactShared,
-  parseModalCustomId,
+  WizardId,
+  WizardPage,
+  decodeModalFrame,
+  decodeSelectFrame,
+  decodeWizardButtonFrame,
+  decodeWizardModalFrame,
+  encodeModalWireFrame,
   parseNonNegativeInt,
-  parseSelectCustomId,
-  parseWizardButtonCustomId,
-  parseWizardModalCustomId,
-  sliceModalPage,
-  unpackCompactShared,
+  requireInvocationOwner,
   verifyOwner,
-} from "./modal-wire.ts";
-import { TreeParamError, expectedLabelForParam } from "./params.ts";
+} from "../wire/index.ts";
+import {
+  TreeParamError,
+  expectedLabelForParam,
+  packCompactShared,
+  unpackCompactShared,
+} from "../params/index.ts";
 import {
   type FlattenedLeaf,
   MAX_AUTOCOMPLETE_CHOICES,
@@ -77,9 +83,15 @@ import {
   truncateSurrogateSafe,
   truncateTailPreserving,
 } from "./shared.ts";
-import type { AnyCommandTreeBranchNode, TreeValueRecord } from "./types.ts";
+import type { AnyCommandTreeBranchNode, TreeValueRecord } from "../types.ts";
+import { MODAL_FIELD_LIMIT, modalPageCount, sliceModalPage } from "../util.ts";
 
-export type ModalBranchError<E> = E | GuardError | AckPolicyViolationError | UiValidationError;
+export type ModalBranchError<E> =
+  | E
+  | GuardError
+  | AckPolicyViolationError
+  | UiValidationError
+  | CustomIdOverflowError;
 
 export interface CompiledModalBranch<E, R, AckR, AutoR> {
   readonly subcommand: LeafCommandRouteDefinition<
@@ -133,10 +145,10 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
   const resolveModalAckPolicy = (invocation: Invocation): Effect.Effect<AckPolicy> => {
     if (Invocation.$is("ModalInvocation")(invocation)) {
-      const parsed = parseModalCustomId(invocation.interaction.data.customId);
+      const parsed = decodeModalFrame(invocation.interaction.data.customId);
 
       if (Option.isSome(parsed)) {
-        const leaf = leafByIdx.get(parsed.value.nodeIdx);
+        const leaf = leafByIdx.get(parsed.value.leafIdx);
 
         if (leaf !== undefined) {
           return Effect.succeed(leaf.node.ackPolicy);
@@ -152,7 +164,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     ackPolicy: resolveModalAckPolicy,
     handler: ({ invocation, interaction, modalFields }) =>
       Effect.gen(function* () {
-        const parsed = parseModalCustomId(interaction.data.customId);
+        const parsed = decodeModalFrame(interaction.data.customId);
 
         if (Option.isNone(parsed)) {
           return yield* dispatchParamError(
@@ -165,14 +177,14 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           );
         }
 
-        yield* verifyOwner(invocation, parsed.value.ownerB62);
+        yield* verifyOwner(invocation, parsed.value.ownerId);
 
-        const leaf = leafByIdx.get(parsed.value.nodeIdx);
+        const leaf = leafByIdx.get(parsed.value.leafIdx);
 
         if (leaf === undefined) {
           return yield* dispatchParamError(
             TreeParamError.UnknownAction({
-              input: String(parsed.value.nodeIdx),
+              input: String(parsed.value.leafIdx),
               validActions: validActionPaths,
             }),
             branch.onParamError,
@@ -180,11 +192,13 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           );
         }
 
-        const extracted = yield* extractModalBatch(
-          leaf.path,
+        const extracted = yield* ModalExtract.batch(
+          {
+            action: ActionPathSchema.make(leaf.path),
+            interaction,
+            modalFields,
+          },
           leaf.node.params,
-          interaction,
-          modalFields,
         );
 
         const errorMode =
@@ -217,22 +231,29 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
   const makeModalCustomId = (
     leaf: FlattenedLeaf<E, R, AckR, AutoR>,
-    ownerB62: string,
+    ownerId: UserId,
     sharedValues: TreeValueRecord,
-  ): Effect.Effect<string> =>
+  ): Effect.Effect<string, CustomIdOverflowError> =>
     Effect.gen(function* () {
       const routeKey = yield* modalSubmitAction.routeKey;
       const packed = packCompactShared(branch.sharedOptions, sharedValues);
 
-      return encodeModalCustomId(routeKey, leaf.nodeIdx, ownerB62, packed);
+      return yield* encodeModalWireFrame(
+        routeKey,
+        ModalWireFrame.Modal({
+          leafIdx: LeafIndex.make(leaf.nodeIdx),
+          ownerId,
+          sharedRaw: packed,
+        }),
+      );
     });
 
   const resolveWizardButtonAckPolicy = (invocation: Invocation): Effect.Effect<AckPolicy> => {
     if (Invocation.$is("ComponentInvocation")(invocation)) {
-      const parsed = parseWizardButtonCustomId(invocation.interaction.data.customId);
+      const parsed = decodeWizardButtonFrame(invocation.interaction.data.customId);
 
       if (Option.isSome(parsed) && WizardButtonOp.$is("Submit")(parsed.value.op)) {
-        const leaf = leafByIdx.get(parsed.value.nodeIdx);
+        const leaf = leafByIdx.get(parsed.value.leafIdx);
 
         if (leaf !== undefined) {
           return Effect.succeed(leaf.node.ackPolicy);
@@ -253,59 +274,85 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
   const buildWizardCardForDraft = (
     leaf: FlattenedLeaf<E, R, AckR, AutoR>,
     draft: CommandTreeDraftRecord,
-    ownerB62: string,
+    ownerId: UserId,
     errorNotice: Option.Option<string>,
-  ): Effect.Effect<UiNode> =>
+  ): Effect.Effect<UiNode, CustomIdOverflowError> =>
     Effect.gen(function* () {
       const btnKey = yield* wizardButtonRouteKey;
+      const leafIdx = LeafIndex.make(leaf.nodeIdx);
+      const wizardId = WizardId.make(draft.wizardId);
       const pageCount = modalPageCount(leaf.node.params.length);
       const sectionIds: Array<string> = [];
 
       for (let p = 0; p < pageCount; p += 1) {
         sectionIds.push(
-          encodeWizardButtonCustomId(
+          yield* encodeModalWireFrame(
             btnKey,
-            leaf.nodeIdx,
-            ownerB62,
-            draft.wizardId,
-            WizardButtonOp.Open({ page: p }),
+            ModalWireFrame.WizardButton({
+              leafIdx,
+              ownerId,
+              wizardId,
+              op: WizardButtonOp.Open({ page: WizardPage.make(p) }),
+            }),
           ),
         );
       }
 
-      const submitId = encodeWizardButtonCustomId(
+      const submitId = yield* encodeModalWireFrame(
         btnKey,
-        leaf.nodeIdx,
-        ownerB62,
-        draft.wizardId,
-        WizardButtonOp.Submit(),
+        ModalWireFrame.WizardButton({
+          leafIdx,
+          ownerId,
+          wizardId,
+          op: WizardButtonOp.Submit(),
+        }),
       );
 
-      const cancelId = encodeWizardButtonCustomId(
+      const cancelId = yield* encodeModalWireFrame(
         btnKey,
-        leaf.nodeIdx,
-        ownerB62,
-        draft.wizardId,
-        WizardButtonOp.Cancel(),
+        ModalWireFrame.WizardButton({
+          leafIdx,
+          ownerId,
+          wizardId,
+          op: WizardButtonOp.Cancel(),
+        }),
       );
 
-      return buildWizardCardUi(
+      const clearFileCustomIds = new Map<string, string>();
+
+      for (const param of leaf.node.params) {
+        if (param.kind !== "attachment") {
+          continue;
+        }
+
+        const saved = draft.attachments[param.name];
+
+        if (saved !== undefined && saved.length > 0) {
+          clearFileCustomIds.set(
+            param.name,
+            yield* encodeModalWireFrame(
+              btnKey,
+              ModalWireFrame.WizardButton({
+                leafIdx,
+                ownerId,
+                wizardId,
+                op: WizardButtonOp.Clear({ fieldName: param.name }),
+              }),
+            ),
+          );
+        }
+      }
+
+      return buildWizardCardUi({
         leaf,
         draft,
-        sectionIds,
-        submitId,
-        cancelId,
-        (fieldName) =>
-          encodeWizardButtonCustomId(
-            btnKey,
-            leaf.nodeIdx,
-            ownerB62,
-            draft.wizardId,
-            WizardButtonOp.Clear({ fieldName }),
-          ),
-        branch.ephemeral,
+        sectionButtonIds: sectionIds,
+        submitCustomId: submitId,
+        cancelCustomId: cancelId,
+        clearFileCustomIds,
+        ephemeral: branch.ephemeral,
         errorNotice,
-      );
+      });
     });
 
   if (needsDraftStore) {
@@ -315,7 +362,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
       handler: ({ invocation, interaction, modalFields }) =>
         Effect.gen(function* () {
           const responseMode = interaction.message !== undefined ? "update" : "initial";
-          const parsed = parseWizardModalCustomId(interaction.data.customId);
+          const parsed = decodeWizardModalFrame(interaction.data.customId);
 
           if (Option.isNone(parsed)) {
             return yield* dispatchParamError(
@@ -328,14 +375,14 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
             );
           }
 
-          const { nodeIdx, ownerB62, wizardId, page } = parsed.value;
-          const userId = yield* verifyOwner(invocation, ownerB62);
-          const leaf = leafByIdx.get(nodeIdx);
+          const { leafIdx, ownerId, wizardId, page } = parsed.value;
+          const userId = yield* verifyOwner(invocation, ownerId);
+          const leaf = leafByIdx.get(leafIdx);
 
           if (leaf === undefined || page >= modalPageCount(leaf.node.params.length)) {
             return yield* dispatchParamError(
               TreeParamError.UnknownAction({
-                input: String(nodeIdx),
+                input: String(leafIdx),
                 validActions: validActionPaths,
               }),
               branch.onParamError,
@@ -374,12 +421,14 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           const draft = maybeDraft.value;
           const slice = sliceModalPage(leaf.node.params, page);
 
-          const extracted = yield* extractModalBatch(
-            leaf.path,
+          const extracted = yield* ModalExtract.batch(
+            {
+              action: ActionPathSchema.make(leaf.path),
+              interaction,
+              modalFields,
+              existingAttachments: draft.attachments,
+            },
             slice,
-            interaction,
-            modalFields,
-            draft.attachments,
           );
 
           const updatedDraft: CommandTreeDraftRecord = {
@@ -391,7 +440,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           yield* store.set(key, updatedDraft, COMMAND_TREE_DRAFT_TTL_MS);
 
           const errorNotice = Option.map(extracted.firstError, formatTreeParamErrorMessage);
-          const card = yield* buildWizardCardForDraft(leaf, updatedDraft, ownerB62, errorNotice);
+          const card = yield* buildWizardCardForDraft(leaf, updatedDraft, userId, errorNotice);
 
           if (interaction.message !== undefined) {
             return yield* UpdateResponder.updateUi(card);
@@ -409,7 +458,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
       ackPolicy: resolveWizardButtonAckPolicy,
       handler: ({ invocation, interaction }) =>
         Effect.gen(function* () {
-          const parsed = parseWizardButtonCustomId(interaction.data.customId);
+          const parsed = decodeWizardButtonFrame(interaction.data.customId);
 
           if (Option.isNone(parsed)) {
             return yield* dispatchParamError(
@@ -422,14 +471,14 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
             );
           }
 
-          const { nodeIdx, ownerB62, wizardId, op } = parsed.value;
-          const userId = yield* verifyOwner(invocation, ownerB62);
-          const leaf = leafByIdx.get(nodeIdx);
+          const { leafIdx, ownerId, wizardId, op } = parsed.value;
+          const userId = yield* verifyOwner(invocation, ownerId);
+          const leaf = leafByIdx.get(leafIdx);
 
           if (leaf === undefined) {
             return yield* dispatchParamError(
               TreeParamError.UnknownAction({
-                input: String(nodeIdx),
+                input: String(leafIdx),
                 validActions: validActionPaths,
               }),
               branch.onParamError,
@@ -578,7 +627,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
                 const card = yield* buildWizardCardForDraft(
                   leaf,
                   updatedDraft,
-                  ownerB62,
+                  userId,
                   Option.none(),
                 );
 
@@ -612,15 +661,17 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
                 const slice = sliceModalPage(leaf.node.params, page);
                 const modalRouteKey = yield* wizardSectionModalRouteKey;
 
-                const customId = encodeWizardModalCustomId(
+                const customId = yield* encodeModalWireFrame(
                   modalRouteKey,
-                  leaf.nodeIdx,
-                  ownerB62,
-                  wizardId,
-                  page,
+                  ModalWireFrame.WizardModal({
+                    leafIdx: LeafIndex.make(leaf.nodeIdx),
+                    ownerId: userId,
+                    wizardId,
+                    page,
+                  }),
                 );
 
-                const modalUi = buildModalUiForParams(
+                const modalUi = buildParamModalUi(
                   customId,
                   `${leaf.path} (${String(page + 1)} of ${String(modalPageCount(leaf.node.params.length))})`,
                   slice,
@@ -642,7 +693,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     invocation: Invocation,
     leaf: FlattenedLeaf<E, R, AckR, AutoR>,
     parentRecord: TreeValueRecord,
-    ownerB62: string,
+    ownerId: UserId,
     mode: "initial" | "update",
   ): Effect.Effect<void, ModalBranchError<E>, R | AllResponders> =>
     Effect.gen(function* () {
@@ -660,22 +711,13 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
       }
 
       if (leaf.node.params.length <= MODAL_FIELD_LIMIT) {
-        const modalId = yield* makeModalCustomId(leaf, ownerB62, parentRecord);
-        const modalUi = buildModalUiForParams(modalId, leaf.path, leaf.node.params);
+        const modalId = yield* makeModalCustomId(leaf, ownerId, parentRecord);
+        const modalUi = buildParamModalUi(modalId, leaf.path, leaf.node.params);
 
         return yield* executeLeafPreAckMiddleware<ModalBranchError<E>, R | AllResponders>(
           invocation,
           leaf.middleware,
           InitialResponder.modalUi(modalUi),
-        );
-      }
-
-      const userId = Invocation.userId(invocation);
-
-      if (Option.isNone(userId)) {
-        return yield* Guards.deny(
-          "NOT_INVOKER",
-          "Only the user who opened this menu can interact with it.",
         );
       }
 
@@ -690,11 +732,11 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
       }
 
       const wizardId = createWizardId();
-      const key = buildDraftKey(Invocation.guildId(invocation), userId.value, wizardId);
+      const key = buildDraftKey(Invocation.guildId(invocation), ownerId, wizardId);
 
       const draft: CommandTreeDraftRecord = {
         wizardId,
-        ownerId: userId.value,
+        ownerId,
         status: "editing",
         leafPath: leaf.path,
         sharedValues: parentRecord,
@@ -705,7 +747,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
       const openWizard = Effect.gen(function* () {
         yield* maybeStore.value.set(key, draft, COMMAND_TREE_DRAFT_TTL_MS);
 
-        const card = yield* buildWizardCardForDraft(leaf, draft, ownerB62, Option.none());
+        const card = yield* buildWizardCardForDraft(leaf, draft, ownerId, Option.none());
 
         return mode === "update"
           ? yield* UpdateResponder.updateUi(card)
@@ -744,9 +786,21 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     ackPolicy: resolveSelectAckPolicy,
     handler: ({ invocation, interaction, values }) =>
       Effect.gen(function* () {
-        const { ownerB62, sharedRaw } = parseSelectCustomId(interaction.data.customId);
+        const parsed = decodeSelectFrame(interaction.data.customId);
 
-        yield* verifyOwner(invocation, ownerB62);
+        if (Option.isNone(parsed)) {
+          return yield* dispatchParamError(
+            TreeParamError.UnknownAction({
+              input: interaction.data.customId,
+              validActions: validActionPaths,
+            }),
+            branch.onParamError,
+            "initial",
+          );
+        }
+
+        const ownerId = yield* verifyOwner(invocation, parsed.value.ownerId);
+        const { sharedRaw } = parsed.value;
 
         const selectedRaw = values[0];
         const selectedIdx = parseNonNegativeInt(selectedRaw);
@@ -765,7 +819,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
         const parentRecord = unpackCompactShared(branch.sharedOptions, sharedRaw);
 
-        return yield* dispatchSelectedLeaf(invocation, leaf, parentRecord, ownerB62, "update");
+        return yield* dispatchSelectedLeaf(invocation, leaf, parentRecord, ownerId, "update");
       }),
   });
 
@@ -773,12 +827,16 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     invocation: Invocation,
     visibleLeaves: ReadonlyArray<FlattenedLeaf<E, R, AckR, AutoR>>,
     sharedValues: TreeValueRecord,
-  ): Effect.Effect<UiNode> =>
+  ): Effect.Effect<UiNode, GuardError | CustomIdOverflowError> =>
     Effect.gen(function* () {
       const selectKey = yield* selectAction.routeKey;
-      const ownerB62 = yield* encodeOwnerB62(invocation);
+      const ownerId = yield* requireInvocationOwner(invocation);
       const packed = packCompactShared(branch.sharedOptions, sharedValues);
-      const selectCustomId = encodeSelectCustomId(selectKey, ownerB62, packed);
+
+      const selectCustomId = yield* encodeModalWireFrame(
+        selectKey,
+        ModalWireFrame.Select({ ownerId, sharedRaw: packed }),
+      );
 
       const selectUi = ActionRow({
         children: [
@@ -869,9 +927,9 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         );
       }
 
-      const ownerB62 = yield* encodeOwnerB62(invocation);
+      const ownerId = yield* requireInvocationOwner(invocation);
 
-      return yield* dispatchSelectedLeaf(invocation, leaf, sharedValues, ownerB62, "initial");
+      return yield* dispatchSelectedLeaf(invocation, leaf, sharedValues, ownerId, "initial");
     });
 
   const autocompleteHandlers: Record<

@@ -7,9 +7,19 @@ import {
   InteractionCallbackType,
   InteractionType,
 } from "effecord/model/interaction";
+import { GuildId } from "effecord/model/guild";
 import { UserId } from "effecord/model/user";
-import { CommandSync, Conducord, InitialResponder, InteractionDispatcher } from "../src/index.ts";
-import { CacheDriver } from "../src/cache/index.ts";
+import {
+  Action,
+  CommandSync,
+  Conducord,
+  DeferredResponder,
+  InitialResponder,
+  InteractionDispatcher,
+  ModalField,
+  ModalFieldDecodeError,
+} from "../src/index.ts";
+import { CacheDriver, CacheStore } from "../src/cache/index.ts";
 import {
   CommandTree,
   CommandTreeDraftStore,
@@ -19,16 +29,25 @@ import {
   TreeParamError,
   decodeInlineParamValue,
 } from "../src/command-tree/index.ts";
+import { buildDraftKey } from "../src/command-tree/draft/index.ts";
 import {
+  LeafIndex,
+  ModalWireFrame,
   WizardButtonOp,
-  encodeWizardButtonCustomId,
-  encodeWizardModalCustomId,
-} from "../src/command-tree/modal-wire.ts";
+  WizardId,
+  WizardPage,
+  decodeModalFrame,
+  decodeSelectFrame,
+  decodeWizardButtonFrame,
+  decodeWizardModalFrame,
+  encodeModalWireFrame,
+} from "../src/command-tree/wire/index.ts";
 import { Task, TaskJobId } from "../src/tasks/index.ts";
 import { TestInvocation, TestInvocationBaseSchema } from "../src/testing/index.ts";
 
 const USER_ID = "123456789012345678";
 const GUILD_ID = "987654321098765432";
+const decodeGuildId = Schema.decodeSync(GuildId);
 const decodeUserId = Schema.decodeSync(UserId);
 const decodeInteraction = Schema.decodeSync(Interaction);
 
@@ -115,9 +134,27 @@ const findCustomIds = (components: ReadonlyArray<object> | undefined): Array<str
 };
 
 describe("v0.7.0 audit regressions", () => {
-  it("rejects forged wizard Submit when required fields are missing and blocks cross-leaf modal writes", async () => {
+  it("rejects forged wizard Submit before claim and blocks cross-leaf modal writes", async () => {
     const cacheLayer = CacheDriver.memory();
-    const draftStoreLayer = CommandTreeDraftStoreFromCacheLayer.pipe(Layer.provide(cacheLayer));
+    const baseDraftStoreLayer = CommandTreeDraftStoreFromCacheLayer.pipe(Layer.provide(cacheLayer));
+    let claimCalls = 0;
+
+    const spyingDraftStoreLayer = Layer.effect(
+      CommandTreeDraftStore,
+      Effect.gen(function* () {
+        const inner = yield* CommandTreeDraftStore;
+
+        return {
+          ...inner,
+          claim: (key) => {
+            claimCalls += 1;
+
+            return inner.claim !== undefined ? inner.claim(key) : Effect.succeedNone;
+          },
+        };
+      }),
+    ).pipe(Layer.provide(baseDraftStoreLayer));
+
     let leafACalls = 0;
     let leafBCalls = 0;
     const errors: Array<TreeParamError["_tag"]> = [];
@@ -186,6 +223,7 @@ describe("v0.7.0 audit regressions", () => {
     const dispatcher = InteractionDispatcher.make(app.registry);
 
     const program = Effect.gen(function* () {
+      const store = yield* CommandTreeDraftStore;
       const menuResp = yield* dispatcher.dispatch(makeSubcommandSlash("sec", "ops"));
 
       const selectId =
@@ -226,29 +264,40 @@ describe("v0.7.0 audit regressions", () => {
         return;
       }
 
+      const decodedSubmit = decodeWizardButtonFrame(submitId);
+
+      expect(Option.isSome(decodedSubmit)).toBe(true);
+
+      if (Option.isNone(decodedSubmit)) {
+        return;
+      }
+
       const submitResp = yield* dispatcher.dispatch(makeButtonIx(submitId));
 
       expect(submitResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
       expect(errors[errors.length - 1]).toBe("MissingRequired");
+      expect(claimCalls).toBe(0);
       expect(leafACalls).toBe(0);
 
-      const parts = submitId.split(":");
-      const btnRouteKey = parts[1] ?? "";
-      const ownerB62 = parts[3] ?? "";
-      const wizardId = parts[4] ?? "";
+      const btnRouteKey = submitId.split(":")[1] ?? "";
+      const { ownerId, wizardId } = decodedSubmit.value;
 
-      const crossLeafSubmit = encodeWizardButtonCustomId(
+      const crossLeafSubmit = yield* encodeModalWireFrame(
         btnRouteKey,
-        1,
-        ownerB62,
-        wizardId,
-        WizardButtonOp.Submit(),
+        ModalWireFrame.WizardButton({
+          leafIdx: LeafIndex.make(1),
+          ownerId,
+          wizardId,
+          op: WizardButtonOp.Submit(),
+        }),
       );
 
+      const errorsBeforeCrossSubmit = errors.length;
       const crossSubmitResp = yield* dispatcher.dispatch(makeButtonIx(crossLeafSubmit));
 
       expect(crossSubmitResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
-      expect(errors[errors.length - 1]).toBe("DraftExpired");
+      expect(errors.length).toBe(errorsBeforeCrossSubmit + 1);
+      expect(errors[errorsBeforeCrossSubmit]).toBe("DraftExpired");
       expect(leafBCalls).toBe(0);
 
       const modalAction = Array.from(app.registry.actions.values()).find(
@@ -259,7 +308,18 @@ describe("v0.7.0 audit regressions", () => {
 
       if (modalAction !== undefined) {
         const modalRouteKey = yield* modalAction.routeKey;
-        const crossLeafModal = encodeWizardModalCustomId(modalRouteKey, 1, ownerB62, wizardId, 0);
+
+        const crossLeafModal = yield* encodeModalWireFrame(
+          modalRouteKey,
+          ModalWireFrame.WizardModal({
+            leafIdx: LeafIndex.make(1),
+            ownerId,
+            wizardId,
+            page: WizardPage.make(0),
+          }),
+        );
+
+        const errorsBeforeCrossModal = errors.length;
 
         const crossModalResp = yield* dispatcher.dispatch(
           makeModalIx(crossLeafModal, { q1: "injected" }),
@@ -269,16 +329,39 @@ describe("v0.7.0 audit regressions", () => {
           crossModalResp.type === InteractionCallbackType.enums.UpdateMessage ||
             crossModalResp.type === InteractionCallbackType.enums.ChannelMessageWithSource,
         ).toBe(true);
-        expect(errors[errors.length - 1]).toBe("DraftExpired");
+        expect(errors.length).toBe(errorsBeforeCrossModal + 1);
+        expect(errors[errorsBeforeCrossModal]).toBe("DraftExpired");
+
+        const draftKey = buildDraftKey(Option.some(decodeGuildId(GUILD_ID)), ownerId, wizardId);
+        const storedAfter = yield* store.get(draftKey);
+
+        expect(Option.isSome(storedAfter)).toBe(true);
+
+        if (Option.isSome(storedAfter)) {
+          expect(storedAfter.value.fields["q1"]).toBeUndefined();
+        }
       }
-    }).pipe(Effect.provide(draftStoreLayer));
+    }).pipe(Effect.provide(spyingDraftStoreLayer));
 
     await Effect.runPromise(program);
   });
 
-  it("round-trips bigint draft values through CacheStore and serializes concurrent claims", async () => {
+  it("round-trips bigint draft values and serializes async concurrent claims", async () => {
+    const asyncCacheLayer = Layer.effect(
+      CacheStore,
+      Effect.gen(function* () {
+        const inner = yield* CacheStore;
+
+        return {
+          ...inner,
+          get: (key) => Effect.yieldNow.pipe(Effect.flatMap(() => inner.get(key))),
+          delete: (key) => Effect.yieldNow.pipe(Effect.flatMap(() => inner.delete(key))),
+        };
+      }),
+    ).pipe(Layer.provide(CacheDriver.memory()));
+
     const draftStoreLayer = CommandTreeDraftStoreFromCacheLayer.pipe(
-      Layer.provide(CacheDriver.memory()),
+      Layer.provide(asyncCacheLayer),
     );
 
     const ownerId = decodeUserId(USER_ID);
@@ -324,10 +407,64 @@ describe("v0.7.0 audit regressions", () => {
     );
   });
 
-  it("trims inline param inputs and enforces 0..0xffffff range on color", async () => {
+  it("encodes and decodes ModalWireFrame ADTs with escaping and rejects malformed wire inputs", async () => {
+    const ownerId = decodeUserId(USER_ID);
+    const leafIdx = LeafIndex.make(2);
+    const wizardId = WizardId.make("wiz12345");
+    const specialField = "a:b\\c%d";
+
+    const clearId = await Effect.runPromise(
+      encodeModalWireFrame(
+        "rk1234",
+        ModalWireFrame.WizardButton({
+          leafIdx,
+          ownerId,
+          wizardId,
+          op: WizardButtonOp.Clear({ fieldName: specialField }),
+        }),
+      ),
+    );
+
+    const decodedClear = decodeWizardButtonFrame(clearId);
+
+    expect(Option.isSome(decodedClear)).toBe(true);
+
+    if (Option.isSome(decodedClear)) {
+      expect(decodedClear.value.leafIdx).toBe(leafIdx);
+      expect(decodedClear.value.ownerId).toBe(ownerId);
+      expect(decodedClear.value.wizardId).toBe(wizardId);
+      expect(WizardButtonOp.$is("Clear")(decodedClear.value.op)).toBe(true);
+
+      if (WizardButtonOp.$is("Clear")(decodedClear.value.op)) {
+        expect(decodedClear.value.op.fieldName).toBe(specialField);
+      }
+    }
+
+    expect(Option.isNone(decodeWizardButtonFrame(`${clearId}:trailing`))).toBe(true);
+    expect(Option.isNone(decodeWizardButtonFrame(clearId.replace("c1:", "c2:")))).toBe(true);
+    expect(Option.isNone(decodeWizardButtonFrame("c1:rk1234:0:!!!:wiz12345:submit"))).toBe(true);
+    expect(Option.isNone(decodeWizardModalFrame("c1:rk1234:0:1::0"))).toBe(true);
+    expect(Option.isNone(decodeSelectFrame("not-a-valid-custom-id"))).toBe(true);
+    expect(Option.isNone(decodeModalFrame("c1:rk1234:0"))).toBe(true);
+  });
+
+  it("trims inline string, integer, and user params and enforces 0..0xffffff range on color", async () => {
+    const strParam = TreeParam.string("note", { description: "Note", required: true });
     const intParam = TreeParam.integer("count", { description: "Count", required: true });
     const userParam = TreeParam.user("member", { description: "Member", required: true });
     const colorParam = TreeParam.color("accent", { description: "Color", required: true });
+
+    const trimmedStr = await Effect.runPromise(
+      decodeInlineParamValue("act", strParam, "  hello  "),
+    );
+
+    expect(trimmedStr).toBe("hello");
+
+    const blankStrExit = await Effect.runPromiseExit(
+      decodeInlineParamValue("act", strParam, "   "),
+    );
+
+    expect(Exit.isFailure(blankStrExit)).toBe(true);
 
     const trimmedInt = await Effect.runPromise(decodeInlineParamValue("act", intParam, " 42 "));
 
@@ -401,12 +538,36 @@ describe("v0.7.0 audit regressions", () => {
     ).toThrow();
   });
 
-  it("enforces ExactConfig excess-property checks and CommandSync RuntimeOut compatibility at compile time", () => {
+  it("enforces ExactConfig, CommandSync RuntimeOut, and Action.modal onError-before-handler typing", () => {
     TreeParam.string("ok", {
       description: "Valid",
       // @ts-expect-error excess config key must be rejected by ExactConfig
       min: 1,
     });
+
+    const modalWithOnErrorFirst = Action.modal({
+      id: "order-test-modal",
+      fields: {
+        age: ModalField.text({ schema: Schema.FiniteFromString, required: false }),
+      },
+      onError: (ctx) => {
+        const err = Cause.findErrorOption(ctx.cause);
+
+        if (Option.isSome(err) && ModalFieldDecodeError.is(err.value)) {
+          return { content: `Invalid ${err.value.field}`, ephemeral: true };
+        }
+
+        return ctx.fallback();
+      },
+      handler: ({ fields }) =>
+        Effect.gen(function* () {
+          const responder = yield* DeferredResponder;
+
+          yield* responder.editReply(`age=${String(Option.getOrUndefined(fields.age))}`);
+        }),
+    });
+
+    expect(modalWithOnErrorFirst.actionKind._tag).toBe("Modal");
 
     class CustomRuntimeService extends Context.Service<
       CustomRuntimeService,
