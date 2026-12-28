@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Effect, Layer, Option, Predicate, Schema } from "effect";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
@@ -11,11 +11,11 @@ import {
 import { ComponentType } from "effecord/model/message";
 import { RoleId } from "effecord/model/role";
 import {
+  Conducord,
   Guards,
   InitialResponder,
   InteractionDispatcher,
   Middleware,
-  RouteRegistry,
 } from "../src/index";
 import { Container, TextDisplay } from "../src/ui/index";
 import {
@@ -25,9 +25,11 @@ import {
   TreeParam,
   TreeShared,
   type CommandTreeDraftRecord,
+  type DraftFieldValue,
 } from "../src/command-tree/index";
 
 const decodeInteraction = Schema.decodeSync(Interaction);
+const decodeUnknownInteraction = Schema.decodeUnknownSync(Interaction);
 const decodeRoleId = Schema.decodeSync(RoleId);
 
 const OWNER_ID = "500000000000000001";
@@ -233,16 +235,52 @@ const makeButtonInteraction = (
     },
   });
 
+interface TestModalComponentPayload {
+  readonly type: number;
+  readonly custom_id: string;
+  readonly value?: string | boolean | number;
+  readonly values?: ReadonlyArray<string>;
+}
+
+interface TestModalLabelPayload {
+  readonly type: number;
+  readonly component: TestModalComponentPayload;
+}
+
+interface TestAttachmentPayload {
+  readonly id: string;
+  readonly filename: string;
+  readonly size: number;
+  readonly url: string;
+  readonly proxy_url: string;
+  readonly content_type: string;
+}
+
 const makeModalSubmitInteraction = (
   customId: string,
-  components: ReadonlyArray<Record<string, unknown>>,
+  components: ReadonlyArray<TestModalLabelPayload>,
   options?: {
     readonly userId?: string;
     readonly withMessage?: boolean;
-    readonly attachments?: Readonly<Record<string, Record<string, unknown>>>;
+    readonly attachments?: Readonly<Record<string, TestAttachmentPayload>>;
   },
-): Interaction =>
-  decodeInteraction({
+): Interaction => {
+  interface TestModalDataPayload {
+    custom_id: string;
+    components: ReadonlyArray<TestModalLabelPayload>;
+    resolved?: { readonly attachments: Readonly<Record<string, TestAttachmentPayload>> };
+  }
+
+  const dataPayload: TestModalDataPayload = {
+    custom_id: customId,
+    components: [...components],
+  };
+
+  if (options?.attachments !== undefined) {
+    dataPayload.resolved = { attachments: options.attachments };
+  }
+
+  const basePayload = {
     id: "100000000000000205",
     application_id: "200000000000000002",
     type: InteractionType.enums.ModalSubmit,
@@ -264,61 +302,61 @@ const makeModalSubmitInteraction = (
       flags: 0,
       permissions: "0",
     },
-    ...(options?.withMessage
-      ? {
-          message: {
-            id: "400000000000000001",
-            channel_id: "400000000000000002",
-            author: {
-              id: "200000000000000002",
-              username: "bot",
-              discriminator: "0",
-              global_name: null,
-              avatar: null,
-              bot: true,
-            },
-            content: "",
-            timestamp: "2025-01-01T00:00:00.000Z",
-            edited_timestamp: null,
-            tts: false,
-            mention_everyone: false,
-            mentions: [],
-            mention_roles: [],
-            attachments: [],
-            embeds: [],
-            pinned: false,
-            type: 0,
-          },
-        }
-      : {}),
-    data: {
-      custom_id: customId,
-      components: [...components],
-      ...(options?.attachments !== undefined
-        ? { resolved: { attachments: options.attachments } }
-        : {}),
-    },
-  } as unknown as typeof Interaction.Encoded);
+    data: dataPayload,
+  };
 
-const findFirstSelectCustomId = (components: unknown): string | undefined => {
-  if (!Array.isArray(components)) {
+  if (options?.withMessage === true) {
+    return decodeUnknownInteraction({
+      ...basePayload,
+      message: {
+        id: "400000000000000001",
+        channel_id: "400000000000000002",
+        author: {
+          id: "200000000000000002",
+          username: "bot",
+          discriminator: "0",
+          global_name: null,
+          avatar: null,
+          bot: true,
+        },
+        content: "",
+        timestamp: "2025-01-01T00:00:00.000Z",
+        edited_timestamp: null,
+        tts: false,
+        mention_everyone: false,
+        mentions: [],
+        mention_roles: [],
+        attachments: [],
+        embeds: [],
+        pinned: false,
+        type: 0,
+      },
+    });
+  }
+
+  return decodeUnknownInteraction(basePayload);
+};
+
+interface WalkableComponent {
+  readonly type: number;
+  readonly customId?: string;
+  readonly components?: ReadonlyArray<WalkableComponent>;
+  readonly accessory?: WalkableComponent;
+}
+
+const findFirstSelectCustomId = (
+  components: ReadonlyArray<WalkableComponent> | undefined,
+): string | undefined => {
+  if (components === undefined) {
     return undefined;
   }
 
   for (const item of components) {
-    if (typeof item !== "object" || item === null) {
-      continue;
+    if (item.type === ComponentType.enums.StringSelect && Predicate.isString(item.customId)) {
+      return item.customId;
     }
 
-    const rec = item as Record<string, unknown>;
-
-    const cid = rec["customId"] ?? rec["custom_id"];
-
-    if (rec["type"] === ComponentType.enums.StringSelect && typeof cid === "string") {
-      return cid;
-    }
-
-    const nested = findFirstSelectCustomId(rec["components"]);
+    const nested = findFirstSelectCustomId(item.components);
 
     if (nested !== undefined) {
       return nested;
@@ -328,34 +366,28 @@ const findFirstSelectCustomId = (components: unknown): string | undefined => {
   return undefined;
 };
 
-const collectButtonCustomIds = (components: unknown, out: Array<string> = []): Array<string> => {
-  if (!Array.isArray(components)) {
+const collectButtonCustomIds = (
+  components: ReadonlyArray<WalkableComponent> | undefined,
+  out: Array<string> = [],
+): Array<string> => {
+  if (components === undefined) {
     return out;
   }
 
   for (const item of components) {
-    if (typeof item !== "object" || item === null) {
-      continue;
+    if (item.type === ComponentType.enums.Button && Predicate.isString(item.customId)) {
+      out.push(item.customId);
     }
 
-    const rec = item as Record<string, unknown>;
-
-    const cid = rec["customId"] ?? rec["custom_id"];
-
-    if (rec["type"] === ComponentType.enums.Button && typeof cid === "string") {
-      out.push(cid);
+    if (
+      item.accessory !== undefined &&
+      item.accessory.type === ComponentType.enums.Button &&
+      Predicate.isString(item.accessory.customId)
+    ) {
+      out.push(item.accessory.customId);
     }
 
-    if (typeof rec["accessory"] === "object" && rec["accessory"] !== null) {
-      const acc = rec["accessory"] as Record<string, unknown>;
-      const accCid = acc["customId"] ?? acc["custom_id"];
-
-      if (acc["type"] === ComponentType.enums.Button && typeof accCid === "string") {
-        out.push(accCid);
-      }
-    }
-
-    collectButtonCustomIds(rec["components"], out);
+    collectButtonCustomIds(item.components, out);
   }
 
   return out;
@@ -444,8 +476,12 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
     });
 
     const plugin = CommandTreePlugin.make({ trees: [tree] });
-    const registry = await Effect.runPromise(RouteRegistry.make(plugin.routes));
-    const dispatcher = InteractionDispatcher.make(registry);
+
+    const app = await Effect.runPromise(
+      Conducord.make({ routes: [], appLayer: Layer.empty, plugins: [plugin] }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
 
     const nonAdminAuto = await Effect.runPromise(
       dispatcher.dispatch(
@@ -459,7 +495,7 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
     );
 
     if (nonAdminAuto.type === InteractionCallbackType.enums.ApplicationCommandAutocompleteResult) {
-      expect(nonAdminAuto.data.choices?.map((c) => c.value)).toEqual(["public"]);
+      expect(nonAdminAuto.data.choices.map((c) => c.value)).toEqual(["public"]);
     }
 
     expect(statefulCalls).toBe(0);
@@ -476,8 +512,12 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
       const selectCustomId = findFirstSelectCustomId(menuResp.data.components);
       expect(selectCustomId).toBeDefined();
 
+      if (selectCustomId === undefined) {
+        throw new Error("Expected select customId");
+      }
+
       const wrongUserResp = await Effect.runPromise(
-        dispatcher.dispatch(makeSelectInteraction(selectCustomId!, ["0"], OTHER_USER_ID, [])),
+        dispatcher.dispatch(makeSelectInteraction(selectCustomId, ["0"], OTHER_USER_ID, [])),
       );
 
       expect(wrongUserResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
@@ -485,7 +525,7 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
       expect(statefulCalls).toBe(0);
 
       const okResp = await Effect.runPromise(
-        dispatcher.dispatch(makeSelectInteraction(selectCustomId!, ["0"], OWNER_ID, [])),
+        dispatcher.dispatch(makeSelectInteraction(selectCustomId, ["0"], OWNER_ID, [])),
       );
 
       expect(okResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
@@ -506,13 +546,23 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
     );
 
     expect(bypassedFastPath.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
     if (bypassedFastPath.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
       expect(bypassedFastPath.data.content).not.toBe("secret-ok");
     }
   });
 
   it("opens stateless modal for 1-5 params and resolves FileUpload Attachment + Checkbox + RadioGroup + ColorPicker", async () => {
-    let received: Record<string, unknown> | undefined;
+    interface CapturedBug {
+      readonly title: string;
+      readonly urgent: Option.Option<boolean>;
+      readonly env: string;
+      readonly accent: Option.Option<number>;
+      readonly screenshotFilename: string | undefined;
+      readonly priority: DraftFieldValue | undefined;
+    }
+
+    let received: CapturedBug | undefined;
 
     const tree = CommandTree.root("ticket", {
       description: "Tickets",
@@ -546,7 +596,14 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
               ],
               handler: ({ params, parent }) =>
                 Effect.gen(function* () {
-                  received = { params, parent };
+                  received = {
+                    title: params.title,
+                    urgent: params.urgent,
+                    env: params.env,
+                    accent: params.accent,
+                    screenshotFilename: params.screenshot[0]?.filename,
+                    priority: parent.priority,
+                  };
                   const responder = yield* InitialResponder;
 
                   yield* responder.reply("bug-filed");
@@ -558,8 +615,12 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
     });
 
     const plugin = CommandTreePlugin.make({ trees: [tree] });
-    const registry = await Effect.runPromise(RouteRegistry.make(plugin.routes));
-    const dispatcher = InteractionDispatcher.make(registry);
+
+    const app = await Effect.runPromise(
+      Conducord.make({ routes: [], appLayer: Layer.empty, plugins: [plugin] }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
 
     const modalResp = await Effect.runPromise(
       dispatcher.dispatch(
@@ -636,24 +697,30 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
       expect(submitResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
       expect(received).toBeDefined();
 
-      const params = received?.["params"] as Record<string, unknown>;
-      const parent = received?.["parent"] as Record<string, unknown>;
+      if (received === undefined) {
+        throw new Error("Expected bug handler to be called");
+      }
 
-      expect(params["title"]).toBe("Crash");
-      expect(Option.getOrUndefined(params["urgent"] as Option.Option<boolean>)).toBe(true);
-      expect(params["env"]).toBe("prod");
-      expect(Option.getOrUndefined(params["accent"] as Option.Option<number>)).toBe(0x5865f2);
-      expect(
-        (params["screenshot"] as ReadonlyArray<{ readonly filename: string }>)[0]?.filename,
-      ).toBe("crash.png");
-      expect(parent["priority"]).toBe(5);
+      expect(received.title).toBe("Crash");
+      expect(Option.getOrUndefined(received.urgent)).toBe(true);
+      expect(received.env).toBe("prod");
+      expect(Option.getOrUndefined(received.accent)).toBe(0x5865f2);
+      expect(received.screenshotFilename).toBe("crash.png");
+      expect(received.priority).toBe(5);
     }
   });
 
   it("runs 6+ param multi-modal wizard with partial save, attachment preservation, Clear file, double-submit guard, and DraftExpired", async () => {
     const { map, layer } = makeInMemoryDraftStoreLayer();
     let submitCount = 0;
-    let lastParams: Record<string, unknown> | undefined;
+
+    interface CapturedWizardParams {
+      readonly f1: string;
+      readonly f6: string;
+      readonly resumeFilename: string | undefined;
+    }
+
+    let lastParams: CapturedWizardParams | undefined;
     const paramErrors: Array<string> = [];
 
     const tree = CommandTree.root("wiz", {
@@ -681,7 +748,11 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
               handler: ({ params }) =>
                 Effect.gen(function* () {
                   submitCount += 1;
-                  lastParams = params as Record<string, unknown>;
+                  lastParams = {
+                    f1: params.f1,
+                    f6: params.f6,
+                    resumeFilename: params.resume[0]?.filename,
+                  };
                   const responder = yield* InitialResponder;
 
                   yield* responder.reply("wizard-done");
@@ -693,8 +764,13 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
     });
 
     const plugin = CommandTreePlugin.make({ trees: [tree] });
-    const registry = await Effect.runPromise(RouteRegistry.make(plugin.routes));
-    const dispatcher = InteractionDispatcher.make(registry);
+
+    const app = await Effect.runPromise(
+      Conducord.make({ routes: [], appLayer: Layer.empty, plugins: [plugin] }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
+
     const run = (ix: Interaction) =>
       Effect.runPromise(dispatcher.dispatch(ix).pipe(Effect.provide(layer)));
 
@@ -709,16 +785,22 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
       cardResp.type === InteractionCallbackType.enums.ChannelMessageWithSource
         ? collectButtonCustomIds(cardResp.data.components)
         : [];
-    const openPage0 = buttons.find((id) => id.includes(":open:0"))!;
-    const openPage1 = buttons.find((id) => id.includes(":open:1"))!;
-    const submitBtn = buttons.find((id) => id.endsWith(":submit"))!;
+
+    const openPage0 = buttons.find((id) => id.includes(":open:0"));
+    const openPage1 = buttons.find((id) => id.includes(":open:1"));
+    const submitBtn = buttons.find((id) => id.endsWith(":submit"));
 
     expect(openPage0).toBeDefined();
     expect(openPage1).toBeDefined();
     expect(submitBtn).toBeDefined();
 
+    if (openPage0 === undefined || openPage1 === undefined || submitBtn === undefined) {
+      throw new Error("Expected wizard buttons");
+    }
+
     const modal0 = await run(makeButtonInteraction(openPage0));
     expect(modal0.type).toBe(InteractionCallbackType.enums.Modal);
+
     const modal0Id =
       modal0.type === InteractionCallbackType.enums.Modal ? modal0.data.customId : "";
 
@@ -773,6 +855,7 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
       afterPage0.type === InteractionCallbackType.enums.UpdateMessage
         ? collectButtonCustomIds(afterPage0.data?.components)
         : [];
+
     const clearFileBtn = buttonsAfterPage0.find((id) => id.includes(":clear:resume"));
     expect(clearFileBtn).toBeDefined();
 
@@ -813,6 +896,7 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
     expect(savedAfterReopen?.attachments["resume"]?.[0]?.filename).toBe("alice-cv.pdf");
 
     const modal1 = await run(makeButtonInteraction(openPage1));
+
     const modal1Id =
       modal1.type === InteractionCallbackType.enums.Modal ? modal1.data.customId : "";
 
@@ -832,11 +916,9 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
     const submitResp = await run(makeButtonInteraction(submitBtn));
     expect(submitResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
     expect(submitCount).toBe(1);
-    expect(lastParams?.["f1"]).toBe("Alice Updated");
-    expect(lastParams?.["f6"]).toBe("Ready");
-    expect(
-      (lastParams?.["resume"] as ReadonlyArray<{ readonly filename: string }>)[0]?.filename,
-    ).toBe("alice-cv.pdf");
+    expect(lastParams?.f1).toBe("Alice Updated");
+    expect(lastParams?.f6).toBe("Ready");
+    expect(lastParams?.resumeFilename).toBe("alice-cv.pdf");
     expect(map.size).toBe(0);
 
     await run(makeButtonInteraction(submitBtn));

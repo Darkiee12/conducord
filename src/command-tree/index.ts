@@ -9,6 +9,7 @@ export const CommandTree = {
 } as const;
 
 export { CommandTreePlugin, type CommandTreePluginConfig } from "./plugin.ts";
+
 export {
   COMMAND_TREE_DRAFT_TTL_MS,
   CommandTreeDraftStore,
@@ -17,10 +18,12 @@ export {
   makeWizardId,
   toSavedDraftAttachment,
   type CommandTreeDraftRecord,
+  type DraftFieldValue,
   type CommandTreeDraftStoreService,
   type DraftStatus,
   type SavedDraftAttachment,
 } from "./draft-store.ts";
+
 export {
   TreeParam,
   TreeParamError,
@@ -49,6 +52,7 @@ export {
   type ValidModalCount,
   type ValidStatelessModalCount,
 } from "./params.ts";
+
 export type {
   AnyCommandTreeBranchChild,
   AnyCommandTreeBranchNode,

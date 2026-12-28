@@ -45,6 +45,7 @@ export {
 export { normalizeCommandMetadata } from "./metadata.ts";
 
 export {
+  buildDynamicSubcommandRoute,
   Command,
   type CollectedCommandModuleEntry,
   type CollectedContextMenuEntry,

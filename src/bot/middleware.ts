@@ -641,12 +641,25 @@ function makeMiddleware<
     next: Effect.Effect<void, NextE, NextR>,
   ) => Effect.Effect<void, E | NextE, Exclude<NextR, Provides> | R>;
 }): MiddlewareDefinition<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase> {
+  const scope = Predicate.isString(options.scope) ? options.scope : "all";
+  const phase = Predicate.isString(options.phase) ? options.phase : "post-ack";
+
+  if (options.filterable === true) {
+    return {
+      kind: "Middleware",
+      name: options.name,
+      scope,
+      phase,
+      filterable: true as const,
+      run: options.run,
+    };
+  }
+
   return {
     kind: "Middleware",
     name: options.name,
-    scope: Predicate.isString(options.scope) ? options.scope : "all",
-    phase: Predicate.isString(options.phase) ? options.phase : "post-ack",
-    ...(options.filterable === true ? { filterable: true as const } : {}),
+    scope,
+    phase,
     run: options.run,
   };
 }

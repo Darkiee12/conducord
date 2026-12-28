@@ -2,12 +2,13 @@ import type { ActionRouteDefinition } from "#bot/action";
 import { CommandGroup, SubcommandGroup } from "#bot/command";
 import type { LeafCommandRouteDefinition, SubcommandGroupDefinition } from "#bot/command/types";
 import type { Invocation } from "#bot/invocation";
-import type { CommandDescription, SlashCommandName } from "#bot/metadata";
 import type { AnyMiddleware } from "#bot/middleware";
-import { Plugin, type EmptyPluginSpec, type PluginDefinition } from "#bot/plugin";
-import type { AnyBotRoute } from "#bot/primitives";
+import { Plugin, type EmptyPluginSpec } from "#bot/plugin";
+
+import type { AllResponders, AnyBotRoute } from "#bot/primitives";
 import { compileInlineBranch } from "./compile-inline.ts";
-import { compileModalBranch } from "./compile-modal.ts";
+import { compileModalBranch, type ModalBranchError } from "./compile-modal.ts";
+import { toCommandDescription, toSlashCommandName } from "./shared.ts";
 import type {
   AnyCommandTreeBranchNode,
   AnyCommandTreeRootNode,
@@ -17,7 +18,14 @@ import type {
   RootRequirementsOf,
 } from "./types.ts";
 
-export interface CommandTreePluginConfig<Trees extends ReadonlyArray<AnyCommandTreeRootNode>> {
+export interface CommandTreePluginConfig<
+  TreeE = never,
+  TreeR = never,
+  TreeAckR = never,
+  TreeAutoR = never,
+  Trees extends ReadonlyArray<AnyCommandTreeRootNode<TreeE, TreeR, TreeAckR, TreeAutoR>> =
+    ReadonlyArray<AnyCommandTreeRootNode<TreeE, TreeR, TreeAckR, TreeAutoR>>,
+> {
   readonly name?: string;
   readonly trees: Trees;
 }
@@ -31,15 +39,24 @@ export interface CommandTreePluginSpec<
   readonly routeAutoR: RootAutoRequirementsOf<Trees[number]>;
 }
 
-const compileBranchNode = (
+interface CompiledBranchResult<E, R, AckR, AutoR> {
+  readonly subcommand: LeafCommandRouteDefinition<
+    ModalBranchError<E>,
+    Exclude<R, AllResponders>,
+    AckR,
+    AutoR | R
+  >;
+  readonly actions: ReadonlyArray<
+    ActionRouteDefinition<ModalBranchError<E>, Exclude<R, AllResponders>, never, AckR>
+  >;
+}
+
+const compileBranchNode = <E, R, AckR, AutoR>(
   rootName: string,
   branchPath: string,
-  branch: AnyCommandTreeBranchNode,
-  inheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, any, any>>,
-): {
-  readonly subcommand: LeafCommandRouteDefinition<any, any, any, any>;
-  readonly actions: ReadonlyArray<ActionRouteDefinition<any, any, any, any, any>>;
-} => {
+  branch: AnyCommandTreeBranchNode<E, R, AckR, AutoR>,
+  inheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>,
+): CompiledBranchResult<E, R, AckR, AutoR> => {
   if (branch.paramMode === "modal") {
     return compileModalBranch(rootName, branchPath, branch, inheritedMiddleware);
   }
@@ -50,32 +67,39 @@ const compileBranchNode = (
   };
 };
 
-const compileRootTree = (
-  root: AnyCommandTreeRootNode,
-): ReadonlyArray<AnyBotRoute<any, any, any, any>> => {
-  const actions: Array<ActionRouteDefinition<any, any, any, any, any>> = [];
+const compileRootTree = <E, R, AckR, AutoR>(
+  root: AnyCommandTreeRootNode<E, R, AckR, AutoR>,
+): ReadonlyArray<AnyBotRoute<ModalBranchError<E>, Exclude<R, AllResponders>, AckR, AutoR | R>> => {
+  const actions: Array<
+    ActionRouteDefinition<ModalBranchError<E>, Exclude<R, AllResponders>, never, AckR>
+  > = [];
+
   const children: Array<
-    LeafCommandRouteDefinition<any, any, any, any> | SubcommandGroupDefinition<any, any, any, any>
+    | LeafCommandRouteDefinition<ModalBranchError<E>, Exclude<R, AllResponders>, AckR, AutoR | R>
+    | SubcommandGroupDefinition<ModalBranchError<E>, Exclude<R, AllResponders>, AckR, AutoR | R>
   > = [];
 
   for (const child of root.children) {
-    if ("kind" in child) {
+    if (child.kind === "CommandRoute") {
       children.push(child);
       continue;
     }
 
-    if (child._tag === "CommandTreeBranch") {
+    if (child.kind === "CommandTreeBranch") {
       const compiled = compileBranchNode(root.name, child.name, child, root.middleware);
       children.push(compiled.subcommand);
       actions.push(...compiled.actions);
       continue;
     }
 
-    const groupSubcommands: Array<LeafCommandRouteDefinition<any, any, any, any>> = [];
+    const groupSubcommands: Array<
+      LeafCommandRouteDefinition<ModalBranchError<E>, Exclude<R, AllResponders>, AckR, AutoR | R>
+    > = [];
+
     const groupMiddleware = [...root.middleware, ...child.middleware];
 
     for (const groupChild of child.children) {
-      if ("kind" in groupChild) {
+      if (groupChild.kind === "CommandRoute") {
         groupSubcommands.push(groupChild);
         continue;
       }
@@ -86,48 +110,50 @@ const compileRootTree = (
         groupChild,
         groupMiddleware,
       );
+
       groupSubcommands.push(compiled.subcommand);
       actions.push(...compiled.actions);
     }
 
-    if (groupSubcommands.length > 0) {
+    const firstGroupSub = groupSubcommands[0];
+
+    if (firstGroupSub !== undefined) {
       const subGroup = SubcommandGroup.make({
-        name: child.name as SlashCommandName,
-        description: child.description as CommandDescription,
-        subcommands: groupSubcommands as unknown as readonly [
-          LeafCommandRouteDefinition<any, any, any, any>,
-          ...ReadonlyArray<LeafCommandRouteDefinition<any, any, any, any>>,
-        ],
+        name: toSlashCommandName(child.name),
+        description: toCommandDescription(child.description),
+        subcommands: [firstGroupSub, ...groupSubcommands.slice(1)],
       });
+
       children.push(subGroup);
     }
   }
 
+  const firstChild = children[0];
+
+  if (firstChild === undefined) {
+    return actions;
+  }
+
   const groupRoute = CommandGroup.make({
-    name: root.name as SlashCommandName,
-    description: root.description as CommandDescription,
-    subcommands: children as unknown as readonly [
-      LeafCommandRouteDefinition<any, any, any, any>,
-      ...ReadonlyArray<LeafCommandRouteDefinition<any, any, any, any>>,
-    ],
+    name: toSlashCommandName(root.name),
+    description: toCommandDescription(root.description),
+    subcommands: [firstChild, ...children.slice(1)],
   });
 
-  return [
-    groupRoute as unknown as AnyBotRoute<any, any, any, any>,
-    ...(actions as unknown as ReadonlyArray<AnyBotRoute<any, any, any, any>>),
-  ];
+  return [groupRoute, ...actions];
 };
 
 export const CommandTreePlugin = {
-  make: <const Trees extends ReadonlyArray<AnyCommandTreeRootNode>>(
-    config: CommandTreePluginConfig<Trees>,
-  ): PluginDefinition<string, CommandTreePluginSpec<Trees>, never> => {
+  make: <TreeE, TreeR, TreeAckR, TreeAutoR>(config: {
+    readonly name?: string;
+    readonly trees: ReadonlyArray<AnyCommandTreeRootNode<TreeE, TreeR, TreeAckR, TreeAutoR>>;
+  }) => {
     const routes: Array<
       AnyBotRoute<
-        RootErrorOf<Trees[number]>,
-        RootRequirementsOf<Trees[number]>,
-        RootAckRequirementsOf<Trees[number]>,
-        RootAutoRequirementsOf<Trees[number]>
+        ModalBranchError<TreeE>,
+        Exclude<TreeR, AllResponders>,
+        TreeAckR,
+        TreeAutoR | TreeR
       >
     > = [];
 
@@ -138,6 +164,6 @@ export const CommandTreePlugin = {
     return Plugin.make({
       name: config.name ?? "conducord/command-tree",
       routes,
-    }) as unknown as PluginDefinition<string, CommandTreePluginSpec<Trees>, never>;
+    });
   },
 } as const;

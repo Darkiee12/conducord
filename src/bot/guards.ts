@@ -4,11 +4,7 @@ import type { PermissionFlag } from "effecord/model/permission";
 import type { RoleId } from "effecord/model/role";
 import type { UserId } from "effecord/model/user";
 import { Invocation } from "#bot/invocation";
-import type {
-  MiddlewareDefinition,
-  MiddlewareError,
-  MiddlewareRequirements,
-} from "#bot/middleware";
+import type { MiddlewareDefinition } from "#bot/middleware";
 import { GuardError, type GuardErrorCode } from "#errors";
 
 export const RequireRolesMode = Schema.Literals(["any", "all"]);
@@ -37,23 +33,30 @@ export type GuardMiddleware<
 
 export type FilterableGuardMiddleware<R = never, E = never> = GuardMiddleware<R, E, true>;
 
-type IsFilterableGuard<M> =
-  M extends MiddlewareDefinition<
-    Invocation,
-    never,
-    infer _E,
-    infer _R,
-    "execute",
-    "pre-ack",
-    infer Filterable
-  >
-    ? [Filterable] extends [true]
-      ? true
-      : false
-    : false;
+const buildGuardMiddleware = <R, E>(
+  name: string,
+  filterable: boolean,
+  run: GuardMiddleware<R, E>["run"],
+): GuardMiddleware<R, E> => {
+  if (filterable) {
+    return {
+      kind: "Middleware",
+      name,
+      phase: "pre-ack",
+      scope: "execute",
+      filterable: true as const,
+      run,
+    };
+  }
 
-type AllGuardsFilterable<T extends ReadonlyArray<AnyPreAckGuard>> =
-  IsFilterableGuard<T[number]> extends true ? true : false;
+  return {
+    kind: "Middleware",
+    name,
+    phase: "pre-ack",
+    scope: "execute",
+    run,
+  };
+};
 
 const makeGuardError = (
   code: GuardErrorCode,
@@ -97,13 +100,10 @@ function requireGuild<E = never, R = never>(
     | Effect.Effect<GuildId | ReadonlyArray<GuildId>, E, R>,
   message = "This command cannot be used in this server.",
 ): GuardMiddleware<R, E> {
-  return {
-    kind: "Middleware",
-    name: "guards:requireGuild",
-    phase: "pre-ack",
-    scope: "execute",
-    ...(!Effect.isEffect(allowedGuilds) ? { filterable: true as const } : {}),
-    run: (invocation, next) =>
+  return buildGuardMiddleware(
+    "guards:requireGuild",
+    !Effect.isEffect(allowedGuilds),
+    (invocation, next) =>
       Effect.gen(function* () {
         const guildId = Invocation.guildId(invocation);
 
@@ -120,7 +120,7 @@ function requireGuild<E = never, R = never>(
 
         return yield* next;
       }),
-  };
+  );
 }
 
 function requireRoles(
@@ -137,38 +137,32 @@ function requireRoles<E = never, R = never>(
 ): GuardMiddleware<R, E> {
   const resolvedOptions = resolveRequireRolesOptions(options);
 
-  return {
-    kind: "Middleware",
-    name: "guards:requireRoles",
-    phase: "pre-ack",
-    scope: "execute",
-    ...(!Effect.isEffect(roles) ? { filterable: true as const } : {}),
-    run: (invocation, next) =>
-      Effect.gen(function* () {
-        const memberRoles = Invocation.memberRoles(invocation);
+  return buildGuardMiddleware("guards:requireRoles", !Effect.isEffect(roles), (invocation, next) =>
+    Effect.gen(function* () {
+      const memberRoles = Invocation.memberRoles(invocation);
 
-        if (memberRoles.length === 0) {
-          return yield* makeGuardError("MISSING_ROLES", resolvedOptions.message);
-        }
+      if (memberRoles.length === 0) {
+        return yield* makeGuardError("MISSING_ROLES", resolvedOptions.message);
+      }
 
-        const required = Effect.isEffect(roles) ? yield* roles : roles;
+      const required = Effect.isEffect(roles) ? yield* roles : roles;
 
-        if (required.length === 0) {
-          return yield* makeGuardError("MISSING_ROLES", resolvedOptions.message);
-        }
+      if (required.length === 0) {
+        return yield* makeGuardError("MISSING_ROLES", resolvedOptions.message);
+      }
 
-        const matched =
-          resolvedOptions.mode === "all"
-            ? required.every((roleId) => memberRoles.includes(roleId))
-            : required.some((roleId) => memberRoles.includes(roleId));
+      const matched =
+        resolvedOptions.mode === "all"
+          ? required.every((roleId) => memberRoles.includes(roleId))
+          : required.some((roleId) => memberRoles.includes(roleId));
 
-        if (!matched) {
-          return yield* makeGuardError("MISSING_ROLES", resolvedOptions.message);
-        }
+      if (!matched) {
+        return yield* makeGuardError("MISSING_ROLES", resolvedOptions.message);
+      }
 
-        return yield* next;
-      }),
-  };
+      return yield* next;
+    }),
+  );
 }
 
 function ownersOnly(owners: ReadonlyArray<UserId>, message?: string): FilterableGuardMiddleware;
@@ -180,98 +174,97 @@ function ownersOnly<E = never, R = never>(
   owners: ReadonlyArray<UserId> | Effect.Effect<ReadonlyArray<UserId>, E, R>,
   message = "Only bot owners can use this command.",
 ): GuardMiddleware<R, E> {
-  return {
-    kind: "Middleware",
-    name: "guards:ownersOnly",
-    phase: "pre-ack",
-    scope: "execute",
-    ...(!Effect.isEffect(owners) ? { filterable: true as const } : {}),
-    run: (invocation, next) =>
-      Effect.gen(function* () {
-        const userId = Invocation.userId(invocation);
+  return buildGuardMiddleware("guards:ownersOnly", !Effect.isEffect(owners), (invocation, next) =>
+    Effect.gen(function* () {
+      const userId = Invocation.userId(invocation);
 
-        if (Option.isNone(userId)) {
-          return yield* makeGuardError("OWNERS_ONLY", message);
-        }
+      if (Option.isNone(userId)) {
+        return yield* makeGuardError("OWNERS_ONLY", message);
+      }
 
-        const allowedOwners = Effect.isEffect(owners) ? yield* owners : owners;
+      const allowedOwners = Effect.isEffect(owners) ? yield* owners : owners;
 
-        if (!allowedOwners.includes(userId.value)) {
-          return yield* makeGuardError("OWNERS_ONLY", message);
-        }
+      if (!allowedOwners.includes(userId.value)) {
+        return yield* makeGuardError("OWNERS_ONLY", message);
+      }
 
-        return yield* next;
-      }),
-  };
+      return yield* next;
+    }),
+  );
 }
 
-type AnyPreAckGuard = MiddlewareDefinition<Invocation, never, any, any, "execute", "pre-ack">;
-
-const anyGuard = <const T extends readonly [AnyPreAckGuard, ...ReadonlyArray<AnyPreAckGuard>]>(
-  guards: T,
+function anyGuard<MwE, MwR>(
+  guards: readonly [
+    MiddlewareDefinition<Invocation, never, MwE, MwR, "execute", "pre-ack", true>,
+    ...ReadonlyArray<MiddlewareDefinition<Invocation, never, MwE, MwR, "execute", "pre-ack", true>>,
+  ],
   fallbackMessage?: string,
-): AllGuardsFilterable<T> extends true
-  ? FilterableGuardMiddleware<MiddlewareRequirements<T[number]>, MiddlewareError<T[number]>>
-  : GuardMiddleware<MiddlewareRequirements<T[number]>, MiddlewareError<T[number]>> => {
+): FilterableGuardMiddleware<MwR, MwE>;
+function anyGuard<MwE, MwR>(
+  guards: readonly [
+    MiddlewareDefinition<Invocation, never, MwE, MwR, "execute", "pre-ack">,
+    ...ReadonlyArray<MiddlewareDefinition<Invocation, never, MwE, MwR, "execute", "pre-ack">>,
+  ],
+  fallbackMessage?: string,
+): GuardMiddleware<MwR, MwE>;
+function anyGuard<MwE, MwR>(
+  guards: readonly [
+    MiddlewareDefinition<Invocation, never, MwE, MwR, "execute", "pre-ack">,
+    ...ReadonlyArray<MiddlewareDefinition<Invocation, never, MwE, MwR, "execute", "pre-ack">>,
+  ],
+  fallbackMessage?: string,
+): GuardMiddleware<MwR, MwE> {
   const allFilterable = guards.every((guard) => guard.filterable === true);
 
-  return {
-    kind: "Middleware",
-    name: "guards:any",
-    phase: "pre-ack",
-    scope: "execute",
-    ...(allFilterable ? { filterable: true as const } : {}),
-    run: (invocation, next) =>
-      Effect.gen(function* () {
-        let lastGuardError: Option.Option<GuardError> = Option.none();
+  return buildGuardMiddleware("guards:any", allFilterable, (invocation, next) =>
+    Effect.gen(function* () {
+      let lastGuardError: Option.Option<GuardError> = Option.none();
 
-        for (const guard of guards) {
-          const passedRef = yield* Ref.make(false);
-          const probe = Ref.set(passedRef, true);
-          const outcome = yield* Effect.result(guard.run(invocation, probe));
+      for (const guard of guards) {
+        const passedRef = yield* Ref.make(false);
+        const probe = Ref.set(passedRef, true);
+        const outcome = yield* Effect.result(guard.run(invocation, probe));
 
-          if (Result.isSuccess(outcome)) {
-            const passed = yield* Ref.get(passedRef);
+        if (Result.isSuccess(outcome)) {
+          const passed = yield* Ref.get(passedRef);
 
-            if (passed) {
-              return yield* next;
-            }
-
-            continue;
+          if (passed) {
+            return yield* next;
           }
 
-          const failure = outcome.failure;
-
-          if (failure instanceof GuardError) {
-            lastGuardError = Option.some(failure);
-            continue;
-          }
-
-          return yield* Effect.fail(failure);
+          continue;
         }
 
-        const finalError = Option.match(lastGuardError, {
-          onNone: () =>
-            makeGuardError(
-              "MISSING_PERMISSIONS",
-              fallbackMessage ?? "You do not have permission to use this command.",
-            ),
-          onSome: (err) =>
-            Predicate.isString(fallbackMessage)
-              ? new GuardError({
-                  code: err.code,
-                  message: fallbackMessage,
-                  retryAfterMs: err.retryAfterMs,
-                })
-              : err,
-        });
+        const failure = outcome.failure;
 
-        return yield* finalError;
-      }),
-  } as AllGuardsFilterable<T> extends true
-    ? FilterableGuardMiddleware<MiddlewareRequirements<T[number]>, MiddlewareError<T[number]>>
-    : GuardMiddleware<MiddlewareRequirements<T[number]>, MiddlewareError<T[number]>>;
-};
+        if (failure instanceof GuardError) {
+          lastGuardError = Option.some(failure);
+          continue;
+        }
+
+        return yield* Effect.fail(failure);
+      }
+
+      const finalError = Option.match(lastGuardError, {
+        onNone: () =>
+          makeGuardError(
+            "MISSING_PERMISSIONS",
+            fallbackMessage ?? "You do not have permission to use this command.",
+          ),
+        onSome: (err) =>
+          Predicate.isString(fallbackMessage)
+            ? new GuardError({
+                code: err.code,
+                message: fallbackMessage,
+                retryAfterMs: err.retryAfterMs,
+              })
+            : err,
+      });
+
+      return yield* finalError;
+    }),
+  );
+}
 
 export const Guards = {
   deny: (

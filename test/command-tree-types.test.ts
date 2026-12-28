@@ -90,7 +90,7 @@ import {
   TreeShared,
 } from "${SRC_COMMAND_TREE}";
 
-class Db extends Context.Service<Db, { readonly ping: () => Effect.Effect<void> }>()("test/Db") {}
+class Db extends Context.Service<Db, { readonly ping: Effect.Effect<void> }>()("test/Db") {}
 
 const modalTree = CommandTree.root("admin", {
   description: "Admin tools",
@@ -117,7 +117,7 @@ const modalTree = CommandTree.root("admin", {
               const _r: string = params.reason;
               const _d: number = params.days;
               const _n: Option.Option<boolean> = params.notify;
-              yield* db.ping();
+              yield* db.ping;
             }),
         }),
       ],

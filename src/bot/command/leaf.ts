@@ -934,3 +934,43 @@ export const Command = {
   collectRouteModule,
   collectContextMenus,
 } as const;
+
+export const buildDynamicSubcommandRoute = <E, R, AckR, AutoR>(config: {
+  readonly name: string;
+  readonly description: string;
+  readonly options: CommandOptionsSchema;
+  readonly autocomplete?: Record<string, RawAutocompleteHandler<E, AutoR>>;
+  readonly resolveAckPolicy: AckPolicyResolver<AckPolicy, E, AckR>;
+  readonly handler: (
+    context: SlashCommandHandlerContext<CommandOptionsSchema>,
+  ) => Effect.Effect<void, E, R>;
+}): CommandRouteDefinition<E, Exclude<R, AllResponders>, AckR, "leaf", AutoR> => {
+  const compiledOptions = compileOptionsSchema(Option.some(config.options));
+  const metadata = normalizeCommandMetadata({});
+  const autocompleteHandlers = normalizeAutocompleteHandlers(config.autocomplete);
+  const emptyMiddleware: ReadonlyArray<AnyMiddleware<Invocation, never, never>> = [];
+
+  return buildCommandRoute<
+    E,
+    R,
+    AckR,
+    E,
+    AutoR,
+    never,
+    never,
+    "leaf",
+    CommandOptionsSchema,
+    readonly ["slash"]
+  >(
+    "leaf",
+    config.name,
+    config.description,
+    DEFAULT_TRIGGERS,
+    compiledOptions,
+    metadata,
+    config.resolveAckPolicy,
+    emptyMiddleware,
+    config.handler,
+    autocompleteHandlers,
+  );
+};

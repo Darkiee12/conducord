@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Layer, Option, Schema } from "effect";
 import {
   ApplicationCommandOptionType,
   ApplicationCommandType,
@@ -8,8 +8,14 @@ import {
   InteractionType,
   type ApplicationCommandInteractionDataOptionEncoded,
 } from "effecord/model/interaction";
-import { InitialResponder, InteractionDispatcher, RouteRegistry } from "../src/index";
-import { CommandTree, CommandTreePlugin, TreeParam, TreeShared } from "../src/command-tree/index";
+import { Conducord, InitialResponder, InteractionDispatcher } from "../src/index";
+import {
+  CommandTree,
+  CommandTreePlugin,
+  TreeParam,
+  TreeShared,
+  type DraftFieldValue,
+} from "../src/command-tree/index";
 import { SENTINEL_HINT, SENTINEL_UNUSED, truncateSurrogateSafe } from "../src/command-tree/shared";
 
 const decodeInteraction = Schema.decodeSync(Interaction);
@@ -83,7 +89,16 @@ const makeSubcommandAutocomplete = (
 
 describe("command-tree inline modes (positional & autocomplete)", () => {
   it("decodes positional params, mention stripping, sharedOptions, defaults, and Option.none", async () => {
-    let captured: Record<string, unknown> | undefined;
+    interface CapturedAssign {
+      readonly member: string;
+      readonly channel: string;
+      readonly role: string;
+      readonly priority: number;
+      readonly note: Option.Option<string>;
+      readonly dry: DraftFieldValue | undefined;
+    }
+
+    let captured: CapturedAssign | undefined;
 
     const tree = CommandTree.root("ops", {
       description: "Ops commands",
@@ -115,7 +130,14 @@ describe("command-tree inline modes (positional & autocomplete)", () => {
               ],
               handler: ({ params, parent }) =>
                 Effect.gen(function* () {
-                  captured = { params, parent };
+                  captured = {
+                    member: String(params.member),
+                    channel: String(params.channel),
+                    role: String(params.role),
+                    priority: params.priority,
+                    note: params.note,
+                    dry: parent.dry,
+                  };
                   const responder = yield* InitialResponder;
 
                   yield* responder.reply("assigned");
@@ -127,8 +149,12 @@ describe("command-tree inline modes (positional & autocomplete)", () => {
     });
 
     const plugin = CommandTreePlugin.make({ trees: [tree] });
-    const registry = await Effect.runPromise(RouteRegistry.make(plugin.routes));
-    const dispatcher = InteractionDispatcher.make(registry);
+
+    const app = await Effect.runPromise(
+      Conducord.make({ routes: [], appLayer: Layer.empty, plugins: [plugin] }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
 
     const response = await Effect.runPromise(
       dispatcher.dispatch(
@@ -145,15 +171,16 @@ describe("command-tree inline modes (positional & autocomplete)", () => {
     expect(response.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
     expect(captured).toBeDefined();
 
-    const params = captured?.["params"] as Record<string, unknown>;
-    const parent = captured?.["parent"] as Record<string, unknown>;
+    if (captured === undefined) {
+      throw new Error("Expected handler to be called");
+    }
 
-    expect(String(params["member"])).toBe("123456789012345678");
-    expect(String(params["channel"])).toBe("223456789012345678");
-    expect(String(params["role"])).toBe("323456789012345678");
-    expect(params["priority"]).toBe(3);
-    expect(Option.isNone(params["note"] as Option.Option<string>)).toBe(true);
-    expect(parent["dry"]).toBe(true);
+    expect(captured.member).toBe("123456789012345678");
+    expect(captured.channel).toBe("223456789012345678");
+    expect(captured.role).toBe("323456789012345678");
+    expect(captured.priority).toBe(3);
+    expect(Option.isNone(captured.note)).toBe(true);
+    expect(captured.dry).toBe(true);
   });
 
   it("handles autocomplete pre-action focus, unused slots, choice hints, and surrogate-safe 100-char truncation", async () => {
@@ -192,8 +219,12 @@ describe("command-tree inline modes (positional & autocomplete)", () => {
     });
 
     const plugin = CommandTreePlugin.make({ trees: [tree] });
-    const registry = await Effect.runPromise(RouteRegistry.make(plugin.routes));
-    const dispatcher = InteractionDispatcher.make(registry);
+
+    const app = await Effect.runPromise(
+      Conducord.make({ routes: [], appLayer: Layer.empty, plugins: [plugin] }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
 
     const preAction = await Effect.runPromise(
       dispatcher.dispatch(
@@ -206,7 +237,7 @@ describe("command-tree inline modes (positional & autocomplete)", () => {
     expect(preAction.type).toBe(InteractionCallbackType.enums.ApplicationCommandAutocompleteResult);
 
     if (preAction.type === InteractionCallbackType.enums.ApplicationCommandAutocompleteResult) {
-      expect(preAction.data.choices?.[0]?.value).toBe(SENTINEL_HINT);
+      expect(preAction.data.choices[0]?.value).toBe(SENTINEL_HINT);
     }
 
     const choiceParam = await Effect.runPromise(
@@ -232,7 +263,7 @@ describe("command-tree inline modes (positional & autocomplete)", () => {
     );
 
     if (unusedSlot.type === InteractionCallbackType.enums.ApplicationCommandAutocompleteResult) {
-      expect(unusedSlot.data.choices?.[0]?.value).toBe(SENTINEL_UNUSED);
+      expect(unusedSlot.data.choices[0]?.value).toBe(SENTINEL_UNUSED);
     }
 
     const emojiBoundary = `${"a".repeat(99)}😀tail`;
@@ -289,8 +320,12 @@ describe("command-tree inline modes (positional & autocomplete)", () => {
     });
 
     const plugin = CommandTreePlugin.make({ trees: [tree] });
-    const registry = await Effect.runPromise(RouteRegistry.make(plugin.routes));
-    const dispatcher = InteractionDispatcher.make(registry);
+
+    const app = await Effect.runPromise(
+      Conducord.make({ routes: [], appLayer: Layer.empty, plugins: [plugin] }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
 
     await Effect.runPromise(
       dispatcher.dispatch(

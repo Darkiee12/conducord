@@ -11,13 +11,12 @@ import type {
   MiddlewareInputError,
   MiddlewareInputPreAckProvides,
   MiddlewareInputPreAckRequirements,
-  MiddlewareInputProvides,
   MiddlewareInputRequirements,
   resolveMiddlewareList,
 } from "#bot/middleware";
 import type { AckPolicy, AllResponders, ResponderRequirementsFor } from "#bot/primitives";
 import type { UiNode, UiSerializable } from "#ui/nodes";
-import type { CommandTreeDraftStore } from "./draft-store.ts";
+import type { CommandTreeDraftStore, DraftFieldValue } from "./draft-store.ts";
 import type {
   AnyTreeParamDescriptor,
   AnyTreeSharedDescriptor,
@@ -42,6 +41,8 @@ export type FastPathSafeAckPolicy = Exclude<AckPolicy, "DeferUpdate">;
 
 export type TreeErrorResponse = InteractionResponseInput | UiSerializable;
 
+export type TreeValueRecord = Readonly<Record<string, DraftFieldValue>>;
+
 export type OnParamErrorHandler<E = never, R = never> = (
   error: TreeParamError,
 ) => Effect.Effect<TreeErrorResponse, E, R>;
@@ -60,10 +61,7 @@ export type VisibilityGuard<E = never, R = never> = (
   invocation: Invocation,
 ) => Effect.Effect<boolean, E, R>;
 
-export interface TreeLeafHandlerContext<
-  Parent extends Readonly<Record<string, unknown>>,
-  Params extends Readonly<Record<string, unknown>>,
-> {
+export interface TreeLeafHandlerContext<Parent extends object, Params extends object> {
   readonly invocation: Invocation;
   readonly parent: Parent;
   readonly params: Params;
@@ -77,34 +75,39 @@ export interface CommandTreeLeafNode<
   R = never,
   AckR = never,
   AutoR = never,
+  Parent extends TreeValueRecord = TreeValueRecord,
 > {
-  readonly _tag: "CommandTreeLeaf";
+  readonly kind: "CommandTreeLeaf";
   readonly name: Name;
   readonly description: string;
-  readonly params: Params;
-  readonly ackPolicy: Policy;
-  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, any, any>>;
-  readonly visibilityGuard?: VisibilityGuard<any, any>;
-  readonly handler: (
-    ctx: TreeLeafHandlerContext<
-      Readonly<Record<string, unknown>>,
-      Readonly<Record<string, unknown>>
-    >,
-  ) => Effect.Effect<void, E, R>;
+  readonly params: ReadonlyArray<AnyTreeParamDescriptor>;
+  readonly ackPolicy: LeafStaticAckPolicy;
+  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly visibilityGuard?: VisibilityGuard<E, R>;
+  handler(
+    ctx: TreeLeafHandlerContext<Parent, InferTreeParams<EffectiveParams<Params>>>,
+  ): Effect.Effect<void, E, R | AllResponders>;
   readonly _types?: {
+    readonly params: () => Params;
+    readonly policy: () => Policy;
     readonly ackR: () => AckR;
     readonly autoR: () => AutoR;
   };
 }
 
-export type AnyCommandTreeLeafNode = CommandTreeLeafNode<
+export type AnyCommandTreeLeafNode<
+  E = unknown,
+  R = unknown,
+  AckR = unknown,
+  AutoR = unknown,
+> = CommandTreeLeafNode<
   string,
   ReadonlyArray<AnyTreeParamDescriptor>,
   LeafStaticAckPolicy,
-  unknown,
-  unknown,
-  unknown,
-  unknown
+  E,
+  R,
+  AckR,
+  AutoR
 >;
 
 export interface CommandTreeBranchNode<
@@ -118,19 +121,22 @@ export interface CommandTreeBranchNode<
   AckR = never,
   AutoR = never,
 > {
-  readonly _tag: "CommandTreeBranch";
+  readonly kind: "CommandTreeBranch";
   readonly name: Name;
   readonly description: string;
-  readonly paramMode: Mode;
-  readonly sharedOptions: Shared;
-  readonly children: Children;
-  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, any, any>>;
+  readonly paramMode: ParamMode | undefined;
+  readonly sharedOptions: ReadonlyArray<AnyTreeSharedDescriptor>;
+  readonly children: ReadonlyArray<AnyCommandTreeBranchChild<E, R, AckR, AutoR>>;
+  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly fastPath: boolean;
   readonly ephemeral: boolean;
   readonly useDraftStore: boolean;
   readonly renderMenu?: RenderMenuHook;
-  readonly onParamError?: OnParamErrorHandler<any, any>;
+  readonly onParamError?: OnParamErrorHandler<E, R | AllResponders>;
   readonly _types?: {
+    readonly mode: () => Mode;
+    readonly shared: () => Shared;
+    readonly children: () => Children;
     readonly e: () => E;
     readonly r: () => R;
     readonly ackR: () => AckR;
@@ -138,18 +144,25 @@ export interface CommandTreeBranchNode<
   };
 }
 
-export type AnyCommandTreeBranchNode = CommandTreeBranchNode<
+export type AnyCommandTreeBranchNode<
+  E = unknown,
+  R = unknown,
+  AckR = unknown,
+  AutoR = unknown,
+> = CommandTreeBranchNode<
   string,
   ParamMode | undefined,
   ReadonlyArray<AnyTreeSharedDescriptor>,
   ReadonlyArray<AnyCommandTreeBranchChild>,
-  unknown,
-  unknown,
-  unknown,
-  unknown
+  E,
+  R,
+  AckR,
+  AutoR
 >;
 
-export type AnyCommandTreeBranchChild = AnyCommandTreeLeafNode | AnyCommandTreeBranchNode;
+export type AnyCommandTreeBranchChild<E = unknown, R = unknown, AckR = unknown, AutoR = unknown> =
+  | AnyCommandTreeLeafNode<E, R, AckR, AutoR>
+  | AnyCommandTreeBranchNode<E, R, AckR, AutoR>;
 
 export interface CommandTreeGroupNode<
   Name extends string = string,
@@ -160,12 +173,13 @@ export interface CommandTreeGroupNode<
   AckR = never,
   AutoR = never,
 > {
-  readonly _tag: "CommandTreeGroup";
+  readonly kind: "CommandTreeGroup";
   readonly name: Name;
   readonly description: string;
-  readonly children: Children;
-  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, any, any>>;
+  readonly children: ReadonlyArray<AnyCommandTreeGroupChild<E, R, AckR, AutoR>>;
+  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly _types?: {
+    readonly children: () => Children;
     readonly e: () => E;
     readonly r: () => R;
     readonly ackR: () => AckR;
@@ -173,23 +187,21 @@ export interface CommandTreeGroupNode<
   };
 }
 
-export type AnyCommandTreeGroupChild =
-  | AnyCommandTreeBranchNode
-  | LeafCommandRouteDefinition<unknown, unknown, unknown, unknown>;
+export type AnyCommandTreeGroupChild<E = unknown, R = unknown, AckR = unknown, AutoR = unknown> =
+  | AnyCommandTreeBranchNode<E, R, AckR, AutoR>
+  | LeafCommandRouteDefinition<E, Exclude<R, AllResponders>, AckR, AutoR>;
 
-export type AnyCommandTreeGroupNode = CommandTreeGroupNode<
-  string,
-  ReadonlyArray<AnyCommandTreeGroupChild>,
-  unknown,
-  unknown,
-  unknown,
-  unknown
->;
+export type AnyCommandTreeGroupNode<
+  E = unknown,
+  R = unknown,
+  AckR = unknown,
+  AutoR = unknown,
+> = CommandTreeGroupNode<string, ReadonlyArray<AnyCommandTreeGroupChild>, E, R, AckR, AutoR>;
 
-export type AnyCommandTreeRootChild =
-  | AnyCommandTreeGroupNode
-  | AnyCommandTreeBranchNode
-  | LeafCommandRouteDefinition<unknown, unknown, unknown, unknown>;
+export type AnyCommandTreeRootChild<E = unknown, R = unknown, AckR = unknown, AutoR = unknown> =
+  | AnyCommandTreeGroupNode<E, R, AckR, AutoR>
+  | AnyCommandTreeBranchNode<E, R, AckR, AutoR>
+  | LeafCommandRouteDefinition<E, Exclude<R, AllResponders>, AckR, AutoR>;
 
 export interface CommandTreeRootNode<
   Name extends string = string,
@@ -199,12 +211,13 @@ export interface CommandTreeRootNode<
   AckR = never,
   AutoR = never,
 > {
-  readonly _tag: "CommandTreeRoot";
+  readonly kind: "CommandTreeRoot";
   readonly name: Name;
   readonly description: string;
-  readonly children: Children;
-  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, any, any>>;
+  readonly children: ReadonlyArray<AnyCommandTreeRootChild<E, R, AckR, AutoR>>;
+  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly _types?: {
+    readonly children: () => Children;
     readonly e: () => E;
     readonly r: () => R;
     readonly ackR: () => AckR;
@@ -212,70 +225,195 @@ export interface CommandTreeRootNode<
   };
 }
 
-export type AnyCommandTreeRootNode = CommandTreeRootNode<
-  string,
-  ReadonlyArray<AnyCommandTreeRootChild>,
-  unknown,
-  unknown,
-  unknown,
-  unknown
->;
+export type AnyCommandTreeRootNode<
+  E = unknown,
+  R = unknown,
+  AckR = unknown,
+  AutoR = unknown,
+> = CommandTreeRootNode<string, ReadonlyArray<AnyCommandTreeRootChild>, E, R, AckR, AutoR>;
 
 type ExtractNodeE<N> =
-  N extends CommandTreeLeafNode<any, any, any, infer E, any, any, any>
+  N extends CommandTreeLeafNode<
+    infer _Name,
+    infer _Params,
+    infer _Policy,
+    infer E,
+    infer _R,
+    infer _AckR,
+    infer _AutoR
+  >
     ? E
-    : N extends CommandTreeBranchNode<any, any, any, any, infer E, any, any, any>
+    : N extends CommandTreeBranchNode<
+          infer _Name,
+          infer _Mode,
+          infer _Shared,
+          infer _Children,
+          infer E,
+          infer _R,
+          infer _AckR,
+          infer _AutoR
+        >
       ? E
-      : N extends CommandTreeGroupNode<any, any, infer E, any, any, any>
+      : N extends CommandTreeGroupNode<
+            infer _Name,
+            infer _Children,
+            infer E,
+            infer _R,
+            infer _AckR,
+            infer _AutoR
+          >
         ? E
-        : N extends CommandTreeRootNode<any, any, infer E, any, any, any>
+        : N extends CommandTreeRootNode<
+              infer _Name,
+              infer _Children,
+              infer E,
+              infer _R,
+              infer _AckR,
+              infer _AutoR
+            >
           ? E
-          : N extends LeafCommandRouteDefinition<infer E, any, any, any>
+          : N extends LeafCommandRouteDefinition<infer E, infer _R, infer _AckR, infer _AutoR>
             ? E
             : never;
 
 type ExtractNodeR<N> =
-  N extends CommandTreeLeafNode<any, any, any, any, infer R, any, any>
+  N extends CommandTreeLeafNode<
+    infer _Name,
+    infer _Params,
+    infer _Policy,
+    infer _E,
+    infer R,
+    infer _AckR,
+    infer _AutoR
+  >
     ? R
-    : N extends CommandTreeBranchNode<any, any, any, any, any, infer R, any, any>
+    : N extends CommandTreeBranchNode<
+          infer _Name,
+          infer _Mode,
+          infer _Shared,
+          infer _Children,
+          infer _E,
+          infer R,
+          infer _AckR,
+          infer _AutoR
+        >
       ? R
-      : N extends CommandTreeGroupNode<any, any, any, infer R, any, any>
+      : N extends CommandTreeGroupNode<
+            infer _Name,
+            infer _Children,
+            infer _E,
+            infer R,
+            infer _AckR,
+            infer _AutoR
+          >
         ? R
-        : N extends CommandTreeRootNode<any, any, any, infer R, any, any>
+        : N extends CommandTreeRootNode<
+              infer _Name,
+              infer _Children,
+              infer _E,
+              infer R,
+              infer _AckR,
+              infer _AutoR
+            >
           ? R
-          : N extends LeafCommandRouteDefinition<any, infer R, any, any>
+          : N extends LeafCommandRouteDefinition<infer _E, infer R, infer _AckR, infer _AutoR>
             ? R
             : never;
 
 type ExtractNodeAckR<N> =
-  N extends CommandTreeLeafNode<any, any, any, any, any, infer AckR, any>
+  N extends CommandTreeLeafNode<
+    infer _Name,
+    infer _Params,
+    infer _Policy,
+    infer _E,
+    infer _R,
+    infer AckR,
+    infer _AutoR
+  >
     ? AckR
-    : N extends CommandTreeBranchNode<any, any, any, any, any, any, infer AckR, any>
+    : N extends CommandTreeBranchNode<
+          infer _Name,
+          infer _Mode,
+          infer _Shared,
+          infer _Children,
+          infer _E,
+          infer _R,
+          infer AckR,
+          infer _AutoR
+        >
       ? AckR
-      : N extends CommandTreeGroupNode<any, any, any, any, infer AckR, any>
+      : N extends CommandTreeGroupNode<
+            infer _Name,
+            infer _Children,
+            infer _E,
+            infer _R,
+            infer AckR,
+            infer _AutoR
+          >
         ? AckR
-        : N extends CommandTreeRootNode<any, any, any, any, infer AckR, any>
+        : N extends CommandTreeRootNode<
+              infer _Name,
+              infer _Children,
+              infer _E,
+              infer _R,
+              infer AckR,
+              infer _AutoR
+            >
           ? AckR
-          : N extends LeafCommandRouteDefinition<any, any, infer AckR, any>
+          : N extends LeafCommandRouteDefinition<infer _E, infer _R, infer AckR, infer _AutoR>
             ? AckR
             : never;
 
 type ExtractNodeAutoR<N> =
-  N extends CommandTreeLeafNode<any, any, any, any, any, any, infer AutoR>
+  N extends CommandTreeLeafNode<
+    infer _Name,
+    infer _Params,
+    infer _Policy,
+    infer _E,
+    infer _R,
+    infer _AckR,
+    infer AutoR
+  >
     ? AutoR
-    : N extends CommandTreeBranchNode<any, any, any, any, any, any, any, infer AutoR>
+    : N extends CommandTreeBranchNode<
+          infer _Name,
+          infer _Mode,
+          infer _Shared,
+          infer _Children,
+          infer _E,
+          infer _R,
+          infer _AckR,
+          infer AutoR
+        >
       ? AutoR
-      : N extends CommandTreeGroupNode<any, any, any, any, any, infer AutoR>
+      : N extends CommandTreeGroupNode<
+            infer _Name,
+            infer _Children,
+            infer _E,
+            infer _R,
+            infer _AckR,
+            infer AutoR
+          >
         ? AutoR
-        : N extends CommandTreeRootNode<any, any, any, any, any, infer AutoR>
+        : N extends CommandTreeRootNode<
+              infer _Name,
+              infer _Children,
+              infer _E,
+              infer _R,
+              infer _AckR,
+              infer AutoR
+            >
           ? AutoR
-          : N extends LeafCommandRouteDefinition<any, any, any, infer AutoR>
+          : N extends LeafCommandRouteDefinition<infer _E, infer _R, infer _AckR, infer AutoR>
             ? AutoR
             : never;
 
 export type RootErrorOf<N> = ExtractNodeE<N>;
+
 export type RootRequirementsOf<N> = ExtractNodeR<N>;
+
 export type RootAckRequirementsOf<N> = ExtractNodeAckR<N>;
+
 export type RootAutoRequirementsOf<N> = ExtractNodeAutoR<N>;
 
 type EffectiveParams<Params extends ReadonlyArray<AnyTreeParamDescriptor>> =
@@ -294,7 +432,16 @@ type CollectLeaves<
   : Children[number] extends infer Child
     ? Child extends AnyCommandTreeLeafNode
       ? Child
-      : Child extends CommandTreeBranchNode<any, any, any, infer SubChildren, any, any, any, any>
+      : Child extends CommandTreeBranchNode<
+            infer _Name,
+            infer _Mode,
+            infer _Shared,
+            infer SubChildren,
+            infer _E,
+            infer _R,
+            infer _AckR,
+            infer _AutoR
+          >
         ? CollectLeaves<SubChildren, readonly [...Depth, unknown]>
         : never
     : never;
@@ -306,7 +453,15 @@ type ValidateInlineLeaf<
   Leaf extends AnyCommandTreeLeafNode,
   Shared extends ReadonlyArray<AnyTreeSharedDescriptor>,
 > =
-  Leaf extends CommandTreeLeafNode<any, infer Params, any, any, any, any, any>
+  Leaf extends CommandTreeLeafNode<
+    infer _Name,
+    infer Params,
+    infer _Policy,
+    infer _E,
+    infer _R,
+    infer _AckR,
+    infer _AutoR
+  >
     ? Exclude<EffectiveParams<Params>[number]["kind"], InlineCompatibleParamKind> extends never
       ? [...EffectiveParams<Params>, ...EffectiveShared<Shared>]["length"] extends ValidInlineCount
         ? true
@@ -315,7 +470,15 @@ type ValidateInlineLeaf<
     : true;
 
 type ValidateModalLeaf<Leaf extends AnyCommandTreeLeafNode, FastPath extends boolean> =
-  Leaf extends CommandTreeLeafNode<any, infer Params, infer Policy, any, any, any, any>
+  Leaf extends CommandTreeLeafNode<
+    infer _Name,
+    infer Params,
+    infer Policy,
+    infer _E,
+    infer _R,
+    infer _AckR,
+    infer _AutoR
+  >
     ? EffectiveParams<Params>["length"] extends ValidModalCount
       ? FastPath extends true
         ? EffectiveParams<Params>["length"] extends 0
@@ -339,12 +502,20 @@ type ValidateModalSharedOptions<
     : ConducordTypeError<"Modal sharedOptions without CommandTreeDraftStore support at most 6 compact options; enable useDraftStore: true">;
 
 type ValidateSubBranchNoConflictingMode<Children extends ReadonlyArray<AnyCommandTreeBranchChild>> =
-  Extract<
-    Children[number],
-    CommandTreeBranchNode<any, ParamMode, any, any, any, any, any, any>
-  > extends never
-    ? true
-    : ConducordTypeError<"Nested depth-4+ CommandTree.branch inherits paramMode from its depth-3 ancestor and must omit paramMode">;
+  Children[number] extends infer Child
+    ? Child extends CommandTreeBranchNode<
+        infer _Name,
+        ParamMode,
+        infer _Shared,
+        infer _SubChildren,
+        infer _E,
+        infer _R,
+        infer _AckR,
+        infer _AutoR
+      >
+      ? ConducordTypeError<"Nested depth-4+ CommandTree.branch inherits paramMode from its depth-3 ancestor and must omit paramMode">
+      : true
+    : true;
 
 type ValidateBranchChildren<
   Mode extends ParamMode | undefined,
@@ -357,9 +528,11 @@ type ValidateBranchChildren<
     ? ConducordTypeError<"Duplicate child name in CommandTree.branch">
     : HasDuplicateName<Shared> extends true
       ? ConducordTypeError<"Duplicate name in CommandTree.branch sharedOptions">
-      : ValidateSubBranchNoConflictingMode<Children> extends ConducordTypeError<infer Msg>
-        ? ConducordTypeError<Msg>
-        : Mode extends "modal"
+      : Extract<
+            ValidateSubBranchNoConflictingMode<Children>,
+            ConducordTypeError<string>
+          > extends never
+        ? Mode extends "modal"
           ? ValidateModalSharedOptions<Shared, UseDraftStore> extends ConducordTypeError<infer Msg>
             ? ConducordTypeError<Msg>
             : Extract<
@@ -381,16 +554,32 @@ type ValidateBranchChildren<
                   ValidateInlineLeaf<CollectLeaves<Children>, Shared>,
                   ConducordTypeError<string>
                 >
-            : unknown;
+            : unknown
+        : Extract<ValidateSubBranchNoConflictingMode<Children>, ConducordTypeError<string>>;
+
+type HasMissingParamMode<Children extends ReadonlyArray<AnyCommandTreeGroupChild>> =
+  Children[number] extends infer Child
+    ? Child extends CommandTreeBranchNode<
+        infer _Name,
+        infer Mode,
+        infer _Shared,
+        infer _SubChildren,
+        infer _E,
+        infer _R,
+        infer _AckR,
+        infer _AutoR
+      >
+      ? undefined extends Mode
+        ? true
+        : never
+      : never
+    : never;
 
 type ValidateGroupChildren<Children extends ReadonlyArray<AnyCommandTreeGroupChild>> =
   HasDuplicateName<Children> extends true
     ? ConducordTypeError<"Duplicate child name in CommandTree.group">
     : Children["length"] extends ValidDiscordChildCount
-      ? Extract<
-          Children[number],
-          CommandTreeBranchNode<any, undefined, any, any, any, any, any, any>
-        > extends never
+      ? HasMissingParamMode<Children> extends never
         ? unknown
         : ConducordTypeError<"Depth-3 CommandTree.branch must specify paramMode ('positional' | 'autocomplete' | 'modal')">
       : ConducordTypeError<"CommandTree.group exceeds Discord's 25-subcommand limit">;
@@ -405,12 +594,14 @@ type ValidateRootChildren<Children extends ReadonlyArray<AnyCommandTreeRootChild
 export interface CommandTreeLeafConfig<
   Params extends ReadonlyArray<AnyTreeParamDescriptor>,
   Policy extends LeafStaticAckPolicy,
-  Mw extends MiddlewareInput<unknown, unknown>,
+  MwE,
+  MwR,
+  Mw extends MiddlewareInput<MwE, MwR>,
   HandlerE,
   HandlerR,
   VisE,
   VisR,
-  Parent extends Readonly<Record<string, unknown>>,
+  Parent extends object,
 > {
   readonly description: string;
   readonly params?: Params &
@@ -422,18 +613,20 @@ export interface CommandTreeLeafConfig<
   readonly visibilityGuard?: VisibilityGuard<VisE, VisR>;
   readonly handler: (
     ctx: TreeLeafHandlerContext<Parent, InferTreeParams<EffectiveParams<Params>>>,
-  ) => Effect.Effect<
-    void,
-    HandlerE,
-    HandlerR | ResponderRequirementsFor<NoInfer<Policy>> | MiddlewareInputProvides<NoInfer<Mw>>
-  >;
+  ) => Effect.Effect<void, HandlerE, HandlerR | ResponderRequirementsFor<NoInfer<Policy>>>;
 }
 
 export interface CommandTreeBranchConfig<
   Mode extends ParamMode | undefined,
   Shared extends ReadonlyArray<AnyTreeSharedDescriptor>,
-  Children extends ReadonlyArray<AnyCommandTreeBranchChild>,
-  Mw extends MiddlewareInput<unknown, unknown>,
+  ChildE,
+  ChildR,
+  ChildAckR,
+  ChildAutoR,
+  Children extends ReadonlyArray<AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR>>,
+  MwE,
+  MwR,
+  Mw extends MiddlewareInput<MwE, MwR>,
   FastPath extends boolean,
   UseDraftStore extends boolean,
   ErrE,
@@ -443,6 +636,7 @@ export interface CommandTreeBranchConfig<
   readonly paramMode?: Mode;
   readonly sharedOptions?: Shared;
   readonly children: Children &
+    ReadonlyArray<AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR>> &
     ValidateBranchChildren<
       NoInfer<Mode>,
       Shared,
@@ -459,48 +653,74 @@ export interface CommandTreeBranchConfig<
 }
 
 export interface CommandTreeGroupConfig<
-  Children extends ReadonlyArray<AnyCommandTreeGroupChild>,
-  Mw extends MiddlewareInput<unknown, unknown>,
+  ChildE,
+  ChildR,
+  ChildAckR,
+  ChildAutoR,
+  Children extends ReadonlyArray<AnyCommandTreeGroupChild<ChildE, ChildR, ChildAckR, ChildAutoR>>,
+  MwE,
+  MwR,
+  Mw extends MiddlewareInput<MwE, MwR>,
 > {
   readonly description: string;
-  readonly children: Children & ValidateGroupChildren<NoInfer<Children>>;
+  readonly children: Children &
+    ReadonlyArray<AnyCommandTreeGroupChild<ChildE, ChildR, ChildAckR, ChildAutoR>> &
+    ValidateGroupChildren<NoInfer<Children>>;
   readonly middleware?: Mw & DisallowRespondersInMiddleware<NoInfer<Mw>>;
 }
 
 export interface CommandTreeRootConfig<
-  Children extends ReadonlyArray<AnyCommandTreeRootChild>,
-  Mw extends MiddlewareInput<unknown, unknown>,
+  ChildE,
+  ChildR,
+  ChildAckR,
+  ChildAutoR,
+  Children extends ReadonlyArray<AnyCommandTreeRootChild<ChildE, ChildR, ChildAckR, ChildAutoR>>,
+  MwE,
+  MwR,
+  Mw extends MiddlewareInput<MwE, MwR>,
 > {
   readonly description: string;
-  readonly children: Children & ValidateRootChildren<NoInfer<Children>>;
+  readonly children: Children &
+    ReadonlyArray<AnyCommandTreeRootChild<ChildE, ChildR, ChildAckR, ChildAutoR>> &
+    ValidateRootChildren<NoInfer<Children>>;
   readonly middleware?: Mw & DisallowRespondersInMiddleware<NoInfer<Mw>>;
 }
 
 type NormalizeMiddlewareList = typeof resolveMiddlewareList;
 
 export const createLeafNode = (normalize: NormalizeMiddlewareList) => {
-  return <
+  function leafNode<
     const Name extends string,
     const Params extends ReadonlyArray<AnyTreeParamDescriptor> = readonly [],
     const Policy extends LeafStaticAckPolicy = "Immediate",
-    const Mw extends MiddlewareInput<unknown, unknown> = readonly [],
+    MwE = never,
+    MwR = never,
+    const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
     HandlerE = never,
     HandlerR = never,
     VisE = never,
     VisR = never,
-    Parent extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
+    Parent extends TreeValueRecord = TreeValueRecord,
   >(
     name: Name,
-    config: CommandTreeLeafConfig<Params, Policy, Mw, HandlerE, HandlerR, VisE, VisR, Parent>,
+    config: CommandTreeLeafConfig<
+      Params,
+      Policy,
+      MwE,
+      MwR,
+      Mw,
+      HandlerE,
+      HandlerR,
+      VisE,
+      VisR,
+      Parent
+    >,
   ): CommandTreeLeafNode<
     Name,
     Params,
     Policy,
     NoInfer<HandlerE> | MiddlewareInputError<NoInfer<Mw>> | NoInfer<VisE>,
-    | Exclude<
-        NoInfer<HandlerR>,
-        ResponderRequirementsFor<NoInfer<Policy>> | MiddlewareInputProvides<NoInfer<Mw>>
-      >
+    | Exclude<NoInfer<HandlerR>, ResponderRequirementsFor<NoInfer<Policy>>>
     | MiddlewareInputRequirements<NoInfer<Mw>>
     | NoInfer<VisR>
     | LeafDraftStoreRequirement<NoInfer<Params>>,
@@ -509,26 +729,96 @@ export const createLeafNode = (normalize: NormalizeMiddlewareList) => {
         MiddlewareInputPreAckProvides<NoInfer<Mw>>
       >
     | NoInfer<VisR>,
-    MiddlewareInputAutoRequirements<NoInfer<Mw>> | NoInfer<VisR>
-  > => ({
-    _tag: "CommandTreeLeaf",
-    name,
-    description: config.description,
-    params: (config.params ?? []) as Params,
-    ackPolicy: (config.ackPolicy ?? "Immediate") as Policy,
-    middleware: normalize(config.middleware as MiddlewareInput<any, any> | undefined),
-    ...(config.visibilityGuard !== undefined ? { visibilityGuard: config.visibilityGuard } : {}),
-    handler: config.handler as CommandTreeLeafNode["handler"],
-  });
+    MiddlewareInputAutoRequirements<NoInfer<Mw>> | NoInfer<VisR>,
+    Parent
+  >;
+  function leafNode<
+    const Name extends string,
+    const Params extends ReadonlyArray<AnyTreeParamDescriptor> = readonly [],
+    const Policy extends LeafStaticAckPolicy = "Immediate",
+    MwE = never,
+    MwR = never,
+    const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
+    HandlerE = never,
+    HandlerR = never,
+    VisE = never,
+    VisR = never,
+    Parent extends TreeValueRecord = TreeValueRecord,
+  >(
+    name: Name,
+    config: CommandTreeLeafConfig<
+      Params,
+      Policy,
+      MwE,
+      MwR,
+      Mw,
+      HandlerE,
+      HandlerR,
+      VisE,
+      VisR,
+      Parent
+    >,
+  ): CommandTreeLeafNode<
+    Name,
+    Params,
+    Policy,
+    NoInfer<HandlerE> | MiddlewareInputError<NoInfer<Mw>> | NoInfer<VisE>,
+    | NoInfer<HandlerR>
+    | MiddlewareInputRequirements<NoInfer<Mw>>
+    | NoInfer<VisR>
+    | LeafDraftStoreRequirement<NoInfer<Params>>,
+    | Exclude<
+        MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
+        MiddlewareInputPreAckProvides<NoInfer<Mw>>
+      >
+    | NoInfer<VisR>,
+    MiddlewareInputAutoRequirements<NoInfer<Mw>> | NoInfer<VisR>,
+    Parent
+  > {
+    const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
+
+    if (config.visibilityGuard !== undefined) {
+      return {
+        kind: "CommandTreeLeaf",
+        name,
+        description: config.description,
+        params: config.params ?? [],
+        ackPolicy: config.ackPolicy ?? "Immediate",
+        middleware,
+        visibilityGuard: config.visibilityGuard,
+        handler: config.handler,
+      };
+    }
+
+    return {
+      kind: "CommandTreeLeaf",
+      name,
+      description: config.description,
+      params: config.params ?? [],
+      ackPolicy: config.ackPolicy ?? "Immediate",
+      middleware,
+      handler: config.handler,
+    };
+  }
+
+  return leafNode;
 };
 
 export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
   return <
     const Name extends string,
+    ChildE,
+    ChildR,
+    ChildAckR,
+    ChildAutoR,
+    const Children extends ReadonlyArray<
+      AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR>
+    >,
     const Mode extends ParamMode | undefined = undefined,
     const Shared extends ReadonlyArray<AnyTreeSharedDescriptor> = readonly [],
-    const Children extends ReadonlyArray<AnyCommandTreeBranchChild> = readonly [],
-    const Mw extends MiddlewareInput<unknown, unknown> = readonly [],
+    MwE = never,
+    MwR = never,
+    const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
     const FastPath extends boolean = true,
     const UseDraftStore extends boolean = false,
     ErrE = never,
@@ -538,7 +828,13 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
     config: CommandTreeBranchConfig<
       Mode,
       Shared,
+      ChildE,
+      ChildR,
+      ChildAckR,
+      ChildAutoR,
       Children,
+      MwE,
+      MwR,
       Mw,
       FastPath,
       UseDraftStore,
@@ -550,78 +846,127 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
     Mode,
     Shared,
     Children,
-    ExtractNodeE<NoInfer<Children>[number]> | MiddlewareInputError<NoInfer<Mw>> | NoInfer<ErrE>,
-    | ExtractNodeR<NoInfer<Children>[number]>
+    ChildE | MiddlewareInputError<NoInfer<Mw>> | NoInfer<ErrE>,
+    | ChildR
     | MiddlewareInputRequirements<NoInfer<Mw>>
-    | Exclude<NoInfer<ErrR>, AllResponders>
+    | NoInfer<ErrR>
     | (NoInfer<UseDraftStore> extends true ? CommandTreeDraftStore : never),
-    ExtractNodeAckR<NoInfer<Children>[number]> | MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
-    ExtractNodeAutoR<NoInfer<Children>[number]> | MiddlewareInputAutoRequirements<NoInfer<Mw>>
-  > => ({
-    _tag: "CommandTreeBranch",
-    name,
-    description: config.description,
-    paramMode: config.paramMode as Mode,
-    sharedOptions: (config.sharedOptions ?? []) as Shared,
-    children: config.children as Children,
-    middleware: normalize(config.middleware as MiddlewareInput<any, any> | undefined),
-    fastPath: config.fastPath ?? true,
-    ephemeral: config.ephemeral ?? true,
-    useDraftStore: config.useDraftStore ?? false,
-    ...(config.renderMenu !== undefined ? { renderMenu: config.renderMenu } : {}),
-    ...(config.onParamError !== undefined ? { onParamError: config.onParamError } : {}),
-  });
+    ChildAckR | MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
+    ChildAutoR | MiddlewareInputAutoRequirements<NoInfer<Mw>>
+  > => {
+    const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
+
+    const base = {
+      kind: "CommandTreeBranch" as const,
+      name,
+      description: config.description,
+      paramMode: config.paramMode,
+      sharedOptions: config.sharedOptions ?? [],
+      children: config.children,
+      middleware,
+      fastPath: config.fastPath ?? true,
+      ephemeral: config.ephemeral ?? true,
+      useDraftStore: config.useDraftStore ?? false,
+    };
+
+    if (config.renderMenu !== undefined && config.onParamError !== undefined) {
+      return { ...base, renderMenu: config.renderMenu, onParamError: config.onParamError };
+    }
+
+    if (config.renderMenu !== undefined) {
+      return { ...base, renderMenu: config.renderMenu };
+    }
+
+    if (config.onParamError !== undefined) {
+      return { ...base, onParamError: config.onParamError };
+    }
+
+    return base;
+  };
 };
 
 export const createGroupNode = (normalize: NormalizeMiddlewareList) => {
   return <
     const Name extends string,
-    const Children extends ReadonlyArray<AnyCommandTreeGroupChild> = readonly [],
-    const Mw extends MiddlewareInput<unknown, unknown> = readonly [],
+    ChildE,
+    ChildR,
+    ChildAckR,
+    ChildAutoR,
+    const Children extends ReadonlyArray<
+      AnyCommandTreeGroupChild<ChildE, ChildR, ChildAckR, ChildAutoR>
+    >,
+    MwE = never,
+    MwR = never,
+    const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
   >(
     name: Name,
-    config: CommandTreeGroupConfig<Children, Mw>,
+    config: CommandTreeGroupConfig<ChildE, ChildR, ChildAckR, ChildAutoR, Children, MwE, MwR, Mw>,
   ): CommandTreeGroupNode<
     Name,
     Children,
-    ExtractNodeE<Children[number]> | MiddlewareInputError<Mw>,
-    ExtractNodeR<Children[number]> | MiddlewareInputRequirements<Mw>,
-    ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
-    ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>
-  > => ({
-    _tag: "CommandTreeGroup",
-    name,
-    description: config.description,
-    children: config.children as Children,
-    middleware: normalize(config.middleware as MiddlewareInput<any, any> | undefined),
-  });
+    ChildE | MiddlewareInputError<NoInfer<Mw>>,
+    ChildR | MiddlewareInputRequirements<NoInfer<Mw>>,
+    ChildAckR | MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
+    ChildAutoR | MiddlewareInputAutoRequirements<NoInfer<Mw>>
+  > => {
+    const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
+
+    return {
+      kind: "CommandTreeGroup",
+      name,
+      description: config.description,
+      children: config.children,
+      middleware,
+    };
+  };
 };
 
 export const createRootNode = (normalize: NormalizeMiddlewareList) => {
   return <
     const Name extends string,
-    const Children extends ReadonlyArray<AnyCommandTreeRootChild> = readonly [],
-    const Mw extends MiddlewareInput<unknown, unknown> = readonly [],
+    ChildE,
+    ChildR,
+    ChildAckR,
+    ChildAutoR,
+    const Children extends ReadonlyArray<
+      AnyCommandTreeRootChild<ChildE, ChildR, ChildAckR, ChildAutoR>
+    >,
+    MwE = never,
+    MwR = never,
+    const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
   >(
     name: Name,
-    config: CommandTreeRootConfig<Children, Mw>,
+    config: CommandTreeRootConfig<ChildE, ChildR, ChildAckR, ChildAutoR, Children, MwE, MwR, Mw>,
   ): CommandTreeRootNode<
     Name,
     Children,
-    ExtractNodeE<Children[number]> | MiddlewareInputError<Mw>,
-    ExtractNodeR<Children[number]> | MiddlewareInputRequirements<Mw>,
-    ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
-    ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>
-  > => ({
-    _tag: "CommandTreeRoot",
-    name,
-    description: config.description,
-    children: config.children as Children,
-    middleware: normalize(config.middleware as MiddlewareInput<any, any> | undefined),
-  });
+    ChildE | MiddlewareInputError<NoInfer<Mw>>,
+    ChildR | MiddlewareInputRequirements<NoInfer<Mw>>,
+    ChildAckR | MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
+    ChildAutoR | MiddlewareInputAutoRequirements<NoInfer<Mw>>
+  > => {
+    const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
+
+    return {
+      kind: "CommandTreeRoot",
+      name,
+      description: config.description,
+      children: config.children,
+      middleware,
+    };
+  };
 };
 
 export type InferBranchSharedRecord<B> =
-  B extends CommandTreeBranchNode<any, any, infer Shared, any, any, any, any, any>
+  B extends CommandTreeBranchNode<
+    infer _Name,
+    infer _Mode,
+    infer Shared,
+    infer _Children,
+    infer _E,
+    infer _R,
+    infer _AckR,
+    infer _AutoR
+  >
     ? InferTreeShared<Shared>
-    : Readonly<Record<string, unknown>>;
+    : TreeValueRecord;

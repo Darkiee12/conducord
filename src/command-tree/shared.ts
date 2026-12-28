@@ -1,16 +1,22 @@
-import { Effect, Match, Option, Predicate, Ref, Result } from "effect";
+import { Effect, Match, Option, Predicate, Ref, Result, Schema } from "effect";
 import type { ApplicationCommandOptionChoice } from "effecord/model/interaction";
-import { CommandOption, type AnyCommandOptionDescriptor } from "#bot/options";
 import type { Invocation } from "#bot/invocation";
-import type { CommandDescription } from "#bot/metadata";
+import { CommandDescription, SlashCommandName } from "#bot/metadata";
 import {
   type AnyMiddleware,
   partitionMiddlewareByPhase,
   runMiddlewareChain,
 } from "#bot/middleware";
+import {
+  CommandOption,
+  type AnyCommandOptionDescriptor,
+  type CommandOptionsSchema,
+  type InferCommandOptions,
+} from "#bot/options";
 import { DeferredResponder, InitialResponder, UpdateResponder } from "#bot/responders";
 import { Container, Message, TextDisplay } from "#ui/components";
 import type { UiNode, UiSerializable } from "#ui/nodes";
+import type { DraftFieldPrimitive, DraftFieldValue } from "./draft-store.ts";
 import type { AnyTreeSharedDescriptor, TreeParamError } from "./params.ts";
 import type {
   AnyCommandTreeBranchChild,
@@ -18,6 +24,7 @@ import type {
   AnyCommandTreeLeafNode,
   OnParamErrorHandler,
   TreeErrorResponse,
+  TreeValueRecord,
   VisibilityGuard,
 } from "./types.ts";
 
@@ -27,28 +34,31 @@ export const SENTINEL_UNUSED = "\u200B__ct:unused__";
 export const MAX_AUTOCOMPLETE_CHOICES = 25;
 export const MAX_AUTOCOMPLETE_LENGTH = 100;
 
-export interface FlattenedLeaf {
+export const toSlashCommandName = Schema.decodeSync(SlashCommandName);
+export const toCommandDescription = Schema.decodeSync(CommandDescription);
+
+export interface FlattenedLeaf<E, R, AckR, AutoR> {
   readonly path: string;
   readonly nodeIdx: number;
-  readonly node: AnyCommandTreeLeafNode;
-  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, any, any>>;
+  readonly node: AnyCommandTreeLeafNode<E, R, AckR, AutoR>;
+  readonly middleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
 }
 
-export const flattenBranchLeaves = (
-  branch: AnyCommandTreeBranchNode,
-  inheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, any, any>> = [],
-): ReadonlyArray<FlattenedLeaf> => {
-  const out: Array<FlattenedLeaf> = [];
+export const flattenBranchLeaves = <E, R, AckR, AutoR>(
+  branch: AnyCommandTreeBranchNode<E, R, AckR, AutoR>,
+  inheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>> = [],
+): ReadonlyArray<FlattenedLeaf<E, R, AckR, AutoR>> => {
+  const out: Array<FlattenedLeaf<E, R, AckR, AutoR>> = [];
 
   const visit = (
-    children: ReadonlyArray<AnyCommandTreeBranchChild>,
+    children: ReadonlyArray<AnyCommandTreeBranchChild<E, R, AckR, AutoR>>,
     pathPrefix: string,
-    parentMw: ReadonlyArray<AnyMiddleware<Invocation, any, any>>,
+    parentMw: ReadonlyArray<AnyMiddleware<Invocation, E, R>>,
   ): void => {
     for (const child of children) {
       const nextPath = pathPrefix.length > 0 ? `${pathPrefix}/${child.name}` : child.name;
 
-      if (child._tag === "CommandTreeLeaf") {
+      if (child.kind === "CommandTreeLeaf") {
         out.push({
           path: nextPath,
           nodeIdx: out.length,
@@ -112,56 +122,113 @@ export const truncateChoice = (name: string, value: string): ApplicationCommandO
   value: truncateSurrogateSafe(value, MAX_AUTOCOMPLETE_LENGTH),
 });
 
+const buildStringSharedOption = (
+  description: CommandDescription,
+  required: boolean,
+  shared: AnyTreeSharedDescriptor,
+): AnyCommandOptionDescriptor => {
+  if (shared.minLength !== undefined && shared.maxLength !== undefined) {
+    return CommandOption.string({
+      description,
+      required,
+      minLength: shared.minLength,
+      maxLength: shared.maxLength,
+    });
+  }
+
+  if (shared.minLength !== undefined) {
+    return CommandOption.string({ description, required, minLength: shared.minLength });
+  }
+
+  if (shared.maxLength !== undefined) {
+    return CommandOption.string({ description, required, maxLength: shared.maxLength });
+  }
+
+  return CommandOption.string({ description, required });
+};
+
+const buildNumericSharedOption = (
+  kind: "integer" | "number",
+  description: CommandDescription,
+  required: boolean,
+  shared: AnyTreeSharedDescriptor,
+): AnyCommandOptionDescriptor => {
+  const ctor = kind === "integer" ? CommandOption.integer : CommandOption.number;
+
+  if (shared.minValue !== undefined && shared.maxValue !== undefined) {
+    return ctor({
+      description,
+      required,
+      minValue: shared.minValue,
+      maxValue: shared.maxValue,
+    });
+  }
+
+  if (shared.minValue !== undefined) {
+    return ctor({ description, required, minValue: shared.minValue });
+  }
+
+  if (shared.maxValue !== undefined) {
+    return ctor({ description, required, maxValue: shared.maxValue });
+  }
+
+  return ctor({ description, required });
+};
+
 export const toCommandOptionDescriptor = (
   shared: AnyTreeSharedDescriptor,
 ): AnyCommandOptionDescriptor => {
-  const base = {
-    description: shared.description as CommandDescription,
-    required: shared.required,
-  };
+  const description = toCommandDescription(shared.description);
+  const required = shared.required;
 
   switch (shared.kind) {
     case "string":
-      return CommandOption.string({
-        ...base,
-        ...(shared.minLength !== undefined ? { minLength: shared.minLength } : {}),
-        ...(shared.maxLength !== undefined ? { maxLength: shared.maxLength } : {}),
-      });
+      return buildStringSharedOption(description, required, shared);
+
     case "integer":
-      return CommandOption.integer({
-        ...base,
-        ...(shared.minValue !== undefined ? { minValue: shared.minValue } : {}),
-        ...(shared.maxValue !== undefined ? { maxValue: shared.maxValue } : {}),
-      });
+      return buildNumericSharedOption("integer", description, required, shared);
+
     case "number":
-      return CommandOption.number({
-        ...base,
-        ...(shared.minValue !== undefined ? { minValue: shared.minValue } : {}),
-        ...(shared.maxValue !== undefined ? { maxValue: shared.maxValue } : {}),
-      });
+      return buildNumericSharedOption("number", description, required, shared);
+
     case "boolean":
-      return CommandOption.boolean(base);
+      return CommandOption.boolean({ description, required });
+
     case "choices":
       return CommandOption.string({
-        ...base,
+        description,
+        required,
         choices: (shared.choices ?? []).slice(0, 25).map((c) => ({
           name: truncateSurrogateSafe(c.name, 100),
           value: truncateSurrogateSafe(c.value, 100),
         })),
       });
+
     case "user":
-      return CommandOption.user(base);
+      return CommandOption.user({ description, required });
+
     case "role":
-      return CommandOption.role(base);
+      return CommandOption.role({ description, required });
+
     case "channel":
-      return CommandOption.channel(base);
+      return CommandOption.channel({ description, required });
+
     case "mentionable":
-      return CommandOption.mentionable(base);
+      return CommandOption.mentionable({ description, required });
   }
 };
 
-const extractIdIfResolved = (kind: AnyTreeSharedDescriptor["kind"], raw: unknown): unknown => {
-  if (raw === null || raw === undefined) {
+type SlashOptionInnerValue = Option.Option.Value<InferCommandOptions<CommandOptionsSchema>[string]>;
+
+const toDraftPrimitive = (
+  kind: AnyTreeSharedDescriptor["kind"],
+  raw: SlashOptionInnerValue | DraftFieldValue | undefined,
+): Option.Option<DraftFieldPrimitive> => {
+  if (raw === undefined) {
+    return Option.none();
+  }
+
+  if (Option.isOption(raw)) {
     return raw;
   }
 
@@ -170,36 +237,76 @@ const extractIdIfResolved = (kind: AnyTreeSharedDescriptor["kind"], raw: unknown
     Predicate.isObject(raw) &&
     "id" in raw
   ) {
-    return (raw as { readonly id: unknown }).id;
+    const idVal = raw.id;
+
+    if (Predicate.isString(idVal) || Predicate.isBigInt(idVal)) {
+      return Option.some(idVal);
+    }
   }
 
-  return raw;
+  if (
+    Predicate.isString(raw) ||
+    Predicate.isNumber(raw) ||
+    Predicate.isBoolean(raw) ||
+    Predicate.isBigInt(raw)
+  ) {
+    return Option.some(raw);
+  }
+
+  return Option.none();
+};
+
+const toDefaultDraftPrimitive = (
+  desc: AnyTreeSharedDescriptor,
+): Option.Option<DraftFieldPrimitive> => {
+  const value = desc.defaultValue;
+
+  if (
+    Predicate.isString(value) ||
+    Predicate.isNumber(value) ||
+    Predicate.isBoolean(value) ||
+    Predicate.isBigInt(value)
+  ) {
+    return Option.some(value);
+  }
+
+  if (
+    (desc.kind === "user" ||
+      desc.kind === "role" ||
+      desc.kind === "channel" ||
+      desc.kind === "mentionable") &&
+    Predicate.isObject(value) &&
+    "id" in value
+  ) {
+    const idVal = value.id;
+
+    if (Predicate.isString(idVal) || Predicate.isBigInt(idVal)) {
+      return Option.some(idVal);
+    }
+  }
+
+  return Option.none();
 };
 
 export const extractSharedValuesFromSlash = (
   sharedOptions: ReadonlyArray<AnyTreeSharedDescriptor>,
-  slashOptions: Readonly<Record<string, unknown>>,
-): Readonly<Record<string, unknown>> => {
-  const result: Record<string, unknown> = {};
+  slashOptions: InferCommandOptions<CommandOptionsSchema>,
+): TreeValueRecord => {
+  const result: Record<string, DraftFieldValue> = {};
 
   for (const desc of sharedOptions) {
     const raw = slashOptions[desc.name];
+    const defaultPrimitive = toDefaultDraftPrimitive(desc);
 
-    if (Option.isOption(raw)) {
-      if (Option.isSome(raw)) {
+    if (raw !== undefined && Option.isSome(raw)) {
+      const extracted = toDraftPrimitive(desc.kind, raw.value);
+
+      if (Option.isSome(extracted)) {
         result[desc.name] =
-          desc.required || desc.hasDefault
-            ? extractIdIfResolved(desc.kind, raw.value)
-            : Option.some(extractIdIfResolved(desc.kind, raw.value));
-      } else if (desc.hasDefault) {
-        result[desc.name] = desc.defaultValue;
-      } else {
-        result[desc.name] = Option.none();
+          desc.required || desc.hasDefault ? extracted.value : Option.some(extracted.value);
       }
-    } else if (raw !== undefined) {
-      result[desc.name] = extractIdIfResolved(desc.kind, raw);
-    } else if (desc.hasDefault) {
-      result[desc.name] = desc.defaultValue;
+    } else if (desc.hasDefault && Option.isSome(defaultPrimitive)) {
+      result[desc.name] = defaultPrimitive.value;
     } else if (!desc.required) {
       result[desc.name] = Option.none();
     }
@@ -208,11 +315,11 @@ export const extractSharedValuesFromSlash = (
   return result;
 };
 
-export const evaluateFilterableVisibility = (
+export const evaluateFilterableVisibility = <E, R>(
   invocation: Invocation,
-  middlewares: ReadonlyArray<AnyMiddleware<Invocation, any, any>>,
-  visibilityGuard?: VisibilityGuard<any, any>,
-): Effect.Effect<boolean, any, any> =>
+  middlewares: ReadonlyArray<AnyMiddleware<Invocation, E, R>>,
+  visibilityGuard?: VisibilityGuard<E, R>,
+): Effect.Effect<boolean, never, R> =>
   Effect.gen(function* () {
     const filterablePreAck = middlewares.filter(
       (mw) => mw.phase === "pre-ack" && mw.filterable === true,
@@ -242,13 +349,14 @@ export const evaluateFilterableVisibility = (
     return true;
   });
 
-export const executeLeafWithMiddleware = (
+export const executeLeafWithMiddleware = <E, R>(
   invocation: Invocation,
-  middlewares: ReadonlyArray<AnyMiddleware<Invocation, any, any>>,
-  runTerminal: Effect.Effect<void, any, any>,
+  middlewares: ReadonlyArray<AnyMiddleware<Invocation, E, R>>,
+  runTerminal: Effect.Effect<void, E, R>,
   runPreAck = true,
-): Effect.Effect<void, any, any> => {
+): Effect.Effect<void, E, R> => {
   const { preAck, postAck } = partitionMiddlewareByPhase(middlewares);
+
   const withPostAck =
     postAck.length > 0 ? runMiddlewareChain(postAck, invocation, runTerminal) : runTerminal;
 
@@ -306,42 +414,42 @@ export const renderDefaultParamErrorCard = (error: TreeParamError): UiNode =>
 export const isUiSerializable = (value: TreeErrorResponse): value is UiSerializable =>
   Predicate.isObject(value) && "_tag" in value;
 
-export const dispatchParamError = (
+export const dispatchParamError = <E, R>(
   error: TreeParamError,
-  onParamError: OnParamErrorHandler<any, any> | undefined,
+  onParamError: OnParamErrorHandler<E, R> | undefined,
   mode: "initial" | "update" | "deferred",
-): Effect.Effect<void, any, any> =>
+): Effect.Effect<void, E, R | InitialResponder | UpdateResponder | DeferredResponder> =>
   Effect.gen(function* () {
     const payload: TreeErrorResponse =
       onParamError !== undefined ? yield* onParamError(error) : renderDefaultParamErrorCard(error);
 
     if (mode === "update") {
       if (isUiSerializable(payload)) {
-        return yield* UpdateResponder.updateUi(payload);
+        return yield* UpdateResponder.updateUi(payload).pipe(Effect.orDie);
       }
 
       const updater = yield* UpdateResponder;
 
-      return yield* updater.update(payload);
+      return yield* updater.update(payload).pipe(Effect.orDie);
     }
 
     if (mode === "deferred") {
       if (isUiSerializable(payload)) {
-        return yield* DeferredResponder.editReplyUi(payload).pipe(Effect.asVoid);
+        return yield* DeferredResponder.editReplyUi(payload).pipe(Effect.asVoid, Effect.orDie);
       }
 
       const deferred = yield* DeferredResponder;
 
-      return yield* deferred.editReply(payload).pipe(Effect.asVoid);
+      return yield* deferred.editReply(payload).pipe(Effect.asVoid, Effect.orDie);
     }
 
     if (isUiSerializable(payload)) {
-      return yield* InitialResponder.replyUi(payload);
+      return yield* InitialResponder.replyUi(payload).pipe(Effect.orDie);
     }
 
     const responder = yield* InitialResponder;
 
-    return yield* responder.reply(
-      Predicate.isString(payload) ? { content: payload, ephemeral: true } : payload,
-    );
+    return yield* responder
+      .reply(Predicate.isString(payload) ? { content: payload, ephemeral: true } : payload)
+      .pipe(Effect.orDie);
   });

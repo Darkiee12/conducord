@@ -1,4 +1,5 @@
-import { Data, Effect, Option, Schema } from "effect";
+import type { DraftFieldPrimitive, DraftFieldValue } from "./draft-store.ts";
+import { Data, Effect, Option, Predicate, Schema } from "effect";
 import type { ChannelId } from "effecord/model/channel";
 import type { Attachment } from "effecord/model/message";
 import type { RoleId } from "effecord/model/role";
@@ -93,6 +94,8 @@ export interface TreeChoiceOption<Value extends string = string> {
 }
 
 declare const TreeParamValueVariance: unique symbol;
+declare const TreeParamRequiredVariance: unique symbol;
+declare const TreeParamHasDefaultVariance: unique symbol;
 
 export interface TreeParamDescriptor<
   Name extends string = string,
@@ -101,12 +104,12 @@ export interface TreeParamDescriptor<
   Required extends boolean = boolean,
   HasDefault extends boolean = boolean,
 > {
-  readonly _tag: "TreeParam";
+  readonly descriptorKind: "TreeParam";
   readonly name: Name;
   readonly kind: Kind;
   readonly description: string;
-  readonly required: Required;
-  readonly hasDefault: HasDefault;
+  readonly required: boolean;
+  readonly hasDefault: boolean;
   readonly defaultValue?: Value;
   readonly multiline?: boolean;
   readonly placeholder?: string;
@@ -120,12 +123,14 @@ export interface TreeParamDescriptor<
   readonly fileTypes?: ReadonlyArray<string>;
   readonly checkbox?: boolean;
   readonly [TreeParamValueVariance]?: () => Value;
+  readonly [TreeParamRequiredVariance]?: () => Required;
+  readonly [TreeParamHasDefaultVariance]?: () => HasDefault;
 }
 
 export type AnyTreeParamDescriptor = TreeParamDescriptor<
   string,
   TreeParamKind,
-  any,
+  unknown,
   boolean,
   boolean
 >;
@@ -137,12 +142,12 @@ export interface TreeSharedDescriptor<
   Required extends boolean = boolean,
   HasDefault extends boolean = boolean,
 > {
-  readonly _tag: "TreeShared";
+  readonly descriptorKind: "TreeShared";
   readonly name: Name;
   readonly kind: Kind;
   readonly description: string;
-  readonly required: Required;
-  readonly hasDefault: HasDefault;
+  readonly required: boolean;
+  readonly hasDefault: boolean;
   readonly defaultValue?: Value;
   readonly minLength?: number;
   readonly maxLength?: number;
@@ -150,12 +155,14 @@ export interface TreeSharedDescriptor<
   readonly maxValue?: number;
   readonly choices?: ReadonlyArray<TreeChoiceOption>;
   readonly [TreeParamValueVariance]?: () => Value;
+  readonly [TreeParamRequiredVariance]?: () => Required;
+  readonly [TreeParamHasDefaultVariance]?: () => HasDefault;
 }
 
 export type AnyTreeSharedDescriptor = TreeSharedDescriptor<
   string,
   TreeSharedKind,
-  any,
+  unknown,
   boolean,
   boolean
 >;
@@ -334,24 +341,15 @@ const makeParamDescriptor = <
   Value,
   ResolveReq<Config["required"] extends boolean ? Config["required"] : false>,
   ResolveHasDefault<Config>
-> =>
-  ({
-    ...config,
-    _tag: "TreeParam",
-    name,
-    kind,
-    description: config.description,
-    required: (config.required ?? false) as ResolveReq<
-      Config["required"] extends boolean ? Config["required"] : false
-    >,
-    hasDefault: (config.defaultValue !== undefined) as ResolveHasDefault<Config>,
-  }) as TreeParamDescriptor<
-    Name,
-    Kind,
-    Value,
-    ResolveReq<Config["required"] extends boolean ? Config["required"] : false>,
-    ResolveHasDefault<Config>
-  >;
+> => ({
+  ...config,
+  descriptorKind: "TreeParam",
+  name,
+  kind,
+  description: config.description,
+  required: config.required ?? false,
+  hasDefault: config.defaultValue !== undefined,
+});
 
 const makeSharedDescriptor = <
   const Name extends string,
@@ -372,24 +370,15 @@ const makeSharedDescriptor = <
   Value,
   ResolveReq<Config["required"] extends boolean ? Config["required"] : false>,
   ResolveHasDefault<Config>
-> =>
-  ({
-    ...config,
-    _tag: "TreeShared",
-    name,
-    kind,
-    description: config.description,
-    required: (config.required ?? false) as ResolveReq<
-      Config["required"] extends boolean ? Config["required"] : false
-    >,
-    hasDefault: (config.defaultValue !== undefined) as ResolveHasDefault<Config>,
-  }) as TreeSharedDescriptor<
-    Name,
-    Kind,
-    Value,
-    ResolveReq<Config["required"] extends boolean ? Config["required"] : false>,
-    ResolveHasDefault<Config>
-  >;
+> => ({
+  ...config,
+  descriptorKind: "TreeShared",
+  name,
+  kind,
+  description: config.description,
+  required: config.required ?? false,
+  hasDefault: config.defaultValue !== undefined,
+});
 
 export const TreeParam = {
   string: <
@@ -617,37 +606,53 @@ export const decodeZigzagBase62 = (raw: string): Option.Option<number> => {
   return Number.isSafeInteger(asNum) ? Option.some(asNum) : Option.none();
 };
 
+const encodeSnowflakeValue = (value: DraftFieldPrimitive): string => {
+  const snowflakeStr =
+    Predicate.isString(value) || Predicate.isBigInt(value) || Predicate.isNumber(value)
+      ? String(value)
+      : "";
+
+  if (snowflakeStr.length === 0) {
+    return "";
+  }
+
+  const encoded = Effect.runSync(Effect.option(encodeSnowflakeBase62(snowflakeStr)));
+
+  return Option.getOrElse(encoded, () => "");
+};
+
 export const encodeCompactSharedValue = (
   descriptor: AnyTreeSharedDescriptor,
-  value: unknown,
+  value: DraftFieldValue | undefined,
 ): string => {
-  if (value === undefined || Option.isOption(value)) {
-    if (Option.isOption(value) && Option.isSome(value)) {
-      return encodeCompactSharedValue(descriptor, value.value);
-    }
-
+  if (value === undefined) {
     return "";
+  }
+
+  if (Option.isOption(value)) {
+    return Option.isSome(value) ? encodeCompactSharedValue(descriptor, value.value) : "";
   }
 
   switch (descriptor.kind) {
     case "user":
     case "role":
     case "channel":
-    case "mentionable": {
-      const encoded = Effect.runSync(Effect.option(encodeSnowflakeBase62(String(value))));
+    case "mentionable":
+      return encodeSnowflakeValue(value);
 
-      return Option.getOrElse(encoded, () => "");
-    }
     case "boolean":
       return value === true ? "1" : "0";
+
     case "integer":
-      return typeof value === "number" ? encodeZigzagBase62(value) : "";
+      return Predicate.isNumber(value) ? encodeZigzagBase62(value) : "";
+
     case "choices": {
       const choices = descriptor.choices ?? [];
       const index = choices.findIndex((c) => c.value === value);
 
       return index >= 0 ? encodeBase62(BigInt(index)) : "";
     }
+
     case "string":
     case "number":
       return "";
@@ -657,7 +662,7 @@ export const encodeCompactSharedValue = (
 export const decodeCompactSharedValue = (
   descriptor: AnyTreeSharedDescriptor,
   raw: string,
-): Option.Option<unknown> => {
+): Option.Option<DraftFieldValue> => {
   if (raw.length === 0) {
     return Option.none();
   }
@@ -675,6 +680,7 @@ export const decodeCompactSharedValue = (
 
       return Option.some(BigInt(decoded.value));
     }
+
     case "boolean":
       if (raw === "1") {
         return Option.some(true);
@@ -685,8 +691,10 @@ export const decodeCompactSharedValue = (
       }
 
       return Option.none();
+
     case "integer":
       return decodeZigzagBase62(raw);
+
     case "choices": {
       const idx = Effect.runSync(Effect.option(decodeBase62(raw)));
 
@@ -698,6 +706,7 @@ export const decodeCompactSharedValue = (
 
       return choice !== undefined ? Option.some(choice.value) : Option.none();
     }
+
     case "string":
     case "number":
       return Option.none();
@@ -705,47 +714,112 @@ export const decodeCompactSharedValue = (
 };
 
 export const expectedLabelForParam = (descriptor: AnyTreeParamDescriptor): string => {
-  switch (descriptor.kind) {
-    case "choices":
-    case "multiChoice": {
-      const values = (descriptor.choices ?? []).map((c) => c.value);
+  if (descriptor.kind === "choices" || descriptor.kind === "multiChoice") {
+    const values = (descriptor.choices ?? []).map((c) => c.value);
 
-      return values.length > 0 ? values.slice(0, 5).join(" | ") : descriptor.kind;
-    }
-    default:
-      return descriptor.kind;
+    return values.length > 0 ? values.slice(0, 5).join(" | ") : descriptor.kind;
   }
+
+  return descriptor.kind;
 };
 
 const makeLengthError = (
   action: string,
   param: string,
   bounds: { readonly minLength?: number; readonly maxLength?: number },
-): TreeParamError =>
-  TreeParamError.InvalidLength({
-    action,
-    param,
-    ...(bounds.minLength !== undefined ? { minLength: bounds.minLength } : {}),
-    ...(bounds.maxLength !== undefined ? { maxLength: bounds.maxLength } : {}),
-  });
+): TreeParamError => {
+  if (bounds.minLength !== undefined && bounds.maxLength !== undefined) {
+    return TreeParamError.InvalidLength({
+      action,
+      param,
+      minLength: bounds.minLength,
+      maxLength: bounds.maxLength,
+    });
+  }
+
+  if (bounds.minLength !== undefined) {
+    return TreeParamError.InvalidLength({ action, param, minLength: bounds.minLength });
+  }
+
+  if (bounds.maxLength !== undefined) {
+    return TreeParamError.InvalidLength({ action, param, maxLength: bounds.maxLength });
+  }
+
+  return TreeParamError.InvalidLength({ action, param });
+};
 
 const makeRangeError = (
   action: string,
   param: string,
   bounds: { readonly minValue?: number; readonly maxValue?: number },
-): TreeParamError =>
-  TreeParamError.OutOfRange({
-    action,
-    param,
-    ...(bounds.minValue !== undefined ? { minValue: bounds.minValue } : {}),
-    ...(bounds.maxValue !== undefined ? { maxValue: bounds.maxValue } : {}),
-  });
+): TreeParamError => {
+  if (bounds.minValue !== undefined && bounds.maxValue !== undefined) {
+    return TreeParamError.OutOfRange({
+      action,
+      param,
+      minValue: bounds.minValue,
+      maxValue: bounds.maxValue,
+    });
+  }
+
+  if (bounds.minValue !== undefined) {
+    return TreeParamError.OutOfRange({ action, param, minValue: bounds.minValue });
+  }
+
+  if (bounds.maxValue !== undefined) {
+    return TreeParamError.OutOfRange({ action, param, maxValue: bounds.maxValue });
+  }
+
+  return TreeParamError.OutOfRange({ action, param });
+};
+
+interface StringLengthBounds {
+  readonly minLength?: number;
+  readonly maxLength?: number;
+}
+
+interface NumericBounds {
+  readonly minValue?: number;
+  readonly maxValue?: number;
+}
+
+const toStringLengthBounds = (descriptor: AnyTreeParamDescriptor): StringLengthBounds => {
+  if (descriptor.minLength !== undefined && descriptor.maxLength !== undefined) {
+    return { minLength: descriptor.minLength, maxLength: descriptor.maxLength };
+  }
+
+  if (descriptor.minLength !== undefined) {
+    return { minLength: descriptor.minLength };
+  }
+
+  if (descriptor.maxLength !== undefined) {
+    return { maxLength: descriptor.maxLength };
+  }
+
+  return {};
+};
+
+const toNumericBounds = (descriptor: AnyTreeParamDescriptor): NumericBounds => {
+  if (descriptor.minValue !== undefined && descriptor.maxValue !== undefined) {
+    return { minValue: descriptor.minValue, maxValue: descriptor.maxValue };
+  }
+
+  if (descriptor.minValue !== undefined) {
+    return { minValue: descriptor.minValue };
+  }
+
+  if (descriptor.maxValue !== undefined) {
+    return { maxValue: descriptor.maxValue };
+  }
+
+  return {};
+};
 
 export const decodeInlineParamValue = (
   action: string,
   descriptor: AnyTreeParamDescriptor,
   raw: string,
-): Effect.Effect<unknown, TreeParamError> => {
+): Effect.Effect<DraftFieldPrimitive, TreeParamError> => {
   const expected = expectedLabelForParam(descriptor);
 
   switch (descriptor.kind) {
@@ -755,16 +829,14 @@ export const decodeInlineParamValue = (
           TreeParamError.InvalidValue({ action, param: descriptor.name, input: raw, expected }),
         ),
         Effect.flatMap((value) => {
-          const violated = checkStringLengthBounds(value, {
-            ...(descriptor.minLength !== undefined ? { minLength: descriptor.minLength } : {}),
-            ...(descriptor.maxLength !== undefined ? { maxLength: descriptor.maxLength } : {}),
-          });
+          const violated = checkStringLengthBounds(value, toStringLengthBounds(descriptor));
 
           return Option.isSome(violated)
             ? Effect.fail(makeLengthError(action, descriptor.name, violated.value))
             : Effect.succeed(value);
         }),
       );
+
     case "integer":
     case "number":
       return decodeSharedStringOption(descriptor.kind, raw).pipe(
@@ -772,16 +844,14 @@ export const decodeInlineParamValue = (
           TreeParamError.InvalidValue({ action, param: descriptor.name, input: raw, expected }),
         ),
         Effect.flatMap((value) => {
-          const violated = checkNumericBounds(value, {
-            ...(descriptor.minValue !== undefined ? { minValue: descriptor.minValue } : {}),
-            ...(descriptor.maxValue !== undefined ? { maxValue: descriptor.maxValue } : {}),
-          });
+          const violated = checkNumericBounds(value, toNumericBounds(descriptor));
 
           return Option.isSome(violated)
             ? Effect.fail(makeRangeError(action, descriptor.name, violated.value))
             : Effect.succeed(value);
         }),
       );
+
     case "boolean":
     case "user":
     case "role":
@@ -792,6 +862,7 @@ export const decodeInlineParamValue = (
           TreeParamError.InvalidValue({ action, param: descriptor.name, input: raw, expected }),
         ),
       );
+
     case "choices": {
       const choices = descriptor.choices ?? [];
       const trimmed = raw.trim();
@@ -807,6 +878,7 @@ export const decodeInlineParamValue = (
             }),
           );
     }
+
     case "color": {
       const parsed = Schema.decodeEffect(Schema.FiniteFromString.check(Schema.isInt()))(raw.trim());
 
@@ -816,6 +888,7 @@ export const decodeInlineParamValue = (
         ),
       );
     }
+
     case "attachment":
     case "multiChoice":
       return Effect.fail(
