@@ -51,7 +51,7 @@ const app = Conducord.make({
             <TextDisplay>Something went wrong. Please try again.</TextDisplay>
           </Container>
         </Message>,
-      ).pipe(Effect.orDie);
+      );
     }),
 });
 ```
@@ -93,7 +93,7 @@ Scoped `onError` formatters can return Effects and require services (`ErrR`), wh
 | Error | Cause |
 | --- | --- |
 | `GuardError` | Denied by `Guards.*` or `conducord/rate-limit` (logged at `Debug`, defaults to ephemeral reply) |
-| `ModalFieldDecodeError` | `ModalField.text({ schema })` failed Schema decoding on modal submit |
+| `ModalFieldDecodeError` | `ModalField.text({ schema })` failed Schema decoding on modal submit (match via `ModalFieldDecodeError.is(err)`) |
 | `StaleInteractionError` | Interaction token expired (> 3s before ACK or > 15m before followup) |
 | `AckPolicyViolationError` | Handler attempted an invalid ACK transition |
 | `UiValidationError` | JSX tree violated Discord component limits at runtime |

@@ -1,4 +1,13 @@
-import { Context, Effect, Layer, Option, Predicate, Record as Rec, Schema } from "effect";
+import {
+  Context,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Record as Rec,
+  Schema,
+  Semaphore,
+} from "effect";
 import type { GuildId } from "effecord/model/guild";
 import { AttachmentId, type Attachment } from "effecord/model/message";
 import { UserId } from "effecord/model/user";
@@ -226,21 +235,49 @@ export const CommandTreeDraftStoreFromCacheLayer: Layer.Layer<
   CommandTreeDraftStore,
   Effect.gen(function* () {
     const cache = yield* CacheStore;
+    const claimLock = yield* Semaphore.make(1);
+
+    const readDraft = (key: string): Effect.Effect<Option.Option<CommandTreeDraftRecord>> =>
+      cache.get(key).pipe(
+        Effect.map(Option.flatMap(deserializeDraftRecord)),
+        Effect.tapError((error) =>
+          Effect.logWarning(`CommandTreeDraftStore.get failed for key ${key}: ${String(error)}`),
+        ),
+        Effect.orElseSucceed(() => Option.none<CommandTreeDraftRecord>()),
+      );
+
+    const deleteDraft = (key: string): Effect.Effect<void> =>
+      cache.delete(key).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning(`CommandTreeDraftStore.delete failed for key ${key}: ${String(error)}`),
+        ),
+        Effect.ignore,
+      );
 
     return {
-      get: (key: string) =>
-        cache.get(key).pipe(
-          Effect.map(Option.flatMap(deserializeDraftRecord)),
-          Effect.orElseSucceed(() => Option.none<CommandTreeDraftRecord>()),
-        ),
+      get: readDraft,
       set: (key: string, record: CommandTreeDraftRecord, ttlMs = COMMAND_TREE_DRAFT_TTL_MS) =>
-        cache
-          .set(key, serializeDraftRecord(record), { ttlMs: Option.some(ttlMs), tags: [] })
-          .pipe(Effect.ignore),
-      delete: (key: string) => cache.delete(key).pipe(Effect.ignore),
+        cache.set(key, serializeDraftRecord(record), { ttlMs: Option.some(ttlMs), tags: [] }).pipe(
+          Effect.tapError((error) =>
+            Effect.logWarning(`CommandTreeDraftStore.set failed for key ${key}: ${String(error)}`),
+          ),
+          Effect.ignore,
+        ),
+      delete: deleteDraft,
+      claim: (key: string) =>
+        claimLock.withPermits(1)(
+          Effect.gen(function* () {
+            const existing = yield* readDraft(key);
+
+            if (Option.isNone(existing) || existing.value.status !== "editing") {
+              return Option.none<CommandTreeDraftRecord>();
+            }
+
+            yield* deleteDraft(key);
+
+            return existing;
+          }),
+        ),
     };
   }),
 );
-
-export const makeDraftKey = buildDraftKey;
-export const makeWizardId = createWizardId;

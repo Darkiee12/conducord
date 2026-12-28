@@ -19,7 +19,10 @@ export const extractMentionOrId = (pattern: RegExp) =>
     encode: (id) => id,
   });
 
-export const NonEmptyTrimmedString = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty());
+export const NonEmptyTrimmedString = Schema.String.pipe(
+  Schema.decodeTo(Schema.String, SchemaTransformation.trim()),
+  Schema.check(Schema.isNonEmpty()),
+);
 
 export const BooleanToken = Schema.Literals(["true", "1", "yes", "on", "false", "0", "no", "off"]);
 

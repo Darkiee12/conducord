@@ -195,13 +195,13 @@ const buildBooleanControl = (
 
   const trueOpt =
     unwrapped === true
-      ? RadioGroupOption({ label: "True", value: "true", default: true })
-      : RadioGroupOption({ label: "True", value: "true" });
+      ? RadioGroupOption({ label: "Yes", value: "true", default: true })
+      : RadioGroupOption({ label: "Yes", value: "true" });
 
   const falseOpt =
     unwrapped === false
-      ? RadioGroupOption({ label: "False", value: "false", default: true })
-      : RadioGroupOption({ label: "False", value: "false" });
+      ? RadioGroupOption({ label: "No", value: "false", default: true })
+      : RadioGroupOption({ label: "No", value: "false" });
 
   return RadioGroup({
     field: param.name,
@@ -400,8 +400,8 @@ export const buildWizardCardUi = <E, R, AckR, AutoR>(
 
     const label =
       missingInPage.length === 0
-        ? `✓ ${String(start)}–${String(end)}`
-        : `• ${String(start)}–${String(end)} (${String(missingInPage.length)} req)`;
+        ? `${String(start)}–${String(end)}`
+        : `${String(start)}–${String(end)} (${String(missingInPage.length)} required)`;
 
     sectionButtons.push(
       Button({
@@ -419,7 +419,7 @@ export const buildWizardCardUi = <E, R, AckR, AutoR>(
   ];
 
   if (Option.isSome(errorNotice)) {
-    cardChildren.push(TextDisplay({ children: `⚠️ ${errorNotice.value}` }));
+    cardChildren.push(TextDisplay({ children: errorNotice.value }));
   }
 
   if (missingNames.length > 0) {
@@ -443,19 +443,22 @@ export const buildWizardCardUi = <E, R, AckR, AutoR>(
             label: "Clear file",
             style: "secondary",
           }),
-          children: [TextDisplay({ children: `📎 **${param.name}**: ${names}` })],
+          children: [TextDisplay({ children: `**${param.name}**: ${names}` })],
         }),
       );
     }
   }
 
-  cardChildren.push(ActionRow({ children: sectionButtons }));
+  for (let i = 0; i < sectionButtons.length; i += MODAL_FIELD_LIMIT) {
+    cardChildren.push(ActionRow({ children: sectionButtons.slice(i, i + MODAL_FIELD_LIMIT) }));
+  }
+
   cardChildren.push(
     ActionRow({
       children: [
         Button({
           customId: CustomId.unsafeButton(submitCustomId),
-          label: "Submit",
+          label: truncateSurrogateSafe(`Run ${leaf.path}`, 80),
           style: "primary",
           disabled: missingNames.length > 0,
         }),

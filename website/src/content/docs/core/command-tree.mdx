@@ -36,9 +36,9 @@ const warnLeaf = CommandTree.leaf("warn", {
   handler: ({ parent, params }) =>
     Effect.gen(function* () {
       const responder = yield* InitialResponder;
-      const memberId = parent.member !== undefined ? String(parent.member) : "unknown";
+      const memberLabel = parent.member !== undefined ? String(parent.member) : "unknown";
       yield* responder.reply({
-        content: `Warned <@${memberId}>: ${params.reason}`,
+        content: `Warned member ${memberLabel}: ${params.reason}`,
         ephemeral: true,
       });
     }),
@@ -73,7 +73,7 @@ export const app = Conducord.make({
 
 For fast power-user workflows, set `paramMode: "positional"` or `paramMode: "autocomplete"` on `CommandTree.branch`:
 
-- **Typed `TreeParam` decoding**: Supports `TreeParam.string` (`minLength?`, `maxLength?`), `TreeParam.integer` / `TreeParam.number` (`minValue?`, `maxValue?`), `TreeParam.boolean` (`checkbox?: true`), `TreeParam.user`, `TreeParam.role`, `TreeParam.channel`, `TreeParam.mentionable`, and `TreeParam.choices` (`choices: ReadonlyArray<{ name: string; value: string; description?: string }>`), each taking `(name, config)` with optional `required` and `defaultValue`. Mentions (`<@123>`, `<@&123>`, `<#123>`) are automatically stripped when decoding entity IDs.
+- **Typed `TreeParam` decoding**: Supports `TreeParam.string` (`minLength?`, `maxLength?`, `multiline?`, `placeholder?`), `TreeParam.integer` / `TreeParam.number` (`minValue?`, `maxValue?`, `placeholder?`), `TreeParam.boolean` (`checkbox?: true`), `TreeParam.user`, `TreeParam.role`, `TreeParam.channel`, `TreeParam.mentionable`, and `TreeParam.choices` (`choices: ReadonlyArray<{ name: string; value: string; description?: string }>`), each taking `(name, config)` with optional `required` and `defaultValue` (excess/unknown config keys are rejected at compile time). Mentions (`<@123>`, `<@&123>`, `<#123>`) are automatically stripped when decoding entity IDs.
 - **Autocomplete guidance**: In `"autocomplete"` mode, focusing an unused or active parameter slot surfaces live type/choice hints and truncates labels safely to Discord's 100-character limit.
 - **Custom parameter errors**: Supply `onParamError: (error: TreeParamError) => Effect<TreeErrorResponse, E, R>` (where `TreeErrorResponse = InteractionResponseInput | UiSerializable`) on a branch to format `TreeParamError` variants (`UnknownAction` `{ input, validActions }`, `MissingRequired` `{ action, param, expected }`, `InvalidValue` `{ action, param, input, expected }`, `OutOfRange` `{ action, param, minValue?, maxValue? }`, `InvalidLength` `{ action, param, minLength?, maxLength? }`, `InvalidChoice` `{ action, param, choices }`, `DraftExpired` `{ wizardId }`) instead of using the default ephemeral error message.
 
@@ -81,9 +81,9 @@ For fast power-user workflows, set `paramMode: "positional"` or `paramMode: "aut
 
 When `paramMode: "modal"` is selected, `CommandTreePlugin` compiles the branch into a subcommand plus companion select/button/modal actions:
 
-- **1–5 parameters (Stateless Modal)**: Selecting a leaf opens a single Modal V2 form directly—no external draft storage required. Supports all Modal V2 controls (`TreeParam.string`, `TreeParam.integer`, `TreeParam.number`, `TreeParam.boolean` with `checkbox: true`, `TreeParam.choices`, `TreeParam.color`, `TreeParam.attachment`, and entity selects).
-- **6+ parameters (Multi-Modal Wizard)**: Automatically splits parameters into pages of up to 5 controls, persists partial progress and uploaded `SavedDraftAttachment`s via `CommandTreeDraftStore`, and renders navigation (`Page N`, `Clear file`, `Submit`, `Cancel`) with double-submit and `DraftExpired` protection.
-- **`fastPath` & branch defaults**: `fastPath` defaults to `true`, `ephemeral` defaults to `true`, and `useDraftStore` defaults to `false` (modal `sharedOptions` without `useDraftStore: true` allow up to 6 compact types: `user`, `role`, `channel`, `mentionable`, `boolean`, `integer`, `choices`). When only one leaf is visible to the invoker (after evaluating `VisibilityGuard`s), `fastPath: true` skips the picker menu and opens the leaf's modal (or executes a 0-param leaf) immediately.
+- **1–5 parameters (Stateless Modal)**: Selecting a leaf opens a single Modal V2 form directly—no external draft storage required. Supports all Modal V2 controls (`TreeParam.string`, `TreeParam.integer`, `TreeParam.number`, `TreeParam.boolean` with `checkbox: true`, `TreeParam.choices`, `TreeParam.multiChoice` with `minValues?`/`maxValues?`, `TreeParam.color` validating `0..0xffffff`, `TreeParam.attachment` with `minValues?`/`maxValues?`/`fileTypes?`, and entity selects).
+- **6+ parameters (Multi-Modal Wizard)**: Automatically splits parameters into pages of up to 5 controls, persists partial progress and uploaded `SavedDraftAttachment`s via `CommandTreeDraftStore`, and renders navigation (section buttons, `Clear file`, action run button, `Cancel`) with server-side required checks, double-submit protection, and `DraftExpired` handling.
+- **`fastPath` & branch defaults**: `fastPath` defaults to `true`, `ephemeral` defaults to `true`, and `useDraftStore` defaults to `false` (modal `sharedOptions` without `useDraftStore: true` allow up to 6 shared option slots using compact types: `user`, `role`, `channel`, `mentionable`, `boolean`, `integer`, `choices`). When only one leaf is visible to the invoker (after evaluating `VisibilityGuard`s), `fastPath: true` skips the picker menu and opens the leaf's modal (or executes a 0-param leaf) immediately.
 - **Custom menus**: Provide `renderMenu` to customize the Components v2 picker card, and `invokerOnly` (default `true`) to prevent other users from clicking another member's picker or wizard buttons.
 
 ### Wiring `CommandTreeDraftStore` for 6+ Parameter Wizards

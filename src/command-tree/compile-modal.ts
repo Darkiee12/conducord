@@ -38,6 +38,7 @@ import {
   claimWizardDraft,
   clearDraftField,
   extractModalBatch,
+  isParamSatisfied,
 } from "./modal-extract.ts";
 import { buildModalUiForParams, buildWizardCardUi } from "./modal-ui.ts";
 import {
@@ -52,6 +53,7 @@ import {
   modalPageCount,
   packCompactShared,
   parseModalCustomId,
+  parseNonNegativeInt,
   parseSelectCustomId,
   parseWizardButtonCustomId,
   parseWizardModalCustomId,
@@ -59,12 +61,13 @@ import {
   unpackCompactShared,
   verifyOwner,
 } from "./modal-wire.ts";
-import { TreeParamError } from "./params.ts";
+import { TreeParamError, expectedLabelForParam } from "./params.ts";
 import {
   type FlattenedLeaf,
   MAX_AUTOCOMPLETE_CHOICES,
   dispatchParamError,
   evaluateFilterableVisibility,
+  executeLeafPreAckMiddleware,
   executeLeafWithMiddleware,
   extractSharedValuesFromSlash,
   flattenBranchLeaves,
@@ -354,7 +357,13 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           const key = buildDraftKey(Invocation.guildId(invocation), userId, wizardId);
           const maybeDraft = yield* store.get(key);
 
-          if (Option.isNone(maybeDraft)) {
+          if (
+            Option.isNone(maybeDraft) ||
+            maybeDraft.value.ownerId !== userId ||
+            maybeDraft.value.leafPath !== leaf.path ||
+            maybeDraft.value.wizardId !== wizardId ||
+            maybeDraft.value.status !== "editing"
+          ) {
             return yield* dispatchParamError(
               TreeParamError.DraftExpired({ wizardId }),
               branch.onParamError,
@@ -441,11 +450,17 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           const store = maybeStore.value;
           const key = buildDraftKey(Invocation.guildId(invocation), userId, wizardId);
 
-          const loadOwnedDraft = () =>
+          const loadEditableDraft = () =>
             Effect.gen(function* () {
               const maybeDraft = yield* store.get(key);
 
-              if (Option.isNone(maybeDraft) || maybeDraft.value.ownerId !== userId) {
+              if (
+                Option.isNone(maybeDraft) ||
+                maybeDraft.value.ownerId !== userId ||
+                maybeDraft.value.leafPath !== leaf.path ||
+                maybeDraft.value.wizardId !== wizardId ||
+                maybeDraft.value.status !== "editing"
+              ) {
                 return Option.none<CommandTreeDraftRecord>();
               }
 
@@ -455,7 +470,11 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           return yield* WizardButtonOp.$match(op, {
             Cancel: () =>
               Effect.gen(function* () {
-                yield* store.delete(key);
+                const maybeDraft = yield* loadEditableDraft();
+
+                if (Option.isSome(maybeDraft)) {
+                  yield* store.delete(key);
+                }
 
                 return yield* UpdateResponder.updateUi(
                   Message({
@@ -467,11 +486,60 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
             Submit: () =>
               Effect.gen(function* () {
-                const claimed = yield* claimWizardDraft(store, key);
+                const preCheck = yield* loadEditableDraft();
 
-                if (Option.isNone(claimed) || claimed.value.ownerId !== userId) {
+                if (Option.isNone(preCheck)) {
                   return yield* dispatchParamError(
                     TreeParamError.DraftExpired({ wizardId }),
+                    branch.onParamError,
+                    "initial",
+                  );
+                }
+
+                const missingBeforeClaim = leaf.node.params.find(
+                  (param) => !isParamSatisfied(param, preCheck.value),
+                );
+
+                if (missingBeforeClaim !== undefined) {
+                  return yield* dispatchParamError(
+                    TreeParamError.MissingRequired({
+                      action: leaf.path,
+                      param: missingBeforeClaim.name,
+                      expected: expectedLabelForParam(missingBeforeClaim),
+                    }),
+                    branch.onParamError,
+                    "initial",
+                  );
+                }
+
+                const claimed = yield* claimWizardDraft(store, key);
+
+                if (
+                  Option.isNone(claimed) ||
+                  claimed.value.ownerId !== userId ||
+                  claimed.value.leafPath !== leaf.path ||
+                  claimed.value.wizardId !== wizardId
+                ) {
+                  return yield* dispatchParamError(
+                    TreeParamError.DraftExpired({ wizardId }),
+                    branch.onParamError,
+                    "initial",
+                  );
+                }
+
+                const missingAfterClaim = leaf.node.params.find(
+                  (param) => !isParamSatisfied(param, claimed.value),
+                );
+
+                if (missingAfterClaim !== undefined) {
+                  yield* store.set(key, claimed.value, COMMAND_TREE_DRAFT_TTL_MS);
+
+                  return yield* dispatchParamError(
+                    TreeParamError.MissingRequired({
+                      action: leaf.path,
+                      param: missingAfterClaim.name,
+                      expected: expectedLabelForParam(missingAfterClaim),
+                    }),
                     branch.onParamError,
                     "initial",
                   );
@@ -493,7 +561,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
             Clear: ({ fieldName }) =>
               Effect.gen(function* () {
-                const maybeDraft = yield* loadOwnedDraft();
+                const maybeDraft = yield* loadEditableDraft();
 
                 if (Option.isNone(maybeDraft)) {
                   return yield* dispatchParamError(
@@ -530,7 +598,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
                   );
                 }
 
-                const maybeDraft = yield* loadOwnedDraft();
+                const maybeDraft = yield* loadEditableDraft();
 
                 if (Option.isNone(maybeDraft)) {
                   return yield* dispatchParamError(
@@ -554,7 +622,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
                 const modalUi = buildModalUiForParams(
                   customId,
-                  `${leaf.path} (${String(page + 1)})`,
+                  `${leaf.path} (${String(page + 1)} of ${String(modalPageCount(leaf.node.params.length))})`,
                   slice,
                   draft.fields,
                   draft.attachments,
@@ -595,11 +663,10 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         const modalId = yield* makeModalCustomId(leaf, ownerB62, parentRecord);
         const modalUi = buildModalUiForParams(modalId, leaf.path, leaf.node.params);
 
-        return yield* executeLeafWithMiddleware<ModalBranchError<E>, R | AllResponders>(
+        return yield* executeLeafPreAckMiddleware<ModalBranchError<E>, R | AllResponders>(
           invocation,
           leaf.middleware,
           InitialResponder.modalUi(modalUi),
-          true,
         );
       }
 
@@ -635,13 +702,21 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         attachments: {},
       };
 
-      yield* maybeStore.value.set(key, draft, COMMAND_TREE_DRAFT_TTL_MS);
+      const openWizard = Effect.gen(function* () {
+        yield* maybeStore.value.set(key, draft, COMMAND_TREE_DRAFT_TTL_MS);
 
-      const card = yield* buildWizardCardForDraft(leaf, draft, ownerB62, Option.none());
+        const card = yield* buildWizardCardForDraft(leaf, draft, ownerB62, Option.none());
 
-      return mode === "update"
-        ? yield* UpdateResponder.updateUi(card)
-        : yield* InitialResponder.replyUi(card);
+        return mode === "update"
+          ? yield* UpdateResponder.updateUi(card)
+          : yield* InitialResponder.replyUi(card);
+      });
+
+      return yield* executeLeafPreAckMiddleware<ModalBranchError<E>, R | AllResponders>(
+        invocation,
+        leaf.middleware,
+        openWizard,
+      );
     });
 
   const resolveSelectAckPolicy = (invocation: Invocation): Effect.Effect<AckPolicy> => {
@@ -649,10 +724,10 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
       Invocation.$is("ComponentInvocation")(invocation) &&
       invocation.interaction.data.componentType === 3
     ) {
-      const first = invocation.interaction.data.values[0];
+      const first = parseNonNegativeInt(invocation.interaction.data.values[0]);
 
-      if (first !== undefined) {
-        const leaf = leafByIdx.get(Number(first));
+      if (Option.isSome(first)) {
+        const leaf = leafByIdx.get(first.value);
 
         if (leaf !== undefined && leaf.node.params.length === 0) {
           return Effect.succeed(leaf.node.ackPolicy);
@@ -674,7 +749,8 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         yield* verifyOwner(invocation, ownerB62);
 
         const selectedRaw = values[0];
-        const leaf = selectedRaw !== undefined ? leafByIdx.get(Number(selectedRaw)) : undefined;
+        const selectedIdx = parseNonNegativeInt(selectedRaw);
+        const leaf = Option.isSome(selectedIdx) ? leafByIdx.get(selectedIdx.value) : undefined;
 
         if (leaf === undefined) {
           return yield* dispatchParamError(
@@ -708,7 +784,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         children: [
           StringSelect({
             customId: CustomId.unsafeSelect<"string">(selectCustomId),
-            placeholder: `Select ${branch.name} action...`,
+            placeholder: `Select a ${branch.name} action`,
             children: visibleLeaves.slice(0, PAGE_SIZE).map((leaf) =>
               SelectOption({
                 label: truncateTailPreserving(leaf.path, 100),
@@ -752,7 +828,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
   if (branch.fastPath) {
     optionsRecord["action"] = CommandOption.string({
-      description: "Optional action fast-path",
+      description: "Run an action directly",
       required: false,
       autocomplete: true,
     });

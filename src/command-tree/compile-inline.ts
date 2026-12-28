@@ -13,6 +13,7 @@ import {
 } from "#bot/options";
 import type { AllResponders } from "#bot/primitives";
 import type { DraftFieldValue } from "./draft-store.ts";
+import { toDefaultDraftValue } from "./modal-wire.ts";
 import {
   type AnyTreeParamDescriptor,
   TreeParamError,
@@ -88,7 +89,7 @@ const buildParamAutocomplete = <E, R, AckR, AutoR>(
       const reqLabel = param.required ? "required" : "optional";
       const expected = expectedLabelForParam(param);
 
-      return [truncateChoice(`↳ ${param.name} (${reqLabel} · ${expected})`, SENTINEL_HINT)];
+      return [truncateChoice(`${param.name} (${reqLabel}, ${expected})`, SENTINEL_HINT)];
     }
 
     if (param.kind === "choices") {
@@ -109,12 +110,12 @@ const buildParamAutocomplete = <E, R, AckR, AutoR>(
     const decoded = yield* Effect.result(decodeInlineParamValue(leaf.path, param, focusedValue));
 
     if (Result.isSuccess(decoded)) {
-      return [truncateChoice(`✓ ${param.name}: ${focusedValue}`, focusedValue)];
+      return [truncateChoice(`${param.name}: ${focusedValue}`, focusedValue)];
     }
 
     const reason = formatTreeParamErrorMessage(decoded.failure);
 
-    return [truncateChoice(`✗ ${param.name}: ${reason}`, focusedValue)];
+    return [truncateChoice(`Invalid — ${param.name}: ${reason}`, focusedValue)];
   });
 
 const readOptionalString = (
@@ -129,21 +130,6 @@ const readOptionalString = (
   }
 
   return Predicate.isString(value) ? value : undefined;
-};
-
-const toDefaultDraftValue = (descriptor: AnyTreeParamDescriptor): DraftFieldValue => {
-  const value = descriptor.defaultValue;
-
-  if (
-    Predicate.isString(value) ||
-    Predicate.isNumber(value) ||
-    Predicate.isBoolean(value) ||
-    Predicate.isBigInt(value)
-  ) {
-    return value;
-  }
-
-  return Option.none();
 };
 
 export const compileInlineBranch = <E, R, AckR, AutoR>(

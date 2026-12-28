@@ -232,7 +232,6 @@ site-search button[data-open-modal]:hover {
 .sidebar-pane a[aria-current="page"]:focus-visible {
   color: var(--cc-accent);
   background-color: var(--cc-active-bg);
-  font-weight: 600;
   transform: none;
 }
 
@@ -244,36 +243,29 @@ site-search button[data-open-modal]:hover {
 .right-sidebar-panel h2 {
   font-size: var(--sl-text-xs);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--sl-color-gray-3);
 }
 
 starlight-toc a {
-  border-inline-start: 2px solid transparent;
-  border-radius: 0 0.25rem 0.25rem 0;
+  border-radius: 0.25rem;
   color: var(--sl-color-gray-3);
   font-size: var(--sl-text-xs);
   line-height: 1.35;
   transition:
     color var(--cc-duration) var(--cc-ease),
-    background-color var(--cc-duration) var(--cc-ease),
-    border-color var(--cc-duration) var(--cc-ease);
+    background-color var(--cc-duration) var(--cc-ease);
 }
 
 starlight-toc a:hover,
 starlight-toc a:focus-visible {
   color: var(--sl-color-white);
   background-color: var(--cc-hover-bg);
-  border-inline-start-color: var(--cc-accent-border);
 }
 
 starlight-toc a[aria-current="true"],
 starlight-toc a[aria-current="true"]:hover {
   color: var(--cc-accent);
-  font-weight: 500;
-  border-inline-start-color: var(--cc-accent);
-  background-color: transparent;
+  background-color: var(--cc-active-bg);
 }
 
 /* Content typography, inline code, links, tabs, cards & hero */
@@ -325,32 +317,12 @@ starlight-tabs [role="tab"][aria-selected="true"] {
 
 /* Hero */
 [data-has-hero] .page {
-  background:
-    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(88, 101, 242, 0.22), transparent 70%),
-    radial-gradient(ellipse 55% 35% at 85% 5%, rgba(56, 189, 248, 0.12), transparent 65%);
-}
-
-:root[data-theme="light"][data-has-hero] .page {
-  background: radial-gradient(
-    ellipse 75% 45% at 50% -10%,
-    rgba(71, 82, 196, 0.14),
-    transparent 70%
-  );
+  background: var(--sl-color-bg);
 }
 
 [data-has-hero] .hero h1 {
-  background: linear-gradient(135deg, #ffffff 10%, #b8c1ff 55%, #7dd3fc 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--sl-color-white);
   letter-spacing: -0.03em;
-}
-
-:root[data-theme="light"][data-has-hero] .hero h1 {
-  background: linear-gradient(135deg, #0f172a 15%, #4752c4 68%, #0284c7 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
 }
 
 /* Action buttons */
@@ -488,7 +460,6 @@ starlight-tabs [role="tab"][aria-selected="true"] {
   gap: 1.5rem;
   align-items: center;
   padding: 1.5rem;
-  border: 1px solid var(--sl-color-hairline-light);
   border-radius: 0.85rem;
   background-color: rgba(88, 101, 242, 0.03);
 }

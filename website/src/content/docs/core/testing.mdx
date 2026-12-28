@@ -80,7 +80,7 @@ describe("staffGuard", () => {
         Effect.flip,
       ),
     );
-    expect(denied).toBeInstanceOf(GuardError);
+    expect(GuardError.is(denied)).toBe(true);
   });
 });
 ```

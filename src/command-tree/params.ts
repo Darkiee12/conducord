@@ -721,7 +721,15 @@ export const expectedLabelForParam = (descriptor: AnyTreeParamDescriptor): strin
   if (descriptor.kind === "choices" || descriptor.kind === "multiChoice") {
     const values = (descriptor.choices ?? []).map((c) => c.value);
 
-    return values.length > 0 ? values.slice(0, 5).join(" | ") : descriptor.kind;
+    if (values.length > 0) {
+      return values.slice(0, 5).join(", ");
+    }
+
+    return descriptor.kind === "multiChoice" ? "one or more choices" : "choice";
+  }
+
+  if (descriptor.kind === "mentionable") {
+    return "user or role";
   }
 
   return descriptor.kind;

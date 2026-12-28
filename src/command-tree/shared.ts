@@ -13,9 +13,14 @@ import {
   type CommandOptionsSchema,
   type InferCommandOptions,
 } from "#bot/options";
-import { DeferredResponder, InitialResponder, UpdateResponder } from "#bot/responders";
+import {
+  DeferredResponder,
+  InitialResponder,
+  UpdateResponder,
+  isUiSerializable,
+} from "#bot/responders";
 import { Container, Message, TextDisplay } from "#ui/components";
-import { UiSerializeSymbol, type UiNode, type UiSerializable } from "#ui/nodes";
+import type { UiNode } from "#ui/nodes";
 import type { DraftFieldPrimitive, DraftFieldValue } from "./draft-store.ts";
 import type { AnyTreeSharedDescriptor, TreeParamError } from "./params.ts";
 import type {
@@ -349,6 +354,20 @@ export const evaluateFilterableVisibility = <E, R>(
     return true;
   });
 
+export const executeLeafPreAckMiddleware = <E, R>(
+  invocation: Invocation,
+  middlewares: ReadonlyArray<AnyMiddleware<Invocation, E, R>>,
+  runTerminal: Effect.Effect<void, E, R>,
+): Effect.Effect<void, E, R> => {
+  const { preAck } = partitionMiddlewareByPhase(middlewares);
+
+  if (preAck.length === 0) {
+    return runTerminal;
+  }
+
+  return runMiddlewareChain(preAck, invocation, runTerminal);
+};
+
 export const executeLeafWithMiddleware = <E, R>(
   invocation: Invocation,
   middlewares: ReadonlyArray<AnyMiddleware<Invocation, E, R>>,
@@ -377,8 +396,8 @@ export const formatTreeParamErrorMessage = (error: TreeParamError): string =>
       `Invalid value \`${input}\` for \`${param}\` in \`${action}\` (expected ${expected}).`,
     OutOfRange: ({ action, param, minValue, maxValue }) => {
       const bounds = [
-        minValue !== undefined ? `min ${String(minValue)}` : undefined,
-        maxValue !== undefined ? `max ${String(maxValue)}` : undefined,
+        minValue !== undefined ? `at least ${String(minValue)}` : undefined,
+        maxValue !== undefined ? `at most ${String(maxValue)}` : undefined,
       ]
         .filter((b): b is string => b !== undefined)
         .join(", ");
@@ -387,8 +406,8 @@ export const formatTreeParamErrorMessage = (error: TreeParamError): string =>
     },
     InvalidLength: ({ action, param, minLength, maxLength }) => {
       const bounds = [
-        minLength !== undefined ? `min ${String(minLength)}` : undefined,
-        maxLength !== undefined ? `max ${String(maxLength)}` : undefined,
+        minLength !== undefined ? `at least ${String(minLength)} characters` : undefined,
+        maxLength !== undefined ? `at most ${String(maxLength)} characters` : undefined,
       ]
         .filter((b): b is string => b !== undefined)
         .join(", ");
@@ -410,9 +429,6 @@ export const renderDefaultParamErrorCard = (error: TreeParamError): UiNode =>
       }),
     ],
   });
-
-export const isUiSerializable = (value: TreeErrorResponse): value is UiSerializable =>
-  Predicate.isObject(value) && UiSerializeSymbol in value;
 
 export const dispatchParamError = <E, R>(
   error: TreeParamError,

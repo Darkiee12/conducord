@@ -19,7 +19,7 @@ Pass `--actor ai` (or set `CONDUCORD_ACTOR=ai`) on CLI commands for compact sing
    - `commands/<group>/_group.ts` (`CommandGroup.meta`) + `commands/<group>/<sub>.tsx` (`Command.subcommand`) -> `/<group> <sub>`
    - `commands/<group>/<subgroup>/_group.ts` (`SubcommandGroup.meta`) + `commands/<group>/<subgroup>/<sub>.tsx` (`Command.subcommand`) -> `/<group> <subgroup> <sub>`
    - Any command file under `commands/` may also export co-located `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)`, which `conducord generate` lifts to top-level routes automatically.
-   - `actions/<name>.tsx` -> `Action.button` / `Action.select` / `Action.modal`
+   - `actions/<name>.tsx` -> `Action.button` / `Action.menuItem` / `Action.select` / `Action.modal`
    - `events/<name>.ts` -> `Event.make` (VPS Gateway only)
 3. **Regenerate manifests**: `conducord generate` emits `src/conducord.bot.gen.ts` (using namespace imports with `Command.collectRouteModule` / `Command.collectContextMenus`), `src/conducord.api.gen.ts`, and `src/conducord.actions.gen.ts` (`ActionLinks`).
 4. **Verify**:
@@ -136,7 +136,7 @@ const { nextCalled } = await Effect.runPromise(TestMiddleware.run(customGuard, i
 - **`Invocation.*` accessors & `RouteMeta`**: `Invocation.guildId`, `Invocation.user`, `Invocation.userId`, `Invocation.member`, `Invocation.memberRoles`, `Invocation.memberPermissions`, `Invocation.hasPermissions`, `Invocation.hasRole`, `Invocation.hasAnyRole`, plus `Invocation.meta(inv, key)` / `Invocation.metaOrElse(inv, key, default)` for typed `RouteMeta.key<A>(name)` entries attached via `routeMeta: [RouteMeta.entry(key, value)]` (shallow-merged outer-to-inner across `CommandGroup` -> `SubcommandGroup` -> leaf/action; see `website/src/content/docs/core/commands.mdx`).
 - **`conducord/testing`**: `TestInvocation.{slash,autocomplete,component,modal,userMenu,messageMenu}`, `TestMiddleware.{run,runWith}`, and end-to-end route harnesses `TestCommand.execute(cmd, { options?, layer?, propagateErrors? })`, `TestCommand.autocomplete(cmd, { focusedOptionName, focusedOptionValue?, options?, layer? })`, and `TestAction.execute(action, { params?, fields?, values?, layer?, propagateErrors? })` returning `CapturedInteractionResult` (`{ ack, ackPolicy, edits, followups, deletedReply, modal, outcome }`; see `website/src/content/docs/core/testing.mdx`).
 
-### `Action.button`, `Action.select`, `Action.modal`
+### `Action.button`, `Action.menuItem`, `Action.select`, `Action.modal`
 - Handler context keys: `Command.slash` / `Command.subcommand` receive `{ invocation, options }`; `Command.userMenu` / `Command.messageMenu` receive `{ invocation }`; `Action.button` receives `{ interaction, invocation, params }`; `Action.select` adds `values`; `Action.modal` adds `fields` & `modalFields`.
 - `Action.button({ id?, params?: [SnowflakeBase62, Schema.String] as const, ackPolicy?, middleware?, handler })` — default `ackPolicy: "DeferUpdate"`. Outside generated `ActionLinks`, call `yield* action.customId([param1, param2])` (returns `Effect<CustomId, ...>` and takes a tuple even for 1 param).
 - `Action.select({ id?, kind: "string" | "user" | "role" | "channel" | "mentionable", params?, ackPolicy?, middleware?, handler })` — receives typed `values`.
@@ -198,7 +198,7 @@ export const app = Conducord.make({
             <TextDisplay>Something went wrong. Please try again.</TextDisplay>
           </Container>
         </Message>,
-      ).pipe(Effect.orDie);
+      );
     }),
 });
 

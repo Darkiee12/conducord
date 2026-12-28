@@ -3,20 +3,12 @@ import { CommandGroup, SubcommandGroup } from "#bot/command";
 import type { LeafCommandRouteDefinition, SubcommandGroupDefinition } from "#bot/command/types";
 import type { Invocation } from "#bot/invocation";
 import type { AnyMiddleware } from "#bot/middleware";
-import { Plugin, type EmptyPluginSpec } from "#bot/plugin";
-
+import { Plugin } from "#bot/plugin";
 import type { AllResponders, AnyBotRoute } from "#bot/primitives";
 import { compileInlineBranch } from "./compile-inline.ts";
 import { compileModalBranch, type ModalBranchError } from "./compile-modal.ts";
 import { toCommandDescription, toSlashCommandName } from "./shared.ts";
-import type {
-  AnyCommandTreeBranchNode,
-  AnyCommandTreeRootNode,
-  RootAckRequirementsOf,
-  RootAutoRequirementsOf,
-  RootErrorOf,
-  RootRequirementsOf,
-} from "./types.ts";
+import type { AnyCommandTreeBranchNode, AnyCommandTreeRootNode } from "./types.ts";
 
 export interface CommandTreePluginConfig<
   TreeE = never,
@@ -28,15 +20,6 @@ export interface CommandTreePluginConfig<
 > {
   readonly name?: string;
   readonly trees: Trees;
-}
-
-export interface CommandTreePluginSpec<
-  Trees extends ReadonlyArray<AnyCommandTreeRootNode>,
-> extends Omit<EmptyPluginSpec, "routeE" | "routeR" | "routeAckR" | "routeAutoR"> {
-  readonly routeE: RootErrorOf<Trees[number]>;
-  readonly routeR: RootRequirementsOf<Trees[number]>;
-  readonly routeAckR: RootAckRequirementsOf<Trees[number]>;
-  readonly routeAutoR: RootAutoRequirementsOf<Trees[number]>;
 }
 
 interface CompiledBranchResult<E, R, AckR, AutoR> {

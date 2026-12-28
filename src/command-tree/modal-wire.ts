@@ -56,14 +56,16 @@ export interface ParsedWizardButtonCustomId {
   readonly op: WizardButtonOp;
 }
 
-const parseNonNegativeInt = (raw: string | undefined): Option.Option<number> => {
-  if (raw === undefined || raw.length === 0) {
+const NON_NEGATIVE_INT_PATTERN = /^\d+$/;
+
+export const parseNonNegativeInt = (raw: string | undefined): Option.Option<number> => {
+  if (raw === undefined || !NON_NEGATIVE_INT_PATTERN.test(raw)) {
     return Option.none();
   }
 
   const parsed = Number(raw);
 
-  if (!Number.isInteger(parsed) || parsed < 0) {
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
     return Option.none();
   }
 
@@ -129,10 +131,17 @@ const parseWizardButtonOp = (
     case "cancel":
       return Option.some(WizardButtonOp.Cancel());
 
-    case "clear":
-      return rawArg !== undefined && rawArg.length > 0
-        ? Option.some(WizardButtonOp.Clear({ fieldName: rawArg }))
-        : Option.none();
+    case "clear": {
+      if (rawArg === undefined || rawArg.length === 0) {
+        return Option.none();
+      }
+
+      try {
+        return Option.some(WizardButtonOp.Clear({ fieldName: decodeURIComponent(rawArg) }));
+      } catch {
+        return Option.none();
+      }
+    }
 
     case "open": {
       const page = parseNonNegativeInt(rawArg);
@@ -197,7 +206,7 @@ export const encodeWizardButtonCustomId = (
 
   return WizardButtonOp.$match(op, {
     Open: ({ page }) => [...base, "open", String(page)].join(":"),
-    Clear: ({ fieldName }) => [...base, "clear", fieldName].join(":"),
+    Clear: ({ fieldName }) => [...base, "clear", encodeURIComponent(fieldName)].join(":"),
     Submit: () => [...base, "submit"].join(":"),
     Cancel: () => [...base, "cancel"].join(":"),
   });
