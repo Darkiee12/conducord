@@ -374,7 +374,7 @@ export const BotRunner = {
 
         const followupSemaphore =
           permits > 0
-            ? Option.some(Semaphore.makeUnsafe(permits))
+            ? Option.some(yield* Semaphore.make(permits))
             : Option.none<Semaphore.Semaphore>();
 
         const interactionsStream = gateway.fromEvent("InteractionCreate").pipe(

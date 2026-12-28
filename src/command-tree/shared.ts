@@ -15,7 +15,7 @@ import {
 } from "#bot/options";
 import { DeferredResponder, InitialResponder, UpdateResponder } from "#bot/responders";
 import { Container, Message, TextDisplay } from "#ui/components";
-import type { UiNode, UiSerializable } from "#ui/nodes";
+import { UiSerializeSymbol, type UiNode, type UiSerializable } from "#ui/nodes";
 import type { DraftFieldPrimitive, DraftFieldValue } from "./draft-store.ts";
 import type { AnyTreeSharedDescriptor, TreeParamError } from "./params.ts";
 import type {
@@ -412,7 +412,7 @@ export const renderDefaultParamErrorCard = (error: TreeParamError): UiNode =>
   });
 
 export const isUiSerializable = (value: TreeErrorResponse): value is UiSerializable =>
-  Predicate.isObject(value) && "_tag" in value;
+  Predicate.isObject(value) && UiSerializeSymbol in value;
 
 export const dispatchParamError = <E, R>(
   error: TreeParamError,

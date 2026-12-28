@@ -9,7 +9,7 @@ import {
   ModalSubmitInteraction,
 } from "effecord/model/interaction";
 import { Message, MessageId } from "effecord/model/message";
-import { Permission, type PermissionFlag } from "effecord/model/permission";
+import { Permission, PermissionFlag } from "effecord/model/permission";
 import { User, UserId } from "effecord/model/user";
 
 const decodeSlashOrMenuInteraction = Schema.decodeSync(ApplicationCommandInteraction);
@@ -21,8 +21,11 @@ const decodeUser = Schema.decodeSync(User);
 const decodeUserId = Schema.decodeSync(UserId);
 const decodeMessageId = Schema.decodeSync(MessageId);
 
-const PermissionFlagSchema = Schema.declare<PermissionFlag>((input): input is PermissionFlag =>
-  Predicate.isString(input),
+const VALID_PERMISSION_FLAGS: ReadonlySet<string> = new Set(HashMap.keys(PermissionFlag));
+
+const PermissionFlagSchema = Schema.declare<PermissionFlag>(
+  (input): input is PermissionFlag =>
+    Predicate.isString(input) && VALID_PERMISSION_FLAGS.has(input),
 );
 
 export type PermissionsInput = ReadonlyArray<PermissionFlag> | string;

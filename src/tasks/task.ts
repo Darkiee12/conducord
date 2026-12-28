@@ -27,7 +27,7 @@ export interface VoidTaskSpecOptions<Name extends string> {
   readonly concurrency?: number | undefined;
 }
 
-export interface SchemaTaskSpecOptions<Name extends string, A, I> {
+export interface SchemaTaskSpecOptions<Name extends string, A extends {} | null, I> {
   readonly name: Name;
   readonly schema: Schema.Codec<A, I, never, never>;
   readonly schedule?: undefined;
@@ -51,7 +51,7 @@ export interface VoidTaskMakeOptions<
 
 export interface SchemaTaskMakeOptions<
   Name extends string,
-  A,
+  A extends {} | null,
   I,
   PrepE = never,
   PrepR = never,
@@ -88,7 +88,7 @@ const buildVoidTaskSpec = <const Name extends string>(
   decodePayload: (_rawPayload: Option.Option<string>, _jobId: TaskJobId) => Effect.undefined,
 });
 
-const buildSchemaTaskSpec = <const Name extends string, A, I>(
+const buildSchemaTaskSpec = <const Name extends string, A extends {} | null, I>(
   options: SchemaTaskSpecOptions<Name, A, I>,
 ): TaskSpec<Name, A, I> => {
   const jsonCodec = Schema.fromJsonString(options.schema);
@@ -160,17 +160,17 @@ const buildSchemaTaskSpec = <const Name extends string, A, I>(
   };
 };
 
-const isSchemaSpecOptions = <Name extends string, A, I>(
+const isSchemaSpecOptions = <Name extends string, A extends {} | null, I>(
   options: VoidTaskSpecOptions<Name> | SchemaTaskSpecOptions<Name, A, I>,
 ): options is SchemaTaskSpecOptions<Name, A, I> => Predicate.isNotUndefined(options.schema);
 
 function createTaskSpec<const Name extends string>(
   options: VoidTaskSpecOptions<Name>,
 ): TaskSpec<Name, undefined, undefined>;
-function createTaskSpec<const Name extends string, A, I>(
+function createTaskSpec<const Name extends string, A extends {} | null, I>(
   options: SchemaTaskSpecOptions<Name, A, I>,
 ): TaskSpec<Name, A, I>;
-function createTaskSpec<const Name extends string, A, I>(
+function createTaskSpec<const Name extends string, A extends {} | null, I>(
   options: VoidTaskSpecOptions<Name> | SchemaTaskSpecOptions<Name, A, I>,
 ): TaskSpec<Name, undefined, undefined> | TaskSpec<Name, A, I> {
   return isSchemaSpecOptions(options) ? buildSchemaTaskSpec(options) : buildVoidTaskSpec(options);
@@ -228,7 +228,11 @@ const createTaskHandler = <
       };
 
       return yield* runTaskBody(prepareOption, options.execute, ctx, meta).pipe(
-        Effect.catchCause((cause) => mapHandlerCause(spec.name, meta, cause)),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : mapHandlerCause(spec.name, meta, cause),
+        ),
       );
     });
 
@@ -259,7 +263,7 @@ function createTask<
 ): TaskDefinition<Name, undefined, undefined, PrepE | ExecE, PrepR | ExecR>;
 function createTask<
   const Name extends string,
-  A,
+  A extends {} | null,
   I,
   PrepE = never,
   PrepR = never,
@@ -270,7 +274,7 @@ function createTask<
 ): TaskDefinition<Name, A, I, PrepE | ExecE, PrepR | ExecR>;
 function createTask<
   const Name extends string,
-  A,
+  A extends {} | null,
   I,
   PrepE = never,
   PrepR = never,

@@ -113,7 +113,7 @@ const DraftFieldPrimitiveSchema = Schema.Union([
   Schema.Boolean,
   Schema.Struct({
     __ctTag: Schema.Literal("bigint"),
-    value: Schema.BigInt,
+    value: Schema.BigIntFromString,
   }),
   Schema.Array(Schema.String),
   Schema.Array(SavedDraftAttachmentSchema),

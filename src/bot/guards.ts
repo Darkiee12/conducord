@@ -237,7 +237,7 @@ function anyGuard<MwE, MwR>(
 
         const failure = outcome.failure;
 
-        if (failure instanceof GuardError) {
+        if (GuardError.is(failure)) {
           lastGuardError = Option.some(failure);
           continue;
         }

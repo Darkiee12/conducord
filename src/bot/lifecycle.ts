@@ -100,7 +100,7 @@ import { decodeCustomIdSync } from "#custom-id/codec";
 import {
   AckPolicyViolationError,
   type GuardError,
-  type ModalFieldDecodeError,
+  ModalFieldDecodeError,
   ResponderError,
   RouteNotFoundError,
   StaleInteractionError,
@@ -338,15 +338,12 @@ const extractGuardError = <E>(cause: Cause.Cause<E>): Option.Option<GuardError> 
   return Option.filter(errOption, isGuardError);
 };
 
-const isModalFieldDecodeErrorValue = (value: unknown): value is ModalFieldDecodeError =>
-  Predicate.isTagged(value, "ModalFieldDecodeError");
-
 const extractModalFieldDecodeError = <E>(
   cause: Cause.Cause<E>,
 ): Option.Option<ModalFieldDecodeError> => {
   const errOption = Cause.findErrorOption(cause);
 
-  return Option.filter(errOption, isModalFieldDecodeErrorValue);
+  return Option.filter(errOption, ModalFieldDecodeError.is);
 };
 
 const formatModalFieldDecodeDefaultMessage = (error: ModalFieldDecodeError): string =>

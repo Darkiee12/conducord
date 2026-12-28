@@ -380,13 +380,17 @@ const makeSharedDescriptor = <
   hasDefault: config.defaultValue !== undefined,
 });
 
+type ExactConfig<Allowed, Config> = Config & {
+  readonly [K in Exclude<keyof Config, keyof Allowed>]: never;
+};
+
 export const TreeParam = {
   string: <
     const Name extends string,
     const Config extends StringParamConfig<boolean> = StringParamConfig<false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<StringParamConfig<boolean>, Config>,
   ) => makeParamDescriptor<Name, "string", string, Config>("string", name, config),
 
   integer: <
@@ -394,7 +398,7 @@ export const TreeParam = {
     const Config extends NumberParamConfig<boolean> = NumberParamConfig<false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<NumberParamConfig<boolean>, Config>,
   ) => makeParamDescriptor<Name, "integer", number, Config>("integer", name, config),
 
   number: <
@@ -402,7 +406,7 @@ export const TreeParam = {
     const Config extends NumberParamConfig<boolean> = NumberParamConfig<false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<NumberParamConfig<boolean>, Config>,
   ) => makeParamDescriptor<Name, "number", number, Config>("number", name, config),
 
   boolean: <
@@ -410,7 +414,7 @@ export const TreeParam = {
     const Config extends BooleanParamConfig<boolean> = BooleanParamConfig<false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BooleanParamConfig<boolean>, Config>,
   ) => makeParamDescriptor<Name, "boolean", boolean, Config>("boolean", name, config),
 
   choices: <
@@ -419,7 +423,7 @@ export const TreeParam = {
     const Config extends ChoicesParamConfig<Choices, boolean>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<ChoicesParamConfig<Choices, boolean>, Config>,
   ) =>
     makeParamDescriptor<Name, "choices", Choices[number]["value"], Config>("choices", name, config),
 
@@ -428,7 +432,7 @@ export const TreeParam = {
     const Config extends BaseParamConfig<UserId, boolean> = BaseParamConfig<UserId, false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<UserId, boolean>, Config>,
   ) => makeParamDescriptor<Name, "user", UserId, Config>("user", name, config),
 
   role: <
@@ -436,7 +440,7 @@ export const TreeParam = {
     const Config extends BaseParamConfig<RoleId, boolean> = BaseParamConfig<RoleId, false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<RoleId, boolean>, Config>,
   ) => makeParamDescriptor<Name, "role", RoleId, Config>("role", name, config),
 
   channel: <
@@ -444,7 +448,7 @@ export const TreeParam = {
     const Config extends BaseParamConfig<ChannelId, boolean> = BaseParamConfig<ChannelId, false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<ChannelId, boolean>, Config>,
   ) => makeParamDescriptor<Name, "channel", ChannelId, Config>("channel", name, config),
 
   mentionable: <
@@ -455,7 +459,7 @@ export const TreeParam = {
     >,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<UserId | RoleId, boolean>, Config>,
   ) =>
     makeParamDescriptor<Name, "mentionable", UserId | RoleId, Config>("mentionable", name, config),
 
@@ -464,7 +468,7 @@ export const TreeParam = {
     const Config extends AttachmentParamConfig<boolean> = AttachmentParamConfig<false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<AttachmentParamConfig<boolean>, Config>,
   ): TreeParamDescriptor<
     Name,
     "attachment",
@@ -483,7 +487,7 @@ export const TreeParam = {
     const Config extends BaseParamConfig<number, boolean> = BaseParamConfig<number, false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<number, boolean>, Config>,
   ) => makeParamDescriptor<Name, "color", number, Config>("color", name, config),
 
   multiChoice: <
@@ -492,7 +496,7 @@ export const TreeParam = {
     const Config extends MultiChoiceParamConfig<Choices, boolean>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<MultiChoiceParamConfig<Choices, boolean>, Config>,
   ) =>
     makeParamDescriptor<Name, "multiChoice", ReadonlyArray<Choices[number]["value"]>, Config>(
       "multiChoice",
@@ -507,7 +511,7 @@ export const TreeShared = {
     const Config extends StringParamConfig<boolean> = StringParamConfig<false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<StringParamConfig<boolean>, Config>,
   ) => makeSharedDescriptor<Name, "string", string, Config>("string", name, config),
 
   integer: <
@@ -515,7 +519,7 @@ export const TreeShared = {
     const Config extends NumberParamConfig<boolean> = NumberParamConfig<false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<NumberParamConfig<boolean>, Config>,
   ) => makeSharedDescriptor<Name, "integer", number, Config>("integer", name, config),
 
   number: <
@@ -523,7 +527,7 @@ export const TreeShared = {
     const Config extends NumberParamConfig<boolean> = NumberParamConfig<false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<NumberParamConfig<boolean>, Config>,
   ) => makeSharedDescriptor<Name, "number", number, Config>("number", name, config),
 
   boolean: <
@@ -531,7 +535,7 @@ export const TreeShared = {
     const Config extends BaseParamConfig<boolean, boolean> = BaseParamConfig<boolean, false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<boolean, boolean>, Config>,
   ) => makeSharedDescriptor<Name, "boolean", boolean, Config>("boolean", name, config),
 
   choices: <
@@ -540,7 +544,7 @@ export const TreeShared = {
     const Config extends ChoicesParamConfig<Choices, boolean>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<ChoicesParamConfig<Choices, boolean>, Config>,
   ) =>
     makeSharedDescriptor<Name, "choices", Choices[number]["value"], Config>(
       "choices",
@@ -553,7 +557,7 @@ export const TreeShared = {
     const Config extends BaseParamConfig<UserId, boolean> = BaseParamConfig<UserId, false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<UserId, boolean>, Config>,
   ) => makeSharedDescriptor<Name, "user", UserId, Config>("user", name, config),
 
   role: <
@@ -561,7 +565,7 @@ export const TreeShared = {
     const Config extends BaseParamConfig<RoleId, boolean> = BaseParamConfig<RoleId, false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<RoleId, boolean>, Config>,
   ) => makeSharedDescriptor<Name, "role", RoleId, Config>("role", name, config),
 
   channel: <
@@ -569,7 +573,7 @@ export const TreeShared = {
     const Config extends BaseParamConfig<ChannelId, boolean> = BaseParamConfig<ChannelId, false>,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<ChannelId, boolean>, Config>,
   ) => makeSharedDescriptor<Name, "channel", ChannelId, Config>("channel", name, config),
 
   mentionable: <
@@ -580,7 +584,7 @@ export const TreeShared = {
     >,
   >(
     name: Name,
-    config: Config,
+    config: ExactConfig<BaseParamConfig<UserId | RoleId, boolean>, Config>,
   ) =>
     makeSharedDescriptor<Name, "mentionable", UserId | RoleId, Config>("mentionable", name, config),
 } as const;
@@ -880,7 +884,12 @@ export const decodeInlineParamValue = (
     }
 
     case "color": {
-      const parsed = Schema.decodeEffect(Schema.FiniteFromString.check(Schema.isInt()))(raw.trim());
+      const parsed = Schema.decodeEffect(
+        Schema.FiniteFromString.check(
+          Schema.isInt(),
+          Schema.isBetween({ minimum: 0, maximum: 0xffffff }),
+        ),
+      )(raw.trim());
 
       return parsed.pipe(
         Effect.mapError(() =>
