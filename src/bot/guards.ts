@@ -61,7 +61,11 @@ const resolveRequireRolesOptions = (
   };
 };
 
+export const isGuardError = GuardError.is;
+
 export const Guards = {
+  isGuardError,
+
   deny: (
     code: GuardErrorCode,
     message: string,
