@@ -66,7 +66,11 @@ export const app = Conducord.make({
 });
 ```
 
-- `CommandTree.leaf(name, config)` handlers receive `{ invocation, parent, params }`, where `parent` holds the decoded `sharedOptions` values from the enclosing branch (typed as `TreeValueRecord` on standalone leaves, or narrowed with `InferBranchSharedRecord`; entity shared options such as `TreeShared.user`/`role`/`channel`/`mentionable` decode to branded `bigint` IDs like `UserId`) and `params` holds the decoded `TreeParam` values.
+- `CommandTree.leaf(name, config)` handlers receive `{ invocation, parent, params }`, where `parent` holds the decoded `sharedOptions` values from the enclosing branch (typed as `TreeValueRecord` on standalone leaves, or narrowed with `InferBranchSharedRecord`) and `params` holds the decoded `TreeParam` values.
+- **Resolving entity IDs (`UserId` → `User`)**: Entity options (`TreeShared.user`, `TreeParam.user`, and similarly `role`/`channel`/`mentionable`) decode to branded `bigint` IDs (e.g. `UserId`) so `parent` and `params` stay uniform across stateless `custom_id` hops, draft stores, and text-parsed inline modes. To read fields like `user.avatar`:
+  - **Recommended (read-through cache)**: `const cache = yield* DiscordCache; const user = yield* cache.readThrough.getUser(parent.user);` (from `effecord/cache`, coalescing concurrent misses; use `cache.getUser(id)` for cache-only `Option<User>`, or `cache.readThrough.getMember(guildId, id)` for guild-specific fields).
+  - **Stateless REST fallback**: `const rest = yield* DiscordRest; const user = yield* rest.users.get({ userId: parent.user });` (from `effecord/rest`).
+  - **Same-interaction shortcut**: `ctx.invocation.interaction.data.resolved?.users?.[String(id)]` is populated on modal user-select submits and single-hop slash commands, but is `undefined` after crossing a menu/modal hop or in text-parsed inline modes.
 - `CommandTree.root(name, config)` accepts `{ description, children, middleware? }`.
 
 ## Inline Modes (`"positional"` & `"autocomplete"`)
@@ -85,6 +89,50 @@ When `paramMode: "modal"` is selected, `CommandTreePlugin` compiles the branch i
 - **6+ parameters (Multi-Modal Wizard)**: Automatically splits parameters into pages of up to 5 controls, persists partial progress and uploaded `SavedDraftAttachment`s via `CommandTreeDraftStore`, and renders navigation (section buttons, `Clear file`, action run button, `Cancel`) with server-side required checks, double-submit protection, and `DraftExpired` handling.
 - **`fastPath` & branch defaults**: `fastPath` defaults to `true`, `ephemeral` defaults to `true`, and `useDraftStore` defaults to `false` (modal `sharedOptions` without `useDraftStore: true` allow up to 6 shared option slots using compact types: `user`, `role`, `channel`, `mentionable`, `boolean`, `integer`, `choices`). When only one leaf is visible to the invoker (after evaluating `VisibilityGuard`s), `fastPath: true` skips the picker menu and opens the leaf's modal (or executes a 0-param leaf) immediately.
 - **Custom menus**: Provide `renderMenu` to customize the Components v2 picker card, and `invokerOnly` (default `true`) to prevent other users from clicking another member's picker or wizard buttons.
+
+## File-Based Command Trees (`_branch.ts` & `commandTreeCodegen`)
+
+Instead of wiring `CommandTree.root` manually, you can enable `commandTreeCodegen()` in `conducord.config.ts` so `conducord generate` / `conducord dev` automatically discovers `_branch.ts` directories at depth 2 or 3 under `src/routes/bot/commands/`:
+
+```ts
+// conducord.config.ts
+import { defineConfig } from "conducord/config";
+import { commandTreeCodegen } from "conducord/command-tree";
+
+export default defineConfig({
+  codegen: {
+    plugins: [commandTreeCodegen()],
+  },
+});
+```
+
+Define the root branch with `CommandTree.defineBranch` and any nested sub-branches with `CommandTree.defineSubBranch` (which support cascading interactive menus in `"modal"` mode):
+
+```ts
+// src/routes/bot/commands/admin/rewards/_branch.ts
+import { CommandTree, TreeShared } from "conducord/command-tree";
+
+export default CommandTree.defineBranch({
+  description: "Manage player rewards",
+  paramMode: "modal",
+  sharedOptions: [
+    TreeShared.user("target", { description: "Target player", required: true }),
+  ],
+});
+```
+
+```ts
+// src/routes/bot/commands/admin/rewards/season/_branch.ts
+import { CommandTree } from "conducord/command-tree";
+
+export default CommandTree.defineSubBranch({
+  description: "Seasonal reward actions",
+});
+```
+
+Leaves inside the branch folder import the enclosing branch handle to get full type inference for `parent` and `params`. Nested folders with zero leaves are automatically omitted from the generated manifest.
+
+When `useDraftStore: true` is enabled on a modal branch, `__menu__` drafts are scoped per branch path and claimed atomically on modal submit (including 1–5 param forms) with best-effort cleanup, so stale or double-submitted menus fail with `DraftExpired`.
 
 ### Wiring `CommandTreeDraftStore` for 6+ Parameter Wizards
 

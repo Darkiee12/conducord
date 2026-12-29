@@ -1,14 +1,31 @@
 import { resolveMiddlewareList } from "#bot/middleware";
-import { createBranchNode, createGroupNode, createLeafNode, createRootNode } from "./types.ts";
+import {
+  createBranchNode,
+  createDefineBranch,
+  createDefineSubBranch,
+  createGroupNode,
+  createLeafNode,
+  createRootNode,
+} from "./types.ts";
 
 export const CommandTree = {
   root: createRootNode(resolveMiddlewareList),
   group: createGroupNode(resolveMiddlewareList),
   branch: createBranchNode(resolveMiddlewareList),
   leaf: createLeafNode(resolveMiddlewareList),
+  defineBranch: createDefineBranch(resolveMiddlewareList),
+  defineSubBranch: createDefineSubBranch(resolveMiddlewareList),
 } as const;
 
-export { CommandTreePlugin, type CommandTreePluginConfig } from "./plugin.ts";
+export {
+  CommandTreePlugin,
+  compileCommandTreeBranch,
+  extractGroupMetaMiddleware,
+  type CommandTreePluginConfig,
+  type CompiledBranchResult,
+} from "./plugin.ts";
+
+export { commandTreeCodegen, type CommandTreeClaimPayload } from "./codegen/index.ts";
 
 export {
   COMMAND_TREE_DRAFT_TTL_MS,
@@ -59,8 +76,11 @@ export type {
   AnyCommandTreeLeafNode,
   AnyCommandTreeRootChild,
   AnyCommandTreeRootNode,
+  BranchDefinitionHandle,
   CommandTreeBranchConfig,
   CommandTreeBranchNode,
+  CommandTreeDefineBranchConfig,
+  CommandTreeDefineSubBranchConfig,
   CommandTreeGroupConfig,
   CommandTreeGroupNode,
   CommandTreeLeafConfig,
@@ -80,5 +100,7 @@ export type {
   RootRequirementsOf,
   TreeErrorResponse,
   TreeLeafHandlerContext,
+  UnboundCommandTreeLeaf,
+  UnboundCommandTreeSubBranch,
   VisibilityGuard,
 } from "./types.ts";

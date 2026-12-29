@@ -15,7 +15,7 @@ import {
 } from "#bot/options";
 import type { AckPolicy, AllResponders } from "#bot/primitives";
 import { InitialResponder, UpdateResponder } from "#bot/responders";
-import { CustomId } from "#custom-id/codec";
+import { CustomId, hashRoutePathSync } from "#custom-id/codec";
 import type {
   AckPolicyViolationError,
   CustomIdOverflowError,
@@ -24,6 +24,7 @@ import type {
 } from "#errors";
 import {
   ActionRow,
+  Button,
   Container,
   Message,
   SelectOption,
@@ -37,40 +38,48 @@ import {
   CommandTreeDraftStore,
   buildDraftKey,
   createWizardId,
-} from "../draft/index.ts";
+} from "#command-tree/draft/index";
 import {
   buildFinalWizardParams,
   claimWizardDraft,
   clearDraftField,
   isParamSatisfied,
-} from "../draft/index.ts";
-import { ActionPathSchema, ModalExtract } from "../extract/index.ts";
-import { buildParamModalUi, buildWizardCardUi } from "../modal-ui/index.ts";
+} from "#command-tree/draft/index";
+import { ActionPathSchema, ModalExtract } from "#command-tree/extract/index";
+import { buildParamModalUi, buildWizardCardUi } from "#command-tree/modal-ui/index";
 import {
   LeafIndex,
+  MENU_DRAFT_LEAF_PATH,
+  MenuNodeIndex,
+  MenuPage,
+  MenuSelection,
   ModalWireFrame,
   PAGE_SIZE,
   WizardButtonOp,
   WizardId,
   WizardPage,
+  decodeMenuNavFrame,
+  decodeMenuSelection,
   decodeModalFrame,
   decodeSelectFrame,
   decodeWizardButtonFrame,
   decodeWizardModalFrame,
+  encodeMenuSelection,
   encodeModalWireFrame,
-  parseNonNegativeInt,
   requireInvocationOwner,
   verifyOwner,
-} from "../wire/index.ts";
+} from "#command-tree/wire/index";
+import { MenuChildEntry, type MenuFolderNode, buildMenuTree } from "./menu-tree.ts";
 import {
   TreeParamError,
   expectedLabelForParam,
   packCompactShared,
   unpackCompactShared,
-} from "../params/index.ts";
+} from "#command-tree/params/index";
 import {
   type FlattenedLeaf,
   MAX_AUTOCOMPLETE_CHOICES,
+  MAX_AUTOCOMPLETE_LENGTH,
   dispatchParamError,
   evaluateFilterableVisibility,
   executeLeafPreAckMiddleware,
@@ -83,8 +92,8 @@ import {
   truncateSurrogateSafe,
   truncateTailPreserving,
 } from "./shared.ts";
-import type { AnyCommandTreeBranchNode, TreeValueRecord } from "../types.ts";
-import { MODAL_FIELD_LIMIT, modalPageCount, sliceModalPage } from "../util.ts";
+import type { AnyCommandTreeBranchNode, TreeValueRecord } from "#command-tree/types";
+import { MODAL_FIELD_LIMIT, modalPageCount, sliceModalPage } from "#command-tree/util";
 
 export type ModalBranchError<E> =
   | E
@@ -122,26 +131,151 @@ const readFastActionOption = (
   return Predicate.isString(rawAction.value) ? rawAction.value.trim() : undefined;
 };
 
+export interface ModalInheritedMiddleware<E, R> {
+  readonly slashInheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly actionInheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+}
+
 export const compileModalBranch = <E, R, AckR, AutoR>(
   rootName: string,
   branchPath: string,
   branch: AnyCommandTreeBranchNode<E, R, AckR, AutoR>,
-  inheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>> = [],
+  inheritedMiddleware: ModalInheritedMiddleware<E, R> = {
+    slashInheritedMiddleware: [],
+    actionInheritedMiddleware: [],
+  },
 ): CompiledModalBranch<E, R, AckR, AutoR> => {
-  const leaves = flattenBranchLeaves(branch, inheritedMiddleware);
+  const slashLeaves = flattenBranchLeaves(branch, inheritedMiddleware.slashInheritedMiddleware);
+  const leaves = flattenBranchLeaves(branch, inheritedMiddleware.actionInheritedMiddleware);
 
-  const leafByPath = new Map<string, FlattenedLeaf<E, R, AckR, AutoR>>(
-    leaves.map((l) => [l.path, l]),
+  if (branch.fastPath) {
+    for (const leaf of slashLeaves) {
+      if (leaf.path.length > MAX_AUTOCOMPLETE_LENGTH) {
+        throw new Error(
+          `CommandTree modal branch "${branch.name}" leaf path "${leaf.path}" exceeds Discord's ${String(MAX_AUTOCOMPLETE_LENGTH)}-character autocomplete choice value limit.`,
+        );
+      }
+    }
+  }
+
+  const slashLeafByPath = new Map<string, FlattenedLeaf<E, R, AckR, AutoR>>(
+    slashLeaves.map((l) => [l.path, l]),
   );
 
   const leafByIdx = new Map<number, FlattenedLeaf<E, R, AckR, AutoR>>(
     leaves.map((l) => [l.nodeIdx, l]),
   );
 
+  const leafIdxByPath = new Map<string, LeafIndex>(
+    leaves.map((l) => [l.path, LeafIndex.make(l.nodeIdx)]),
+  );
+
+  const menuTree = buildMenuTree(rootName, branchPath, branch, leafIdxByPath);
+
   const validActionPaths = leaves.map((l) => l.path);
   const hasWizardLeaf = leaves.some((l) => l.node.params.length > MODAL_FIELD_LIMIT);
   const needsDraftStore = hasWizardLeaf || branch.useDraftStore;
   const baseActionPath = `command-tree/${rootName}/${branchPath}`;
+  const scopedMenuLeafPath = `${MENU_DRAFT_LEAF_PATH}:${hashRoutePathSync(baseActionPath)}`;
+  const selectActionId = hashRoutePathSync(`${baseActionPath}/select`);
+  const menuNavActionId = hashRoutePathSync(`${baseActionPath}/menu-nav`);
+  const modalActionId = hashRoutePathSync(`${baseActionPath}/modal`);
+  const wizModalActionId = hashRoutePathSync(`${baseActionPath}/wiz-modal`);
+  const wizBtnActionId = hashRoutePathSync(`${baseActionPath}/wiz-btn`);
+
+  const persistMenuDraft = (
+    invocation: Invocation,
+    ownerId: UserId,
+    sharedValues: TreeValueRecord,
+  ): Effect.Effect<Option.Option<WizardId>, ModalBranchError<E>, R | AllResponders> =>
+    Effect.gen(function* () {
+      const maybeStore = yield* Effect.serviceOption(CommandTreeDraftStore);
+
+      if (Option.isNone(maybeStore)) {
+        return Option.none<WizardId>();
+      }
+
+      const menuDraftId = WizardId.make(createWizardId());
+      const key = buildDraftKey(Invocation.guildId(invocation), ownerId, menuDraftId);
+
+      const record: CommandTreeDraftRecord = {
+        wizardId: menuDraftId,
+        ownerId,
+        status: "editing",
+        leafPath: scopedMenuLeafPath,
+        sharedValues,
+        fields: {},
+        attachments: {},
+      };
+
+      yield* maybeStore.value.set(key, record, COMMAND_TREE_DRAFT_TTL_MS);
+
+      return Option.some(menuDraftId);
+    });
+
+  const loadMenuSharedValues = (
+    invocation: Invocation,
+    ownerId: UserId,
+    sharedRaw: ReadonlyArray<string>,
+  ): Effect.Effect<
+    Option.Option<{ readonly sharedValues: TreeValueRecord; readonly menuDraftId: Option.Option<WizardId> }>,
+    ModalBranchError<E>,
+    R | AllResponders
+  > =>
+    Effect.gen(function* () {
+      if (!branch.useDraftStore) {
+        return Option.some({
+          sharedValues: unpackCompactShared(branch.sharedOptions, sharedRaw),
+          menuDraftId: Option.none<WizardId>(),
+        });
+      }
+
+      const maybeDraftId = WizardId.decodeString(sharedRaw[0]);
+
+      if (Option.isNone(maybeDraftId)) {
+        return Option.none();
+      }
+
+      const maybeStore = yield* Effect.serviceOption(CommandTreeDraftStore);
+
+      if (Option.isNone(maybeStore)) {
+        return Option.none();
+      }
+
+      const key = buildDraftKey(Invocation.guildId(invocation), ownerId, maybeDraftId.value);
+      const maybeDraft = yield* maybeStore.value.get(key);
+
+      if (
+        Option.isNone(maybeDraft) ||
+        maybeDraft.value.ownerId !== ownerId ||
+        maybeDraft.value.leafPath !== scopedMenuLeafPath ||
+        maybeDraft.value.wizardId !== maybeDraftId.value ||
+        maybeDraft.value.status !== "editing"
+      ) {
+        return Option.none();
+      }
+
+      return Option.some({
+        sharedValues: maybeDraft.value.sharedValues,
+        menuDraftId: Option.some(maybeDraftId.value),
+      });
+    });
+
+  const deleteMenuDraftBestEffort = (
+    invocation: Invocation,
+    ownerId: UserId,
+    menuDraftId: Option.Option<WizardId>,
+  ): Effect.Effect<void, never, R | AllResponders> =>
+    Option.isNone(menuDraftId)
+      ? Effect.void
+      : Effect.gen(function* () {
+          const maybeStore = yield* Effect.serviceOption(CommandTreeDraftStore);
+
+          if (Option.isSome(maybeStore)) {
+            const key = buildDraftKey(Invocation.guildId(invocation), ownerId, menuDraftId.value);
+            yield* Effect.ignore(maybeStore.value.delete(key));
+          }
+        });
 
   const resolveModalAckPolicy = (invocation: Invocation): Effect.Effect<AckPolicy> => {
     if (Invocation.$is("ModalInvocation")(invocation)) {
@@ -160,7 +294,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
   };
 
   const modalSubmitAction = Action.modal({
-    id: `${baseActionPath}/modal`,
+    id: modalActionId,
     ackPolicy: resolveModalAckPolicy,
     handler: ({ invocation, interaction, modalFields }) =>
       Effect.gen(function* () {
@@ -177,7 +311,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           );
         }
 
-        yield* verifyOwner(invocation, parsed.value.ownerId);
+        const ownerId = yield* verifyOwner(invocation, parsed.value.ownerId);
 
         const leaf = leafByIdx.get(parsed.value.leafIdx);
 
@@ -192,6 +326,21 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           );
         }
 
+        const errorMode =
+          leaf.node.ackPolicy === "Defer" || leaf.node.ackPolicy === "DeferEphemeral"
+            ? "deferred"
+            : "initial";
+
+        const loaded = yield* loadMenuSharedValues(invocation, ownerId, parsed.value.sharedRaw);
+
+        if (Option.isNone(loaded)) {
+          return yield* dispatchParamError(
+            TreeParamError.DraftExpired({ wizardId: parsed.value.sharedRaw[0] ?? "" }),
+            branch.onParamError,
+            errorMode,
+          );
+        }
+
         const extracted = yield* ModalExtract.batch(
           {
             action: ActionPathSchema.make(leaf.path),
@@ -201,11 +350,6 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           leaf.node.params,
         );
 
-        const errorMode =
-          leaf.node.ackPolicy === "Defer" || leaf.node.ackPolicy === "DeferEphemeral"
-            ? "deferred"
-            : "initial";
-
         if (Option.isSome(extracted.firstError)) {
           return yield* dispatchParamError(
             extracted.firstError.value,
@@ -214,9 +358,40 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           );
         }
 
-        const parentRecord = unpackCompactShared(branch.sharedOptions, parsed.value.sharedRaw);
+        let parentRecord = loaded.value.sharedValues;
+        const { menuDraftId } = loaded.value;
 
-        return yield* executeLeafWithMiddleware(
+        if (branch.useDraftStore && Option.isSome(menuDraftId)) {
+          const maybeStore = yield* Effect.serviceOption(CommandTreeDraftStore);
+
+          if (Option.isNone(maybeStore)) {
+            return yield* dispatchParamError(
+              TreeParamError.DraftExpired({ wizardId: menuDraftId.value }),
+              branch.onParamError,
+              errorMode,
+            );
+          }
+
+          const key = buildDraftKey(Invocation.guildId(invocation), ownerId, menuDraftId.value);
+          const claimed = yield* claimWizardDraft(maybeStore.value, key);
+
+          if (
+            Option.isNone(claimed) ||
+            claimed.value.ownerId !== ownerId ||
+            claimed.value.leafPath !== scopedMenuLeafPath ||
+            claimed.value.wizardId !== menuDraftId.value
+          ) {
+            return yield* dispatchParamError(
+              TreeParamError.DraftExpired({ wizardId: menuDraftId.value }),
+              branch.onParamError,
+              errorMode,
+            );
+          }
+
+          parentRecord = claimed.value.sharedValues;
+        }
+
+        yield* executeLeafWithMiddleware(
           invocation,
           leaf.middleware,
           leaf.node.handler({
@@ -225,7 +400,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
             params: extracted.values,
           }),
           true,
-        );
+        ).pipe(Effect.ensuring(deleteMenuDraftBestEffort(invocation, ownerId, menuDraftId)));
       }),
   });
 
@@ -233,17 +408,22 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     leaf: FlattenedLeaf<E, R, AckR, AutoR>,
     ownerId: UserId,
     sharedValues: TreeValueRecord,
+    menuDraftId: Option.Option<WizardId>,
   ): Effect.Effect<string, CustomIdOverflowError> =>
     Effect.gen(function* () {
       const routeKey = yield* modalSubmitAction.routeKey;
-      const packed = packCompactShared(branch.sharedOptions, sharedValues);
+
+      const sharedRaw =
+        branch.useDraftStore && Option.isSome(menuDraftId)
+          ? [menuDraftId.value]
+          : packCompactShared(branch.sharedOptions, sharedValues);
 
       return yield* encodeModalWireFrame(
         routeKey,
         ModalWireFrame.Modal({
           leafIdx: LeafIndex.make(leaf.nodeIdx),
           ownerId,
-          sharedRaw: packed,
+          sharedRaw,
         }),
       );
     });
@@ -357,7 +537,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
   if (needsDraftStore) {
     const wizardSectionModalAction = Action.modal({
-      id: `${baseActionPath}/wiz-modal`,
+      id: wizModalActionId,
       ackPolicy: (): Effect.Effect<AckPolicy> => Effect.succeed("Immediate"),
       handler: ({ invocation, interaction, modalFields }) =>
         Effect.gen(function* () {
@@ -407,6 +587,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           if (
             Option.isNone(maybeDraft) ||
             maybeDraft.value.ownerId !== userId ||
+            maybeDraft.value.leafPath.startsWith(MENU_DRAFT_LEAF_PATH) ||
             maybeDraft.value.leafPath !== leaf.path ||
             maybeDraft.value.wizardId !== wizardId ||
             maybeDraft.value.status !== "editing"
@@ -454,7 +635,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     wizardActions.push(wizardSectionModalAction);
 
     const wizardButtonAction = Action.button({
-      id: `${baseActionPath}/wiz-btn`,
+      id: wizBtnActionId,
       ackPolicy: resolveWizardButtonAckPolicy,
       handler: ({ invocation, interaction }) =>
         Effect.gen(function* () {
@@ -506,6 +687,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
               if (
                 Option.isNone(maybeDraft) ||
                 maybeDraft.value.ownerId !== userId ||
+                maybeDraft.value.leafPath.startsWith(MENU_DRAFT_LEAF_PATH) ||
                 maybeDraft.value.leafPath !== leaf.path ||
                 maybeDraft.value.wizardId !== wizardId ||
                 maybeDraft.value.status !== "editing"
@@ -695,10 +877,11 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     parentRecord: TreeValueRecord,
     ownerId: UserId,
     mode: "initial" | "update",
+    menuDraftId: Option.Option<WizardId>,
   ): Effect.Effect<void, ModalBranchError<E>, R | AllResponders> =>
     Effect.gen(function* () {
       if (leaf.node.params.length === 0) {
-        return yield* executeLeafWithMiddleware(
+        yield* executeLeafWithMiddleware(
           invocation,
           leaf.middleware,
           leaf.node.handler({
@@ -708,10 +891,27 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           }),
           true,
         );
+        yield* deleteMenuDraftBestEffort(invocation, ownerId, menuDraftId);
+
+        return;
       }
 
       if (leaf.node.params.length <= MODAL_FIELD_LIMIT) {
-        const modalId = yield* makeModalCustomId(leaf, ownerId, parentRecord);
+        let effectiveMenuDraftId = menuDraftId;
+
+        if (branch.useDraftStore && Option.isNone(effectiveMenuDraftId)) {
+          effectiveMenuDraftId = yield* persistMenuDraft(invocation, ownerId, parentRecord);
+
+          if (Option.isNone(effectiveMenuDraftId)) {
+            return yield* dispatchParamError(
+              TreeParamError.DraftExpired({ wizardId: "" }),
+              branch.onParamError,
+              mode,
+            );
+          }
+        }
+
+        const modalId = yield* makeModalCustomId(leaf, ownerId, parentRecord, effectiveMenuDraftId);
         const modalUi = buildParamModalUi(modalId, leaf.path, leaf.node.params);
 
         return yield* executeLeafPreAckMiddleware<ModalBranchError<E>, R | AllResponders>(
@@ -746,6 +946,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
       const openWizard = Effect.gen(function* () {
         yield* maybeStore.value.set(key, draft, COMMAND_TREE_DRAFT_TTL_MS);
+        yield* deleteMenuDraftBestEffort(invocation, ownerId, menuDraftId);
 
         const card = yield* buildWizardCardForDraft(leaf, draft, ownerId, Option.none());
 
@@ -761,15 +962,43 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
       );
     });
 
+  const collectVisibleLeafIndices = (
+    invocation: Invocation,
+    sourceLeaves: ReadonlyArray<FlattenedLeaf<E, R, AckR, AutoR>>,
+  ): Effect.Effect<ReadonlySet<LeafIndex>, ModalBranchError<E>, R | AllResponders> =>
+    Effect.gen(function* () {
+      const visible = new Set<LeafIndex>();
+
+      for (const leaf of sourceLeaves) {
+        const ok = yield* evaluateFilterableVisibility(
+          invocation,
+          leaf.middleware,
+          leaf.node.visibilityGuard,
+        );
+
+        if (ok) {
+          visible.add(LeafIndex.make(leaf.nodeIdx));
+        }
+      }
+
+      return visible;
+    });
+
+  const expiredMenuMessage = (): UiNode =>
+    Message({
+      ephemeral: branch.ephemeral,
+      children: [TextDisplay({ children: "This menu has expired. Please run the command again." })],
+    });
+
   const resolveSelectAckPolicy = (invocation: Invocation): Effect.Effect<AckPolicy> => {
     if (
       Invocation.$is("ComponentInvocation")(invocation) &&
       invocation.interaction.data.componentType === 3
     ) {
-      const first = parseNonNegativeInt(invocation.interaction.data.values[0]);
+      const selection = decodeMenuSelection(invocation.interaction.data.values[0]);
 
-      if (Option.isSome(first)) {
-        const leaf = leafByIdx.get(first.value);
+      if (Option.isSome(selection) && MenuSelection.$is("Leaf")(selection.value)) {
+        const leaf = leafByIdx.get(selection.value.leafIdx);
 
         if (leaf !== undefined && leaf.node.params.length === 0) {
           return Effect.succeed(leaf.node.ackPolicy);
@@ -780,95 +1009,186 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     return Effect.succeed("Immediate");
   };
 
-  const selectAction = Action.select({
-    kind: "string",
-    id: `${baseActionPath}/select`,
-    ackPolicy: resolveSelectAckPolicy,
-    handler: ({ invocation, interaction, values }) =>
-      Effect.gen(function* () {
-        const parsed = decodeSelectFrame(interaction.data.customId);
+  let selectRouteKey: Effect.Effect<string> = Effect.succeed(selectActionId);
+  let menuNavRouteKey: Effect.Effect<string> = Effect.succeed(menuNavActionId);
 
-        if (Option.isNone(parsed)) {
-          return yield* dispatchParamError(
-            TreeParamError.UnknownAction({
-              input: interaction.data.customId,
-              validActions: validActionPaths,
-            }),
-            branch.onParamError,
-            "initial",
-          );
-        }
-
-        const ownerId = yield* verifyOwner(invocation, parsed.value.ownerId);
-        const { sharedRaw } = parsed.value;
-
-        const selectedRaw = values[0];
-        const selectedIdx = parseNonNegativeInt(selectedRaw);
-        const leaf = Option.isSome(selectedIdx) ? leafByIdx.get(selectedIdx.value) : undefined;
-
-        if (leaf === undefined) {
-          return yield* dispatchParamError(
-            TreeParamError.UnknownAction({
-              input: selectedRaw !== undefined ? String(selectedRaw) : "",
-              validActions: validActionPaths,
-            }),
-            branch.onParamError,
-            "initial",
-          );
-        }
-
-        const parentRecord = unpackCompactShared(branch.sharedOptions, sharedRaw);
-
-        return yield* dispatchSelectedLeaf(invocation, leaf, parentRecord, ownerId, "update");
-      }),
-  });
-
-  const renderMenuForSlash = (
-    invocation: Invocation,
-    visibleLeaves: ReadonlyArray<FlattenedLeaf<E, R, AckR, AutoR>>,
-    sharedValues: TreeValueRecord,
-  ): Effect.Effect<UiNode, GuardError | CustomIdOverflowError> =>
+  const renderFolderMenu = (
+    folder: MenuFolderNode,
+    requestedPage: MenuPage,
+    visibleLeafSet: ReadonlySet<LeafIndex>,
+    ownerId: UserId,
+    sharedRaw: ReadonlyArray<string>,
+  ): Effect.Effect<UiNode, CustomIdOverflowError> =>
     Effect.gen(function* () {
-      const selectKey = yield* selectAction.routeKey;
-      const ownerId = yield* requireInvocationOwner(invocation);
-      const packed = packCompactShared(branch.sharedOptions, sharedValues);
+      const visibleEntries = folder.children.filter((entry) =>
+        MenuChildEntry.$match(entry, {
+          Folder: ({ descendantLeafIndices }) =>
+            descendantLeafIndices.some((idx) => visibleLeafSet.has(idx)),
+          Leaf: ({ leafIdx }) => visibleLeafSet.has(leafIdx),
+        }),
+      );
+
+      const navKey = yield* menuNavRouteKey;
+
+      const buildBackButton = (parentIdx: MenuNodeIndex) =>
+        Effect.map(
+          encodeModalWireFrame(
+            navKey,
+            ModalWireFrame.MenuNav({
+              role: "b",
+              targetNodeIdx: parentIdx,
+              targetPage: MenuPage.make(0),
+              ownerId,
+              sharedRaw,
+            }),
+          ),
+          (customId) =>
+            Button({
+              customId: CustomId.unsafeButton(customId),
+              label: "← Back",
+              style: "secondary",
+            }),
+        );
+
+      if (visibleEntries.length === 0) {
+        if (Option.isSome(folder.parentNodeIdx)) {
+          const backButton = yield* buildBackButton(folder.parentNodeIdx.value);
+
+          return Message({
+            ephemeral: branch.ephemeral,
+            children: [
+              Container({
+                children: [
+                  TextDisplay({
+                    children: `**${folder.breadcrumb}** — No actions are available for you in this folder.`,
+                  }),
+                  ActionRow({ children: [backButton] }),
+                ],
+              }),
+            ],
+          });
+        }
+
+        return Message({
+          ephemeral: branch.ephemeral,
+          children: [TextDisplay({ children: "No actions are available for you here." })],
+        });
+      }
+
+      const totalPages = Math.max(1, Math.ceil(visibleEntries.length / PAGE_SIZE));
+      const clampedPage = MenuPage.make(Math.min(requestedPage, totalPages - 1));
+
+      const pageEntries = visibleEntries.slice(
+        clampedPage * PAGE_SIZE,
+        (clampedPage + 1) * PAGE_SIZE,
+      );
+
+      const selKey = yield* selectRouteKey;
 
       const selectCustomId = yield* encodeModalWireFrame(
-        selectKey,
-        ModalWireFrame.Select({ ownerId, sharedRaw: packed }),
+        selKey,
+        ModalWireFrame.Select({
+          nodeIdx: folder.nodeIdx,
+          page: clampedPage,
+          ownerId,
+          sharedRaw,
+        }),
       );
 
       const selectUi = ActionRow({
         children: [
           StringSelect({
             customId: CustomId.unsafeSelect<"string">(selectCustomId),
-            placeholder: `Select a ${branch.name} action`,
-            children: visibleLeaves.slice(0, PAGE_SIZE).map((leaf) =>
-              SelectOption({
-                label: truncateTailPreserving(leaf.path, 100),
-                value: String(leaf.nodeIdx),
-                description: truncateSurrogateSafe(leaf.node.description, 100),
+            placeholder: truncateSurrogateSafe(`Select a ${folder.name} action`, 150),
+            children: pageEntries.map((entry) =>
+              MenuChildEntry.$match(entry, {
+                Folder: ({ nodeIdx, name, description }) =>
+                  SelectOption({
+                    label: truncateSurrogateSafe(`📁 ${name}`, 100),
+                    value: encodeMenuSelection(MenuSelection.Folder({ nodeIdx })),
+                    description: truncateSurrogateSafe(description, 100),
+                  }),
+                Leaf: ({ leafIdx, name, description }) =>
+                  SelectOption({
+                    label: truncateSurrogateSafe(name, 100),
+                    value: encodeMenuSelection(MenuSelection.Leaf({ leafIdx })),
+                    description: truncateSurrogateSafe(description, 100),
+                  }),
               }),
             ),
           }),
         ],
       });
 
+      const backOption: Option.Option<UiNode> = Option.isSome(folder.parentNodeIdx)
+        ? Option.some(yield* buildBackButton(folder.parentNodeIdx.value))
+        : Option.none();
+
+      let paginationOption: Option.Option<UiNode> = Option.none();
+
+      if (visibleEntries.length > PAGE_SIZE) {
+        const prevPage = MenuPage.make(Math.max(0, clampedPage - 1));
+        const nextPage = MenuPage.make(Math.min(totalPages - 1, clampedPage + 1));
+
+        const prevCustomId = yield* encodeModalWireFrame(
+          navKey,
+          ModalWireFrame.MenuNav({
+            role: "p",
+            targetNodeIdx: folder.nodeIdx,
+            targetPage: prevPage,
+            ownerId,
+            sharedRaw,
+          }),
+        );
+
+        const nextCustomId = yield* encodeModalWireFrame(
+          navKey,
+          ModalWireFrame.MenuNav({
+            role: "n",
+            targetNodeIdx: folder.nodeIdx,
+            targetPage: nextPage,
+            ownerId,
+            sharedRaw,
+          }),
+        );
+
+        paginationOption = Option.some(
+          ActionRow({
+            children: [
+              Button({
+                customId: CustomId.unsafeButton(prevCustomId),
+                label: "Prev",
+                style: "secondary",
+                disabled: clampedPage === 0,
+              }),
+              Button({
+                customId: CustomId.unsafeButton(nextCustomId),
+                label: "Next",
+                style: "secondary",
+                disabled: clampedPage >= totalPages - 1,
+              }),
+            ],
+          }),
+        );
+      }
+
       const body =
         branch.renderMenu !== undefined
           ? branch.renderMenu({
-              breadcrumb: `/${rootName} ${branchPath}`,
+              breadcrumb: folder.breadcrumb,
               select: selectUi,
-              pagination: Option.none(),
-              back: Option.none(),
+              pagination: paginationOption,
+              back: backOption,
               missingSummary: Option.none(),
             })
           : Container({
               children: [
                 TextDisplay({
-                  children: `**/${rootName} ${branchPath}** — ${branch.description}`,
+                  children: `**${folder.breadcrumb}** — ${folder.description}`,
                 }),
                 selectUi,
+                ...(Option.isSome(backOption) ? [ActionRow({ children: [backOption.value] })] : []),
+                ...(Option.isSome(paginationOption) ? [paginationOption.value] : []),
               ],
             });
 
@@ -877,6 +1197,162 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         children: [body],
       });
     });
+
+  const selectAction = Action.select({
+    kind: "string",
+    id: selectActionId,
+    ackPolicy: resolveSelectAckPolicy,
+    handler: ({ invocation, interaction, values }) =>
+      Effect.gen(function* () {
+        const parsed = decodeSelectFrame(interaction.data.customId);
+
+        if (Option.isNone(parsed)) {
+          return yield* UpdateResponder.updateUi(expiredMenuMessage());
+        }
+
+        const ownerId = yield* verifyOwner(invocation, parsed.value.ownerId);
+        const { sharedRaw } = parsed.value;
+
+        const selection = decodeMenuSelection(values[0]);
+
+        if (Option.isNone(selection)) {
+          return yield* dispatchParamError(
+            TreeParamError.UnknownAction({
+              input: values[0] ?? "",
+              validActions: validActionPaths,
+            }),
+            branch.onParamError,
+            "initial",
+          );
+        }
+
+        const loaded = yield* loadMenuSharedValues(invocation, ownerId, sharedRaw);
+
+        if (Option.isNone(loaded)) {
+          const selectedLeaf = MenuSelection.$is("Leaf")(selection.value)
+            ? leafByIdx.get(selection.value.leafIdx)
+            : undefined;
+
+          const draftErrorMode =
+            selectedLeaf !== undefined &&
+            selectedLeaf.node.params.length === 0 &&
+            (selectedLeaf.node.ackPolicy === "Defer" ||
+              selectedLeaf.node.ackPolicy === "DeferEphemeral")
+              ? "deferred"
+              : "update";
+
+          return yield* dispatchParamError(
+            TreeParamError.DraftExpired({ wizardId: sharedRaw[0] ?? "" }),
+            branch.onParamError,
+            draftErrorMode,
+          );
+        }
+
+        const { sharedValues, menuDraftId } = loaded.value;
+
+        return yield* MenuSelection.$match(selection.value, {
+          Folder: ({ nodeIdx }) =>
+            Effect.gen(function* () {
+              const folder = menuTree.nodeByIdx.get(nodeIdx);
+
+              if (folder === undefined) {
+                return yield* UpdateResponder.updateUi(expiredMenuMessage());
+              }
+
+              return yield* executeLeafWithMiddleware(
+                invocation,
+                inheritedMiddleware.actionInheritedMiddleware,
+                Effect.gen(function* () {
+                  const visibleLeafSet = yield* collectVisibleLeafIndices(invocation, leaves);
+
+                  const menuUi = yield* renderFolderMenu(
+                    folder,
+                    MenuPage.make(0),
+                    visibleLeafSet,
+                    ownerId,
+                    sharedRaw,
+                  );
+
+                  return yield* UpdateResponder.updateUi(menuUi);
+                }),
+                true,
+              );
+            }),
+          Leaf: ({ leafIdx }) =>
+            Effect.gen(function* () {
+              const leaf = leafByIdx.get(leafIdx);
+
+              if (leaf === undefined) {
+                return yield* UpdateResponder.updateUi(expiredMenuMessage());
+              }
+
+              return yield* dispatchSelectedLeaf(
+                invocation,
+                leaf,
+                sharedValues,
+                ownerId,
+                "update",
+                menuDraftId,
+              );
+            }),
+        });
+      }),
+  });
+
+  selectRouteKey = selectAction.routeKey;
+
+  const menuNavAction = Action.button({
+    id: menuNavActionId,
+    ackPolicy: (): Effect.Effect<AckPolicy> => Effect.succeed("Immediate"),
+    handler: ({ invocation, interaction }) =>
+      Effect.gen(function* () {
+        const parsed = decodeMenuNavFrame(interaction.data.customId);
+
+        if (Option.isNone(parsed)) {
+          return yield* UpdateResponder.updateUi(expiredMenuMessage());
+        }
+
+        const ownerId = yield* verifyOwner(invocation, parsed.value.ownerId);
+        const { targetNodeIdx, targetPage, sharedRaw } = parsed.value;
+
+        const folder = menuTree.nodeByIdx.get(targetNodeIdx);
+
+        if (folder === undefined) {
+          return yield* UpdateResponder.updateUi(expiredMenuMessage());
+        }
+
+        const loaded = yield* loadMenuSharedValues(invocation, ownerId, sharedRaw);
+
+        if (Option.isNone(loaded)) {
+          return yield* dispatchParamError(
+            TreeParamError.DraftExpired({ wizardId: sharedRaw[0] ?? "" }),
+            branch.onParamError,
+            "update",
+          );
+        }
+
+        return yield* executeLeafWithMiddleware(
+          invocation,
+          inheritedMiddleware.actionInheritedMiddleware,
+          Effect.gen(function* () {
+            const visibleLeafSet = yield* collectVisibleLeafIndices(invocation, leaves);
+
+            const menuUi = yield* renderFolderMenu(
+              folder,
+              targetPage,
+              visibleLeafSet,
+              ownerId,
+              sharedRaw,
+            );
+
+            return yield* UpdateResponder.updateUi(menuUi);
+          }),
+          true,
+        );
+      }),
+  });
+
+  menuNavRouteKey = menuNavAction.routeKey;
 
   const optionsRecord: Record<string, AnyCommandOptionDescriptor> = {};
 
@@ -897,7 +1373,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
       const rawAction = HashMap.get(invocation.options, "action");
 
       if (Option.isSome(rawAction) && Predicate.isTagged(rawAction.value, "String")) {
-        const leaf = leafByPath.get(rawAction.value.value.trim());
+        const leaf = slashLeafByPath.get(rawAction.value.value.trim());
 
         if (leaf !== undefined && leaf.node.params.length === 0) {
           return Effect.succeed(leaf.node.ackPolicy);
@@ -914,7 +1390,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     sharedValues: TreeValueRecord,
   ): Effect.Effect<void, ModalBranchError<E>, R | AllResponders> =>
     Effect.gen(function* () {
-      const leaf = leafByPath.get(fastAction);
+      const leaf = slashLeafByPath.get(fastAction);
 
       if (leaf === undefined) {
         return yield* dispatchParamError(
@@ -929,7 +1405,14 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
       const ownerId = yield* requireInvocationOwner(invocation);
 
-      return yield* dispatchSelectedLeaf(invocation, leaf, sharedValues, ownerId, "initial");
+      return yield* dispatchSelectedLeaf(
+        invocation,
+        leaf,
+        sharedValues,
+        ownerId,
+        "initial",
+        Option.none(),
+      );
     });
 
   const autocompleteHandlers: Record<
@@ -951,7 +1434,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         const query = String(focused).trim().toLowerCase();
         const choices: Array<ApplicationCommandOptionChoice> = [];
 
-        for (const leaf of leaves) {
+        for (const leaf of slashLeaves) {
           if (query.length > 0 && !leaf.path.toLowerCase().includes(query)) {
             continue;
           }
@@ -990,21 +1473,9 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         return yield* handleFastAction(invocation, fastAction, sharedValues);
       }
 
-      const visibleLeaves: Array<FlattenedLeaf<E, R, AckR, AutoR>> = [];
+      const visibleLeafSet = yield* collectVisibleLeafIndices(invocation, slashLeaves);
 
-      for (const leaf of leaves) {
-        const visible = yield* evaluateFilterableVisibility(
-          invocation,
-          leaf.middleware,
-          leaf.node.visibilityGuard,
-        );
-
-        if (visible) {
-          visibleLeaves.push(leaf);
-        }
-      }
-
-      if (visibleLeaves.length === 0) {
+      if (visibleLeafSet.size === 0) {
         return yield* InitialResponder.replyUi(
           Message({
             ephemeral: branch.ephemeral,
@@ -1013,7 +1484,38 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         );
       }
 
-      const menuUi = yield* renderMenuForSlash(invocation, visibleLeaves, sharedValues);
+      const ownerId = yield* requireInvocationOwner(invocation);
+      let sharedRaw: ReadonlyArray<string>;
+
+      if (branch.useDraftStore) {
+        const maybeDraftId = yield* persistMenuDraft(invocation, ownerId, sharedValues);
+
+        if (Option.isNone(maybeDraftId)) {
+          return yield* dispatchParamError(
+            TreeParamError.DraftExpired({ wizardId: "" }),
+            branch.onParamError,
+            "initial",
+          );
+        }
+
+        sharedRaw = [maybeDraftId.value];
+      } else {
+        sharedRaw = packCompactShared(branch.sharedOptions, sharedValues);
+      }
+
+      const rootFolder = menuTree.nodeByIdx.get(MenuNodeIndex.make(0));
+
+      if (rootFolder === undefined) {
+        return yield* InitialResponder.replyUi(expiredMenuMessage());
+      }
+
+      const menuUi = yield* renderFolderMenu(
+        rootFolder,
+        MenuPage.make(0),
+        visibleLeafSet,
+        ownerId,
+        sharedRaw,
+      );
 
       return yield* InitialResponder.replyUi(menuUi);
     });
@@ -1044,6 +1546,6 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
   return {
     subcommand: slashSubcommand,
-    actions: [selectAction, modalSubmitAction, ...wizardActions],
+    actions: [selectAction, menuNavAction, modalSubmitAction, ...wizardActions],
   };
 };

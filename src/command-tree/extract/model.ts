@@ -8,8 +8,8 @@ import type {
   DraftFieldRecord,
   DraftFieldValue,
   SavedDraftAttachment,
-} from "../draft/index.ts";
-import type { EntityParamKind, TreeParamError } from "../params/index.ts";
+} from "#command-tree/draft/index";
+import type { EntityParamKind, TreeParamError } from "#command-tree/params/index";
 
 export const ActionPathSchema = Schema.NonEmptyString.pipe(Schema.brand("CommandTreeActionPath"));
 

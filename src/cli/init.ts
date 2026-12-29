@@ -2,8 +2,9 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Data, Effect, Option, Schema } from "effect";
+import { commandTreeCodegen } from "#command-tree/codegen/index";
 import type { CommandHierarchyError, RouteCollisionError } from "#errors";
-import { type CodegenIoError, RouteCodegen } from "./generate.ts";
+import { type CodegenIoError, type CodegenPluginError, RouteCodegen } from "./generate.ts";
 import { InitTemplate, renderTemplateFiles } from "./templates/index.ts";
 
 export { InitTemplate } from "./templates/index.ts";
@@ -161,7 +162,7 @@ export const scaffoldProject = (
   options: ProjectInitOptions,
 ): Effect.Effect<
   ProjectInitResult,
-  InitCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError
+  InitCliError | CodegenIoError | CodegenPluginError | RouteCollisionError | CommandHierarchyError
 > =>
   Effect.gen(function* () {
     const cwd = options.cwd ?? process.cwd();
@@ -176,6 +177,7 @@ export const scaffoldProject = (
     const generated = yield* RouteCodegen.emit({
       routesDir: resolve(targetDir, "src/routes"),
       outDir: resolve(targetDir, "src"),
+      plugins: [commandTreeCodegen()],
     });
 
     return {

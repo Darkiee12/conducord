@@ -1,3 +1,4 @@
+import { hashRoutePathSync } from "../src/custom-id/codec.ts";
 import { describe, expect, it } from "bun:test";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Schema } from "effect";
 import {
@@ -247,7 +248,7 @@ describe("v0.7.0 audit regressions", () => {
       expect(wsSelect.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
       expect(errors[errors.length - 1]).toBe("UnknownAction");
 
-      const wizResp = yield* dispatcher.dispatch(makeSelectIx(selectId, ["0"]));
+      const wizResp = yield* dispatcher.dispatch(makeSelectIx(selectId, ["l:0"]));
 
       expect(wizResp.type).toBe(InteractionCallbackType.enums.UpdateMessage);
 
@@ -300,8 +301,10 @@ describe("v0.7.0 audit regressions", () => {
       expect(errors[errorsBeforeCrossSubmit]).toBe("DraftExpired");
       expect(leafBCalls).toBe(0);
 
+      const expectedWizModalId = hashRoutePathSync("command-tree/sec/ops/wiz-modal");
+
       const modalAction = Array.from(app.registry.actions.values()).find(
-        (action) => Option.isSome(action.id) && action.id.value.endsWith("/wiz-modal"),
+        (action) => Option.isSome(action.id) && action.id.value === expectedWizModalId,
       );
 
       expect(modalAction).toBeDefined();

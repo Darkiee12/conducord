@@ -1,6 +1,9 @@
 import type { ActionRouteDefinition } from "#bot/action";
 import { CommandGroup, SubcommandGroup } from "#bot/command";
-import type { LeafCommandRouteDefinition, SubcommandGroupDefinition } from "#bot/command/types";
+import type {
+  LeafCommandRouteDefinition,
+  SubcommandGroupDefinition,
+} from "#bot/command/types";
 import type { Invocation } from "#bot/invocation";
 import type { AnyMiddleware } from "#bot/middleware";
 import { Plugin } from "#bot/plugin";
@@ -22,7 +25,7 @@ export interface CommandTreePluginConfig<
   readonly trees: Trees;
 }
 
-interface CompiledBranchResult<E, R, AckR, AutoR> {
+export interface CompiledBranchResult<E, R, AckR, AutoR> {
   readonly subcommand: LeafCommandRouteDefinition<
     ModalBranchError<E>,
     Exclude<R, AllResponders>,
@@ -34,6 +37,40 @@ interface CompiledBranchResult<E, R, AckR, AutoR> {
   >;
 }
 
+export const extractGroupMetaMiddleware = <MwE, MwR>(meta: {
+  readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+  readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
+}): ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>> => [
+  ...meta.preAckMiddleware,
+  ...meta.postAckMiddleware,
+];
+
+export const compileCommandTreeBranch = <
+  E,
+  R,
+  AckR,
+  AutoR,
+  MetaE = never,
+  MetaR = never,
+>(
+  rootName: string,
+  branchPath: string,
+  branch: AnyCommandTreeBranchNode<E, R, AckR, AutoR, never>,
+  actionInheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MetaE, MetaR>> = [],
+): CompiledBranchResult<E | MetaE, R | MetaR, AckR, AutoR> => {
+  if (branch.paramMode === "modal") {
+    return compileModalBranch<E | MetaE, R | MetaR, AckR, AutoR>(rootName, branchPath, branch, {
+      slashInheritedMiddleware: [],
+      actionInheritedMiddleware,
+    });
+  }
+
+  return {
+    subcommand: compileInlineBranch<E | MetaE, R | MetaR, AckR, AutoR>(branch, []),
+    actions: [],
+  };
+};
+
 const compileBranchNode = <E, R, AckR, AutoR>(
   rootName: string,
   branchPath: string,
@@ -41,7 +78,10 @@ const compileBranchNode = <E, R, AckR, AutoR>(
   inheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>,
 ): CompiledBranchResult<E, R, AckR, AutoR> => {
   if (branch.paramMode === "modal") {
-    return compileModalBranch(rootName, branchPath, branch, inheritedMiddleware);
+    return compileModalBranch(rootName, branchPath, branch, {
+      slashInheritedMiddleware: inheritedMiddleware,
+      actionInheritedMiddleware: inheritedMiddleware,
+    });
   }
 
   return {

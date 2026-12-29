@@ -4,10 +4,10 @@ import type { SelectDefaultValue } from "effecord/model/message";
 import { RoleId } from "effecord/model/role";
 import { UserId } from "effecord/model/user";
 import type { UiNode } from "#ui/nodes";
-import type { FlattenedLeaf } from "../compile/shared.ts";
-import type { CommandTreeDraftRecord, DraftFieldPrimitive } from "../draft/index.ts";
-import type { AnyTreeParamDescriptor, EntityParamKind, TreeParamKind } from "../params/index.ts";
-import { truncateSurrogateSafe } from "../util.ts";
+import type { FlattenedLeaf } from "#command-tree/compile/shared";
+import type { CommandTreeDraftRecord, DraftFieldPrimitive } from "#command-tree/draft/index";
+import type { AnyTreeParamDescriptor, EntityParamKind, TreeParamKind } from "#command-tree/params/index";
+import { truncateSurrogateSafe } from "#command-tree/util";
 
 export type EntitySelectKind = Exclude<EntityParamKind, "mentionable">;
 

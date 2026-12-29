@@ -518,7 +518,7 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
       }
 
       const wrongUserResp = await Effect.runPromise(
-        dispatcher.dispatch(makeSelectInteraction(selectCustomId, ["0"], OTHER_USER_ID, [])),
+        dispatcher.dispatch(makeSelectInteraction(selectCustomId, ["l:0"], OTHER_USER_ID, [])),
       );
 
       expect(wrongUserResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
@@ -526,7 +526,7 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
       expect(statefulCalls).toBe(0);
 
       const okResp = await Effect.runPromise(
-        dispatcher.dispatch(makeSelectInteraction(selectCustomId, ["0"], OWNER_ID, [])),
+        dispatcher.dispatch(makeSelectInteraction(selectCustomId, ["l:0"], OWNER_ID, [])),
       );
 
       expect(okResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
@@ -1018,17 +1018,17 @@ describe("command-tree modal mode, guards, fastPath, FileUpload, and multi-modal
       throw new Error("Expected select customId");
     }
 
-    const blockedResp = await run(makeSelectInteraction(selectId, ["0"]));
+    const blockedResp = await run(makeSelectInteraction(selectId, ["l:0"]));
     expect(middlewareCalls).toBe(1);
     expect(blockedResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
 
     allow = true;
 
-    const modalResp = await run(makeSelectInteraction(selectId, ["0"]));
+    const modalResp = await run(makeSelectInteraction(selectId, ["l:0"]));
     expect(middlewareCalls).toBe(2);
     expect(modalResp.type).toBe(InteractionCallbackType.enums.Modal);
 
-    const wizardResp = await run(makeSelectInteraction(selectId, ["1"]));
+    const wizardResp = await run(makeSelectInteraction(selectId, ["l:1"]));
     expect(wizardResp.type).toBe(InteractionCallbackType.enums.UpdateMessage);
     expect(map.size).toBe(1);
   });

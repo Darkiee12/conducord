@@ -8,14 +8,14 @@ import {
   toDefaultDraftValue,
   toSavedDraftAttachment,
   wrapDraftValueForDescriptor,
-} from "../draft/index.ts";
+} from "#command-tree/draft/index";
 import {
   type AnyTreeParamDescriptor,
   type EntityParamKind,
   TreeParamError,
   decodeInlineParamValue,
   expectedLabelForParam,
-} from "../params/index.ts";
+} from "#command-tree/params/index";
 import {
   type ActionPath,
   type ModalBatchOutcome,

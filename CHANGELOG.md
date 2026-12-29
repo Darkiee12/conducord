@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Treegen Plugins & `conducord/config` (v0.8.0)**:
+  - Added `conducord/config` subpath (`defineConfig`, `loadProjectConfig`, `ConfigLoadError`) for `conducord.config.{ts,mts,mjs,js}` (`routes`, `out`, `entry`, `target`, `syncGuild`, `codegen.plugins`) and `--config` CLI support.
+  - Added `CodegenPlugin` host hooks (`claimDirectory`, `emitBotContributions`) in `conducord generate` / `conducord dev`, enforcing depth-2/3 claims, 1:1 claim-to-contribution bijection, collision-free import merging, and atomic temp-file manifest writes.
+  - Added `commandTreeCodegen()` in `conducord/command-tree` along with `CommandTree.defineBranch` / `CommandTree.defineSubBranch` for file-based `_branch.ts` hierarchies and automatic manifest wiring, plus cascading multi-level menu navigation (`MenuNav` wire packing within Discord's 100-byte `custom_id` limit).
 - **Deep Command Trees (`conducord/command-tree`)**:
   - Added edge-safe `conducord/command-tree` subpath (`CommandTree.root`, `CommandTree.group`, `CommandTree.branch`, `CommandTree.leaf`, `CommandTreePlugin.make`) for arbitrarily structured command hierarchies beyond Discord's 3-level subcommand cap.
   - Added 2-argument `(name, config)` `TreeParam.*` (`string`, `integer`, `number`, `boolean`, `user`, `role`, `channel`, `mentionable`, `choices`, `multiChoice`, `color`, `attachment`) and `TreeShared.*` builders with compile-time excess-property checks, `VisibilityGuard` filtering, and `TreeParamError` (`UnknownAction`, `MissingRequired`, `InvalidValue`, `OutOfRange`, `InvalidLength`, `InvalidChoice`, `DraftExpired`) with customizable `onParamError`.
@@ -33,6 +37,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Hardened v0.8.0 treegen & cascading menu reliability: scoped `__menu__` drafts by hashed `baseActionPath`, atomic `claimWizardDraft` with best-effort cleanup on 1–5 param modal submit when `useDraftStore: true`, `DraftExpired` precedence over `InvalidValue`, deferred `selectAction` `DraftExpired` responses, single-segment `MenuNav` role+nodeIdx packing, deterministic code-unit sorting in menu/import codegen, skipping empty nested `_branch.ts` imports, `ssr.external: true` and closed-guard cleanup in Vite HMR, and `watcher.on("error")` reporting for `conducord.config.ts`.
 - Hardened `conducord/command-tree` wizard security and correctness: server-side required-parameter validation on `Submit`, draft `ownerId`/`leafPath`/`wizardId`/`status` enforcement on modal submit and button handlers, `Semaphore`-serialized `claim` and warning logs on `CommandTreeDraftStoreFromCacheLayer`, `Schema.BigIntFromString` JSON wire codec for `bigint` IDs, strict non-negative integer parsing on select values, `0..0xffffff` inline `color` range validation, and trimming before non-empty string checks.
 - Preserved cooperative fiber interruption in `Task` `executeRaw` (`Cause.hasInterruptsOnly`), added `RuntimeOut` generic parameter to `CommandSync.syncGlobal`/`syncGuild`, switched `Guards.any` to `GuardError.is`, and validated `PermissionFlagSchema` in `conducord/testing` against `effecord` `PermissionFlag` keys.
 

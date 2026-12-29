@@ -214,6 +214,11 @@
       "workerd": "./dist/command-tree/index.js",
       "node": "./dist/command-tree/index.js",
       "default": "./dist/command-tree/index.js"
+    },
+    "./config": {
+      "types": "./dist/cli/config.d.ts",
+      "node": "./dist/cli/config.js",
+      "default": "./dist/cli/config.js"
     }
   },
   "scripts": {

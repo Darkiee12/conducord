@@ -34,15 +34,15 @@ import {
   type DraftAttachmentRecord,
   isParamSatisfied,
   readDraftPrimitive,
-} from "../draft/index.ts";
-import type { AnyTreeParamDescriptor } from "../params/index.ts";
-import type { TreeValueRecord } from "../types.ts";
+} from "#command-tree/draft/index";
+import type { AnyTreeParamDescriptor } from "#command-tree/params/index";
+import type { TreeValueRecord } from "#command-tree/types";
 import {
   MODAL_FIELD_LIMIT,
   modalPageCount,
   sliceModalPage,
   truncateSurrogateSafe,
-} from "../util.ts";
+} from "#command-tree/util";
 import {
   type ActionSelectMenuUiOptions,
   type EntitySelectKind,

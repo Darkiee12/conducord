@@ -15,8 +15,8 @@ import {
   type DraftFieldValue,
   toDefaultDraftValue,
   wrapDraftValueForDescriptor,
-} from "../draft/index.ts";
-import type { TreeValueRecord } from "../types.ts";
+} from "#command-tree/draft/index";
+import type { TreeValueRecord } from "#command-tree/types";
 import { TreeParamError } from "./error.ts";
 import type { AnyTreeParamDescriptor, AnyTreeSharedDescriptor } from "./model.ts";
 

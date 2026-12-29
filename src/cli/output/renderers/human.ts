@@ -18,13 +18,15 @@ export const renderHumanEvent = (event: CliEvent, style: AnsiStyle): string =>
         return [header, detail, next].join("\n");
       },
       GenerateCompleted: ({ result, regenerated }) => {
+        const botCount = result.botRoutes.length + (result.pluginNodes?.length ?? 0);
+
         if (regenerated) {
-          const header = `${style.green("✓")} Regenerated ${style.bold(plural(result.botRoutes.length, "bot route"))}, ${style.bold(plural(result.apiRoutes.length, "API route"))}`;
+          const header = `${style.green("✓")} Regenerated ${style.bold(plural(botCount, "bot route"))}, ${style.bold(plural(result.apiRoutes.length, "API route"))}`;
 
           return [header, formatRouteTree(result)].join("\n");
         }
 
-        const botLine = `${style.green("✓")} Generated ${style.bold(plural(result.botRoutes.length, "bot route"))} -> ${style.cyan(result.botManifestPath)}`;
+        const botLine = `${style.green("✓")} Generated ${style.bold(plural(botCount, "bot route"))} -> ${style.cyan(result.botManifestPath)}`;
         const apiLine = `${style.green("✓")} Generated ${style.bold(plural(result.apiRoutes.length, "API route"))} -> ${style.cyan(result.apiManifestPath)}`;
 
         return [botLine, apiLine, formatRouteTree(result)].join("\n");

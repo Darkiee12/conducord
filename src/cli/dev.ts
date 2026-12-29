@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { watch, type FSWatcher } from "node:fs";
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
-import { Config, Data, Effect, Match, Option, Ref, Schema } from "effect";
+import { Config, Data, Effect, Match, Option, Queue, Ref, Schema } from "effect";
 import { diffApplicationCommands } from "effecord/interactions";
 import { ApplicationId } from "effecord/model/application";
 import { GuildId } from "effecord/model/guild";
@@ -9,7 +10,13 @@ import type { DiscordRest } from "effecord/rest";
 import type { ConducordApp } from "#app";
 import { CommandSync, type CommandSyncResult } from "#bot/sync";
 import type { CommandHierarchyError, RouteCollisionError } from "#errors";
-import { type CodegenIoError, RouteCodegen, type RouteCodegenWatchOptions } from "./generate.ts";
+import type { CodegenPlugin } from "./codegen-plugin.ts";
+import {
+  type CodegenIoError,
+  type CodegenPluginError,
+  RouteCodegen,
+  type RouteCodegenWatchOptions,
+} from "./generate.ts";
 import { HmrCliError, HmrRunner } from "./hmr.ts";
 import { CliEvent, CliRenderer, type CliRendererService } from "./output/index.ts";
 import { CommandSyncCli } from "./sync.ts";
@@ -42,6 +49,8 @@ export interface DevRunnerOptions {
   readonly hmrDrainTimeoutMs?: number;
   readonly cwd?: string;
   readonly debounceMs?: number;
+  readonly plugins?: ReadonlyArray<CodegenPlugin>;
+  readonly configPath?: Option.Option<string>;
 }
 
 const DEFAULT_VPS_ENTRY = "./src/index.ts";
@@ -278,7 +287,12 @@ export const runDev = (
   options: DevRunnerOptions,
 ): Effect.Effect<
   void,
-  DevCliError | HmrCliError | CodegenIoError | RouteCollisionError | CommandHierarchyError,
+  | DevCliError
+  | HmrCliError
+  | CodegenIoError
+  | CodegenPluginError
+  | RouteCollisionError
+  | CommandHierarchyError,
   CliRenderer
 > =>
   Effect.gen(function* () {
@@ -309,6 +323,7 @@ export const runDev = (
     const initial = yield* RouteCodegen.emit({
       routesDir: options.routesDir,
       outDir: options.outDir,
+      plugins: options.plugins ?? [],
     });
 
     yield* renderer.emit(CliEvent.GenerateCompleted({ result: initial, regenerated: false }));
@@ -353,13 +368,82 @@ export const runDev = (
 
     yield* Effect.scoped(
       Effect.gen(function* () {
+        const reloadQueue = useHmr ? yield* Queue.dropping<void>(1) : undefined;
+
+        const configPath = options.configPath ?? Option.none<string>();
+
+        if (Option.isSome(configPath)) {
+          const watchedConfigPath = configPath.value;
+          const devServices = yield* Effect.context<CliRenderer>();
+          const runForkWithServices = Effect.runForkWith(devServices);
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+              let watcher: FSWatcher | undefined = undefined;
+
+              try {
+                watcher = watch(watchedConfigPath, () => {
+                  if (timer !== undefined) {
+                    clearTimeout(timer);
+                  }
+
+                  timer = setTimeout(() => {
+                    timer = undefined;
+                    runForkWithServices(
+                      renderer.emit(
+                        CliEvent.CliWarning({
+                          code: "config-changed",
+                          message:
+                            "conducord.config.ts changed — restart `conducord dev` to apply config/plugin changes.",
+                        }),
+                      ),
+                    );
+                  }, 150);
+                });
+
+                watcher.on("error", (err) => {
+                  runForkWithServices(
+                    renderer.emit(
+                      CliEvent.CliWarning({
+                        code: "config-watch-error",
+                        message: `Failed watching conducord.config.ts: ${err instanceof Error ? err.message : String(err)}`,
+                      }),
+                    ),
+                  );
+                });
+              } catch {
+                watcher = undefined;
+              }
+
+              return { watcher, clearTimer: () => { if (timer !== undefined) clearTimeout(timer); } };
+            }),
+            ({ watcher, clearTimer }) =>
+              Effect.sync(() => {
+                clearTimer();
+                watcher?.close();
+              }),
+          );
+        }
+
         const baseWatchOptions: RouteCodegenWatchOptions = {
           routesDir: options.routesDir,
           outDir: options.outDir,
-          onGenerated: (updated) =>
-            updated.botChanged || updated.apiChanged
-              ? renderer.emit(CliEvent.GenerateCompleted({ result: updated, regenerated: true }))
-              : Effect.void,
+          plugins: options.plugins ?? [],
+          onGenerated: (updated) => {
+            const changed = updated.botChanged || updated.apiChanged || updated.actionsChanged;
+
+            if (!changed) {
+              return Effect.void;
+            }
+
+            const emitEffect = renderer.emit(
+              CliEvent.GenerateCompleted({ result: updated, regenerated: true }),
+            );
+
+            return reloadQueue !== undefined
+              ? emitEffect.pipe(Effect.andThen(Queue.offer(reloadQueue, undefined)), Effect.asVoid)
+              : emitEffect;
+          },
           onError: (cause) => renderer.emitError(cause, "Route regeneration failed"),
         };
 
@@ -390,7 +474,10 @@ export const runDev = (
             }),
           );
 
-          const baseHmrOptions = { entryPath, cwd };
+          const baseHmrOptions =
+            reloadQueue !== undefined
+              ? { entryPath, cwd, reloadTrigger: reloadQueue }
+              : { entryPath, cwd };
 
           const withTimeout =
             options.hmrDrainTimeoutMs !== undefined

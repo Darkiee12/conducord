@@ -21,13 +21,13 @@ import {
 } from "#bot/responders";
 import { Container, Message, TextDisplay } from "#ui/components";
 import type { UiNode } from "#ui/nodes";
-import type { DraftFieldPrimitive, DraftFieldValue } from "../draft/index.ts";
+import type { DraftFieldPrimitive, DraftFieldValue } from "#command-tree/draft/index";
 import {
   type AnyTreeSharedDescriptor,
   type TreeParamError,
   formatTreeParamErrorMessage,
-} from "../params/index.ts";
-import { truncateSurrogateSafe } from "../util.ts";
+} from "#command-tree/params/index";
+import { truncateSurrogateSafe } from "#command-tree/util";
 
 import type {
   AnyCommandTreeBranchChild,
@@ -37,7 +37,7 @@ import type {
   TreeErrorResponse,
   TreeValueRecord,
   VisibilityGuard,
-} from "../types.ts";
+} from "#command-tree/types";
 
 export { formatTreeParamErrorMessage, truncateSurrogateSafe };
 

@@ -45,6 +45,19 @@ export const renderVscodeSettings = (): string =>
 export const renderGitignore = (): string =>
   ["node_modules", "dist", ".env", ".dev.vars", ".wrangler", "*.log", ""].join("\n");
 
+export const renderConducordConfig = (): string =>
+  [
+    'import { defineConfig } from "conducord/config";',
+    'import { commandTreeCodegen } from "conducord/command-tree";',
+    "",
+    "export default defineConfig({",
+    "  codegen: {",
+    "    plugins: [commandTreeCodegen()],",
+    "  },",
+    "});",
+    "",
+  ].join("\n");
+
 export const renderHelloAction = (): string =>
   [
     'import { Action, UpdateResponder } from "conducord";',
@@ -105,6 +118,7 @@ export const buildSharedFiles = (): ReadonlyArray<TemplateFile> => [
   { path: ".oxlintrc.json", content: renderOxlintConfig() },
   { path: ".vscode/settings.json", content: renderVscodeSettings() },
   { path: ".gitignore", content: renderGitignore() },
+  { path: "conducord.config.ts", content: renderConducordConfig() },
   { path: "src/routes/bot/actions/hello.tsx", content: renderHelloAction() },
   { path: "src/routes/bot/commands/ping.tsx", content: renderPingCommand() },
   { path: ".agents/skills/conducord/SKILL.md", content: renderSkillFile() },

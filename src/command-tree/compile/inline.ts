@@ -12,17 +12,18 @@ import {
   type InferCommandOptions,
 } from "#bot/options";
 import type { AllResponders } from "#bot/primitives";
-import type { DraftFieldValue } from "../draft/index.ts";
-import { toDefaultDraftValue } from "../draft/index.ts";
+import type { DraftFieldValue } from "#command-tree/draft/index";
+import { toDefaultDraftValue } from "#command-tree/draft/index";
 import {
   type AnyTreeParamDescriptor,
   TreeParamError,
   decodeInlineParamValue,
   expectedLabelForParam,
-} from "../params/index.ts";
+} from "#command-tree/params/index";
 import {
   type FlattenedLeaf,
   MAX_AUTOCOMPLETE_CHOICES,
+  MAX_AUTOCOMPLETE_LENGTH,
   SENTINEL_HINT,
   SENTINEL_UNUSED,
   dispatchParamError,
@@ -34,7 +35,7 @@ import {
   truncateChoice,
   truncateTailPreserving,
 } from "./shared.ts";
-import type { AnyCommandTreeBranchNode } from "../types.ts";
+import type { AnyCommandTreeBranchNode } from "#command-tree/types";
 
 const isSentinel = (raw: string): boolean => raw === SENTINEL_HINT || raw === SENTINEL_UNUSED;
 
@@ -139,11 +140,27 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
   const mode = branch.paramMode === "autocomplete" ? "autocomplete" : "positional";
   const leaves = flattenBranchLeaves(branch, inheritedMiddleware);
 
+  for (const leaf of leaves) {
+    if (leaf.path.length > MAX_AUTOCOMPLETE_LENGTH) {
+      throw new Error(
+        `CommandTree inline branch "${branch.name}" leaf path "${leaf.path}" exceeds Discord's ${String(MAX_AUTOCOMPLETE_LENGTH)}-character choice value limit.`,
+      );
+    }
+  }
+
   const leafByPath = new Map<string, FlattenedLeaf<E, R, AckR, AutoR>>(
     leaves.map((leaf) => [leaf.path, leaf]),
   );
 
   const maxParams = leaves.reduce((max, leaf) => Math.max(max, leaf.node.params.length), 0);
+
+  const totalOptions = branch.sharedOptions.length + 1 + maxParams;
+
+  if (totalOptions > 25) {
+    throw new Error(
+      `CommandTree inline branch "${branch.name}" requires ${String(totalOptions)} slash options (${String(branch.sharedOptions.length)} shared + 1 action + ${String(maxParams)} params), exceeding Discord's 25-option cap.`,
+    );
+  }
 
   const optionsRecord: Record<string, AnyCommandOptionDescriptor> = {};
 

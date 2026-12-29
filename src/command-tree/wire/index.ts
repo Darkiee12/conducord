@@ -3,6 +3,7 @@ import { UserId } from "effecord/model/user";
 import { Guards } from "#bot/guards";
 import { Invocation } from "#bot/invocation";
 import {
+  decodeBase62,
   decodeCustomIdSync,
   decodeSnowflakeBase62,
   encodeBase62,
@@ -11,10 +12,14 @@ import {
 import type { CustomIdOverflowError, GuardError } from "#errors";
 import {
   LeafIndex,
+  MenuNodeIndex,
+  MenuPage,
   ModalWireFrame,
   WizardButtonOp,
   WizardId,
   WizardPage,
+  decodeMenuNavRole,
+  type MenuNavWireFrame,
   type ModalSubmitWireFrame,
   type SelectWireFrame,
   type WizardButtonWireFrame,
@@ -23,7 +28,29 @@ import {
 
 export * from "./model.ts";
 
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
 const decodeUserIdOption = Schema.decodeOption(UserId);
+
+const decodeNonNegativeBase62 = (raw: string | undefined): Option.Option<number> => {
+  if (raw === undefined || raw.length === 0) {
+    return Option.none();
+  }
+
+  const decoded = Effect.runSync(Effect.option(decodeBase62(raw)));
+
+  if (Option.isNone(decoded)) {
+    return Option.none();
+  }
+
+  const value = decoded.value;
+
+  if (value < 0n || value > MAX_SAFE_BIGINT) {
+    return Option.none();
+  }
+
+  return Option.some(Number(value));
+};
 
 const decodeOwnerFromBase62 = (raw: string | undefined): Option.Option<UserId> => {
   if (raw === undefined || raw.length === 0) {
@@ -96,22 +123,52 @@ export const decodeSelectFrame = (customId: string): Option.Option<SelectWireFra
   Option.gen(function* () {
     const params = yield* decodeCustomIdParams(customId);
 
-    if (params.length < 2) {
+    if (params.length < 3) {
       return yield* Option.none();
     }
 
-    const head = yield* Arr.get(params, 0);
-
-    if (head !== "0") {
-      return yield* Option.none();
-    }
-
-    const rawOwner = yield* Arr.get(params, 1);
+    const rawNodeIdx = yield* Arr.get(params, 0);
+    const nodeIdxNum = yield* decodeNonNegativeBase62(rawNodeIdx);
+    const rawPage = yield* Arr.get(params, 1);
+    const pageNum = yield* decodeNonNegativeBase62(rawPage);
+    const rawOwner = yield* Arr.get(params, 2);
     const ownerId = yield* decodeOwnerFromBase62(rawOwner);
 
     return ModalWireFrame.Select({
+      nodeIdx: MenuNodeIndex.make(nodeIdxNum),
+      page: MenuPage.make(pageNum),
       ownerId,
-      sharedRaw: Arr.drop(params, 2),
+      sharedRaw: Arr.drop(params, 3),
+    });
+  });
+
+export const decodeMenuNavFrame = (customId: string): Option.Option<MenuNavWireFrame> =>
+  Option.gen(function* () {
+    const params = yield* decodeCustomIdParams(customId);
+
+    if (params.length < 3) {
+      return yield* Option.none();
+    }
+
+    const rawRoleAndNode = yield* Arr.get(params, 0);
+
+    if (rawRoleAndNode.length < 2) {
+      return yield* Option.none();
+    }
+
+    const role = yield* decodeMenuNavRole(rawRoleAndNode.slice(0, 1));
+    const nodeIdxNum = yield* decodeNonNegativeBase62(rawRoleAndNode.slice(1));
+    const rawPage = yield* Arr.get(params, 1);
+    const pageNum = yield* decodeNonNegativeBase62(rawPage);
+    const rawOwner = yield* Arr.get(params, 2);
+    const ownerId = yield* decodeOwnerFromBase62(rawOwner);
+
+    return ModalWireFrame.MenuNav({
+      role,
+      targetNodeIdx: MenuNodeIndex.make(nodeIdxNum),
+      targetPage: MenuPage.make(pageNum),
+      ownerId,
+      sharedRaw: Arr.drop(params, 3),
     });
   });
 
@@ -186,7 +243,18 @@ export const decodeWizardButtonFrame = (customId: string): Option.Option<WizardB
 
 const frameToSegments = (frame: ModalWireFrame): ReadonlyArray<string> =>
   ModalWireFrame.$match(frame, {
-    Select: ({ ownerId, sharedRaw }) => ["0", encodeOwnerToBase62(ownerId), ...sharedRaw],
+    Select: ({ nodeIdx, page, ownerId, sharedRaw }) => [
+      encodeBase62(BigInt(nodeIdx)),
+      encodeBase62(BigInt(page)),
+      encodeOwnerToBase62(ownerId),
+      ...sharedRaw,
+    ],
+    MenuNav: ({ role, targetNodeIdx, targetPage, ownerId, sharedRaw }) => [
+      `${role}${encodeBase62(BigInt(targetNodeIdx))}`,
+      encodeBase62(BigInt(targetPage)),
+      encodeOwnerToBase62(ownerId),
+      ...sharedRaw,
+    ],
     Modal: ({ leafIdx, ownerId, sharedRaw }) => [
       String(leafIdx),
       encodeOwnerToBase62(ownerId),
