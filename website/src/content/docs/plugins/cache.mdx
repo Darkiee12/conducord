@@ -180,7 +180,7 @@ const profileCache = Cache.read({
   staleTtl: Duration.minutes(15),
   staleStrategy: "swr", // or "revalidate-on-stale"
   coalesce: true,
-  serveStaleOnError: (err) => err._tag === "UpstreamTimeoutError",
+  serveStaleOnError: (err: UpstreamTimeoutError) => Predicate.isTagged(err, "UpstreamTimeoutError"),
   onDecodeError: (codecErr) =>
     Effect.logWarning(`Evicting corrupt entry ${codecErr.key}: ${codecErr.reason}`),
   read: fetchProfile,

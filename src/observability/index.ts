@@ -407,11 +407,31 @@ const formatRedactedJsonValue = <A>(
   const isArray = Array.isArray(value);
 
   if (!isArray && !Predicate.isObject(value)) {
-    return Predicate.isString(value) ? JSON.stringify(value) : formatValue(value);
+    if (Predicate.isString(value)) {
+      return JSON.stringify(value);
+    }
+
+    if (Predicate.isNumber(value)) {
+      return Number.isFinite(value) ? String(value) : "null";
+    }
+
+    if (Predicate.isBoolean(value)) {
+      return String(value);
+    }
+
+    if (Predicate.isNull(value) || Predicate.isUndefined(value)) {
+      return "null";
+    }
+
+    return JSON.stringify(String(value));
   }
 
   if (Predicate.isError(value)) {
     return JSON.stringify(value.message);
+  }
+
+  if (value instanceof Date) {
+    return JSON.stringify(value.toISOString());
   }
 
   if (depth >= MAX_REDACT_DEPTH) {
@@ -438,7 +458,13 @@ const formatRedactedJsonValue = <A>(
     const entries: Array<string> = [];
 
     for (const [k, v] of Object.entries(value)) {
-      const encodedVal = HashSet.has(redactedKeys, k.toLowerCase())
+      const isRedacted = HashSet.has(redactedKeys, k.toLowerCase());
+
+      if (!isRedacted && Predicate.isUndefined(v)) {
+        continue;
+      }
+
+      const encodedVal = isRedacted
         ? JSON.stringify(REDACTED_VALUE)
         : formatRedactedJsonValue(v, redactedKeys, depth + 1, seen);
 
@@ -464,7 +490,7 @@ export const redactValue = <A>(
     return REDACTED_VALUE;
   }
 
-  if (Predicate.isObject(value) && !Predicate.isError(value)) {
+  if ((Array.isArray(value) || Predicate.isObject(value)) && !Predicate.isError(value)) {
     return formatRedactedJsonValue(value, redactedKeys, 0, new WeakSet<object>());
   }
 

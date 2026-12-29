@@ -84,7 +84,7 @@ If you want to compose Gateway supervision inside an Effect program (for example
 
 ```ts
 import { Effect, Layer } from "effect";
-import { FetchHttpClient } from "effect/unstable/http";
+import { FetchHttpClient } from "effect/http";
 import { DiscordClient, DiscordConfig } from "effecord";
 
 const gatewayLayer = DiscordClient.layerConfig.pipe(

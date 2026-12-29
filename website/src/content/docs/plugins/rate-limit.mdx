@@ -42,7 +42,7 @@ const rateLimitPlugin = RateLimitPlugin.make({
       scope: "user",
       overrides: [
         RateLimitOverride.Role({
-          roleId: "123456789012345678" as never,
+          roleId: RoleId.from("123456789012345678"),
           window: "1 minute",
           limit: 20,
         }),

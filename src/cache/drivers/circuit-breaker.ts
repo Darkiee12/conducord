@@ -248,6 +248,13 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
     BreakerState.Closed({ consecutiveFailures: 0, epoch: 0 }),
   );
 
+  const isSameBreakerPhase = (prev: BreakerState, next: BreakerState): boolean =>
+    BreakerState.$match(prev, {
+      Closed: () => BreakerState.$is("Closed")(next),
+      Open: () => BreakerState.$is("Open")(next),
+      HalfOpen: () => BreakerState.$is("HalfOpen")(next),
+    });
+
   const notifyTransition = (
     prev: BreakerState,
     next: BreakerState,
@@ -255,7 +262,7 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
   ): Effect.Effect<void> => {
     const onStateChange = options.onStateChange;
 
-    if (prev._tag === next._tag || onStateChange === undefined) {
+    if (isSameBreakerPhase(prev, next) || onStateChange === undefined) {
       return Effect.void;
     }
 
@@ -307,27 +314,27 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
     key: Option.Option<string>,
     effect: Effect.Effect<A, CacheStoreError>,
   ): Effect.Effect<A, CacheStoreError> =>
-    Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
-      Ref.modify(stateRef, (prev) => {
-        const [decision, next] = admitRequest(prev, config, nowMs);
+    Effect.uninterruptibleMask((restore) =>
+      Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
+        Ref.modify(stateRef, (prev) => {
+          const [decision, next] = admitRequest(prev, config, nowMs);
 
-        return [{ decision, prev, next }, next] as const;
-      }).pipe(
-        Effect.flatMap(({ decision, prev, next }) =>
-          AdmitDecision.$match(decision, {
-            Reject: ({ state }) => failFast(operation, key, state),
-            AllowClosed: ({ epoch }) =>
-              effect.pipe(
-                Effect.onExit((exit) =>
-                  Effect.flatMap(Clock.currentTimeMillis, (finishedAt) =>
-                    commitUpdate(finishedAt, (current) =>
-                      settleClosed(current, epoch, classifyExit(exit), config, finishedAt),
+          return [{ decision, prev, next }, next] as const;
+        }).pipe(
+          Effect.flatMap(({ decision, prev, next }) =>
+            AdmitDecision.$match(decision, {
+              Reject: ({ state }) => restore(failFast(operation, key, state)),
+              AllowClosed: ({ epoch }) =>
+                restore(effect).pipe(
+                  Effect.onExit((exit) =>
+                    Effect.flatMap(Clock.currentTimeMillis, (finishedAt) =>
+                      commitUpdate(finishedAt, (current) =>
+                        settleClosed(current, epoch, classifyExit(exit), config, finishedAt),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            AllowProbe: ({ probeEpoch }) =>
-              Effect.uninterruptibleMask((restore) =>
+              AllowProbe: ({ probeEpoch }) =>
                 restore(notifyTransition(prev, next, nowMs).pipe(Effect.andThen(effect))).pipe(
                   Effect.onExit((exit) =>
                     Effect.flatMap(Clock.currentTimeMillis, (finishedAt) =>
@@ -337,8 +344,8 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
                     ),
                   ),
                 ),
-              ),
-          }),
+            }),
+          ),
         ),
       ),
     );

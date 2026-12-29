@@ -20,7 +20,9 @@ const REDIS_FENCED_SET_SCRIPT = [
   "  local cur = redis.call('GET', KEYS[i]) or '0'",
   "  if cur ~= ARGV[i + 1] then return 0 end",
   "end",
-  "if ARGV[2] ~= '' then",
+  "if ARGV[2] == '0' then",
+  "  redis.call('DEL', KEYS[1])",
+  "elseif ARGV[2] ~= '' then",
   "  redis.call('SET', KEYS[1], ARGV[1], 'PX', tonumber(ARGV[2]))",
   "else",
   "  redis.call('SET', KEYS[1], ARGV[1])",
@@ -184,16 +186,18 @@ export const makeRedisCacheStore = (
         Effect.gen(function* () {
           const fullKey = formatEntryKey(keyPrefix, key);
 
-          if (Option.isSome(setOptions.ttlMs) && setOptions.ttlMs.value <= 0) {
-            yield* runRedis("set", Option.some(key), () => client.del(fullKey));
-
-            return;
-          }
-
           const expectedEntries =
             setOptions.expectedTagEpochs !== undefined
               ? EffectRecord.toEntries(setOptions.expectedTagEpochs)
               : [];
+
+          const isImmediateExpire = Option.isSome(setOptions.ttlMs) && setOptions.ttlMs.value <= 0;
+
+          if (isImmediateExpire && expectedEntries.length === 0) {
+            yield* runRedis("set", Option.some(key), () => client.del(fullKey));
+
+            return;
+          }
 
           const epochs =
             setOptions.expectedTagEpochs !== undefined
@@ -214,9 +218,11 @@ export const makeRedisCacheStore = (
             ),
           );
 
-          const ttlStr = Option.isSome(setOptions.ttlMs)
-            ? String(Math.ceil(setOptions.ttlMs.value))
-            : "";
+          const ttlStr = isImmediateExpire
+            ? "0"
+            : Option.isSome(setOptions.ttlMs)
+              ? String(Math.ceil(setOptions.ttlMs.value))
+              : "";
 
           if (expectedEntries.length > 0) {
             const evalFn = Option.fromUndefinedOr(client.eval);
@@ -252,6 +258,12 @@ export const makeRedisCacheStore = (
                 return;
               }
             }
+          }
+
+          if (isImmediateExpire) {
+            yield* runRedis("set", Option.some(key), () => client.del(fullKey));
+
+            return;
           }
 
           if (Option.isSome(setOptions.ttlMs)) {

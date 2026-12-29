@@ -12,6 +12,7 @@ import {
   Option,
   Predicate,
   Ref,
+  Schema,
   type Scope,
   Semaphore,
 } from "effect";
@@ -166,14 +167,17 @@ export interface TasksPluginOptions<
   readonly onError?: ((event: TaskFailureEvent) => Effect.Effect<void, never, ErrR>) | undefined;
 }
 
+const decodeTaggedErrorTag = Schema.decodeUnknownOption(Schema.Struct({ _tag: Schema.String }));
+
 const extractTaskErrorTag = <E>(cause: Cause.Cause<E>): string => {
   const errOption = Cause.findErrorOption(cause);
 
   if (Option.isSome(errOption)) {
     const err = errOption.value;
+    const tagged = decodeTaggedErrorTag(err);
 
-    if (Predicate.hasProperty(err, "_tag") && Predicate.isString(err._tag)) {
-      return err._tag;
+    if (Option.isSome(tagged)) {
+      return tagged.value._tag;
     }
 
     return err instanceof Error ? err.name : "Error";

@@ -19,11 +19,14 @@ import {
 import {
   Analytics,
   AnalyticsDrivers,
+  AnalyticsEvent,
+  AnalyticsFlushStrategy,
   AnalyticsPlugin,
   AnalyticsPrivacyMode,
 } from "#analytics/index";
 import { Conducord } from "#app";
 import { Cache, CacheCircuitState, CacheDriver, CacheStore, CacheStoreError } from "#cache/index";
+import { makeRedisCacheStore, type RedisCacheClient } from "#cache/drivers/redis";
 import { buildCacheKeyPrefix } from "#cache/store";
 import { HttpEdge, HttpRouter, HttpServerResponse } from "../src/http/index.ts";
 import { DEFAULT_REDACT_KEYS, redactValue } from "#observability";
@@ -383,5 +386,124 @@ describe("v0.7.0 pre-release hardening regressions", () => {
     await Effect.runPromise(
       Analytics.purgeSubject("user-999").pipe(Effect.provide(analyticsPlugin.layer)),
     );
+  });
+
+  it("redacts top-level arrays and emits valid JSON for Date, BigInt, undefined, and NaN in redactValue", () => {
+    const arrOut = redactValue(
+      "records",
+      [
+        { token: "secret-a", ok: 1 },
+        { password: "secret-b", at: new Date("2026-01-02T03:04:05.000Z"), extra: undefined },
+        undefined,
+        Number.NaN,
+        123n,
+      ],
+      DEFAULT_REDACT_KEYS,
+    );
+
+    expect(arrOut).not.toContain("secret-a");
+    expect(arrOut).not.toContain("secret-b");
+    expect(arrOut).toContain("2026-01-02T03:04:05.000Z");
+
+    const parsed = Schema.decodeSync(
+      Schema.fromJsonString(
+        Schema.Tuple([
+          Schema.Struct({ token: Schema.String, ok: Schema.Finite }),
+          Schema.Struct({
+            password: Schema.String,
+            at: Schema.String,
+            extra: Schema.optionalKey(Schema.String),
+          }),
+          Schema.Null,
+          Schema.Null,
+          Schema.String,
+        ]),
+      ),
+    )(arrOut);
+
+    expect(parsed[0].token).toBe("[REDACTED]");
+    expect(parsed[1].password).toBe("[REDACTED]");
+    expect(parsed[1].extra).toBeUndefined();
+    expect(parsed[2]).toBeNull();
+    expect(parsed[3]).toBeNull();
+    expect(parsed[4]).toBe("123");
+  });
+
+  it("routes fenced Redis set() with ttlMs <= 0 through Lua EVAL so stale writes do not delete newer entries", async () => {
+    let evalCalls = 0;
+    let delCalls = 0;
+    let lastTtlArg: string | number | undefined;
+
+    const fakeRedis: RedisCacheClient = {
+      get: async () => null,
+      set: async () => "OK",
+      del: async () => {
+        delCalls += 1;
+
+        return 1;
+      },
+      eval: async (_script, _numKeys, ...args) => {
+        evalCalls += 1;
+        lastTtlArg = args[3];
+
+        return 0;
+      },
+    };
+
+    const store = await Effect.runPromise(makeRedisCacheStore(fakeRedis, { keyPrefix: "test" }));
+
+    await Effect.runPromise(
+      store.set("entry-1", "stale", {
+        ttlMs: Option.some(0),
+        tags: ["guild:1"],
+        expectedTagEpochs: { "guild:1": "0" },
+      }),
+    );
+
+    expect(evalCalls).toBe(1);
+    expect(delCalls).toBe(0);
+    expect(lastTtlArg).toBe("0");
+  });
+
+  it("redacts analytics-specific PII keys (email, ip, content) in custom Analytics.track payloads", async () => {
+    const memory = AnalyticsDrivers.memory();
+
+    const customEvt = AnalyticsEvent.define({
+      pluginId: "test",
+      suffix: "signup",
+      schema: Schema.Struct({
+        email: Schema.String,
+        ip: Schema.String,
+        content: Schema.String,
+        plan: Schema.String,
+      }),
+    });
+
+    const plugin = AnalyticsPlugin.make({
+      driver: memory.layer,
+      privacy: AnalyticsPrivacyMode.Anonymous(),
+      flush: AnalyticsFlushStrategy.Buffered({
+        flushInterval: Duration.hours(1),
+        maxBatchSize: 100,
+      }),
+    });
+
+    await Effect.runPromise(
+      Analytics.track(customEvt, {
+        email: "alice@example.com",
+        ip: "203.0.113.10",
+        content: "private-note",
+        plan: "pro",
+      }).pipe(Effect.andThen(Analytics.flush), Effect.provide(plugin.layer)),
+    );
+
+    const events = memory.store.events;
+    expect(events.length).toBe(1);
+    const serialized = JSON.stringify(events[0]);
+    expect(serialized).not.toContain("alice@example.com");
+    expect(serialized).not.toContain("203.0.113.10");
+    expect(serialized).not.toContain("private-note");
+    expect(serialized).toContain("[REDACTED]");
+    expect(serialized).toContain("pro");
   });
 });

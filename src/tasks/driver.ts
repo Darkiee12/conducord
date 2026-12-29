@@ -177,14 +177,16 @@ const buildMemoryDriver: Effect.Effect<TaskDriverService> = Effect.gen(function*
     ).pipe(
       Effect.asVoid,
       Effect.catchCause((cause) =>
-        Cause.hasDies(cause)
-          ? Effect.logError("MemoryTaskDriver job execution defect", Cause.pretty(cause)).pipe(
-              Effect.annotateLogs({
-                task: job.taskName,
-                job_id: job.jobId,
-              }),
-            )
-          : Effect.void,
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Cause.hasDies(cause)
+            ? Effect.logError("MemoryTaskDriver job execution defect", Cause.pretty(cause)).pipe(
+                Effect.annotateLogs({
+                  task: job.taskName,
+                  job_id: job.jobId,
+                }),
+              )
+            : Effect.void,
       ),
     );
 

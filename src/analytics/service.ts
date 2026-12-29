@@ -132,7 +132,7 @@ export class Analytics extends Context.Service<Analytics, AnalyticsService>()(
     );
 }
 
-const ANALYTICS_REDACT_KEYS: HashSet.HashSet<string> = HashSet.union(
+export const ANALYTICS_REDACT_KEYS: HashSet.HashSet<string> = HashSet.union(
   DEFAULT_REDACT_KEYS,
   HashSet.fromIterable(["content", "message", "email", "ip", "custom_id", "raw_params"]),
 );

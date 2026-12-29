@@ -29,6 +29,7 @@ import {
   type AnalyticsMetadata,
 } from "#analytics/events";
 import {
+  ANALYTICS_REDACT_KEYS,
   Analytics,
   AnalyticsDisabled,
   AnalyticsPrivacyMode,
@@ -42,7 +43,6 @@ import { Plugin, type PluginDaemon, type PluginDefinition } from "#bot/plugin";
 import {
   CurrentTelemetryRun,
   currentTraceId,
-  DEFAULT_REDACT_KEYS,
   TelemetryEvent,
   TelemetrySink,
   type TelemetrySinkService,
@@ -526,7 +526,7 @@ const makeAnalyticsService = (
       const timestamp = yield* DateTime.now;
 
       const safePayload = isJsonRecord(encodedOption.value)
-        ? redactJsonRecord(encodedOption.value, DEFAULT_REDACT_KEYS)
+        ? redactJsonRecord(encodedOption.value, ANALYTICS_REDACT_KEYS)
         : encodedOption.value;
 
       yield* sinkService.emit(
