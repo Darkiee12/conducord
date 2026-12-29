@@ -1,6 +1,11 @@
 import { type Effect, type Option } from "effect";
 import type { InteractionResponseInput } from "effecord/interactions";
 import type { LeafCommandRouteDefinition } from "#bot/command/types";
+import {
+  type ErrorFormatter,
+  type StoredErrorFormatter,
+  toStoredErrorFormatterChain,
+} from "#bot/error-formatter";
 import type { Invocation } from "#bot/invocation";
 import type { ConducordTypeError } from "#bot/metadata";
 import type {
@@ -137,6 +142,7 @@ export interface CommandTreeBranchNode<
   readonly useDraftStore: boolean;
   readonly renderMenu?: RenderMenuHook;
   readonly onParamError?: OnParamErrorHandler<E, R | AllResponders>;
+  readonly onErrorChain?: ReadonlyArray<StoredErrorFormatter<Exclude<R, AllResponders>>>;
   readonly _types?: {
     readonly mode: () => Mode;
     readonly shared: () => Shared;
@@ -643,6 +649,7 @@ export interface CommandTreeBranchConfig<
   UseDraftStore extends boolean,
   ErrE,
   ErrR,
+  DomErrR = never,
 > {
   readonly description: string;
   readonly paramMode?: Mode;
@@ -661,6 +668,7 @@ export interface CommandTreeBranchConfig<
   readonly useDraftStore?: UseDraftStore;
   readonly renderMenu?: RenderMenuHook;
   readonly onParamError?: OnParamErrorHandler<ErrE, ErrR>;
+  readonly onError?: ErrorFormatter<unknown, DomErrR>;
 }
 
 export interface CommandTreeGroupConfig<
@@ -812,6 +820,7 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
     const UseDraftStore extends boolean = false,
     ErrE = never,
     ErrR = never,
+    DomErrR = never,
   >(
     name: Name,
     config: CommandTreeBranchConfig<
@@ -825,7 +834,8 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
       FastPath,
       UseDraftStore,
       ErrE,
-      ErrR
+      ErrR,
+      DomErrR
     >,
   ): CommandTreeBranchNode<
     Name,
@@ -836,6 +846,7 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
     | ExtractNodeR<Children[number]>
     | MiddlewareInputRequirements<Mw>
     | PreserveReturnType<ErrR>
+    | PreserveReturnType<DomErrR>
     | (UseDraftStore extends true ? CommandTreeDraftStore : never),
     ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
     ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>,
@@ -856,6 +867,7 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
     const UseDraftStore extends boolean = false,
     ErrE = never,
     ErrR = never,
+    DomErrR = never,
   >(
     name: Name,
     config: CommandTreeBranchConfig<
@@ -869,7 +881,8 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
       FastPath,
       UseDraftStore,
       ErrE,
-      ErrR
+      ErrR,
+      DomErrR
     >,
   ): CommandTreeBranchNode<
     Name,
@@ -897,19 +910,31 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
       useDraftStore: config.useDraftStore ?? false,
     };
 
-    if (config.renderMenu !== undefined && config.onParamError !== undefined) {
-      return { ...base, renderMenu: config.renderMenu, onParamError: config.onParamError };
-    }
+    let node: CommandTreeBranchNode<
+      Name,
+      Mode,
+      Shared,
+      Children,
+      unknown,
+      unknown,
+      unknown,
+      unknown,
+      NoInfer<ChildParent>
+    > = base;
 
     if (config.renderMenu !== undefined) {
-      return { ...base, renderMenu: config.renderMenu };
+      node = { ...node, renderMenu: config.renderMenu };
     }
 
     if (config.onParamError !== undefined) {
-      return { ...base, onParamError: config.onParamError };
+      node = { ...node, onParamError: config.onParamError };
     }
 
-    return base;
+    if (config.onError !== undefined) {
+      node = { ...node, onErrorChain: toStoredErrorFormatterChain(config.onError) };
+    }
+
+    return node;
   }
 
   return branchNode;
@@ -1071,6 +1096,7 @@ export interface CommandTreeDefineBranchConfig<
   UseDraftStore extends boolean,
   ErrE,
   ErrR,
+  DomErrR = never,
 > {
   readonly description: string;
   readonly paramMode: Mode;
@@ -1084,6 +1110,7 @@ export interface CommandTreeDefineBranchConfig<
   readonly useDraftStore?: UseDraftStore;
   readonly renderMenu?: RenderMenuHook;
   readonly onParamError?: OnParamErrorHandler<ErrE, ErrR>;
+  readonly onError?: ErrorFormatter<unknown, DomErrR>;
 }
 
 export interface CommandTreeDefineSubBranchConfig<MwE, MwR, Mw extends MiddlewareInput<MwE, MwR>> {
@@ -1101,6 +1128,7 @@ export interface BranchDefinitionHandle<
   UseDraftStore extends boolean,
   ErrE,
   ErrR,
+  DomErrR = never,
 > {
   readonly kind: "CommandTreeBranchHandle";
   leaf<
@@ -1163,6 +1191,7 @@ export interface BranchDefinitionHandle<
     | ExtractNodeR<Children[number]>
     | MiddlewareInputRequirements<Mw>
     | PreserveReturnType<ErrR>
+    | PreserveReturnType<DomErrR>
     | (UseDraftStore extends true ? CommandTreeDraftStore : never),
     ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
     ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>,
@@ -1183,6 +1212,7 @@ export const createDefineBranch = (normalize: NormalizeMiddlewareList) => {
     const UseDraftStore extends boolean = false,
     ErrE = never,
     ErrR = never,
+    DomErrR = never,
   >(
     config: CommandTreeDefineBranchConfig<
       Mode,
@@ -1193,9 +1223,21 @@ export const createDefineBranch = (normalize: NormalizeMiddlewareList) => {
       FastPath,
       UseDraftStore,
       ErrE,
-      ErrR
+      ErrR,
+      DomErrR
     >,
-  ): BranchDefinitionHandle<Mode, Shared, MwE, MwR, Mw, FastPath, UseDraftStore, ErrE, ErrR> => {
+  ): BranchDefinitionHandle<
+    Mode,
+    Shared,
+    MwE,
+    MwR,
+    Mw,
+    FastPath,
+    UseDraftStore,
+    ErrE,
+    ErrR,
+    DomErrR
+  > => {
     const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
 
     function bindBranch<
@@ -1222,6 +1264,7 @@ export const createDefineBranch = (normalize: NormalizeMiddlewareList) => {
       | ExtractNodeR<Children[number]>
       | MiddlewareInputRequirements<Mw>
       | PreserveReturnType<ErrR>
+      | PreserveReturnType<DomErrR>
       | (UseDraftStore extends true ? CommandTreeDraftStore : never),
       ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
       ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>,
@@ -1259,19 +1302,31 @@ export const createDefineBranch = (normalize: NormalizeMiddlewareList) => {
         useDraftStore: config.useDraftStore ?? false,
       };
 
-      if (config.renderMenu !== undefined && config.onParamError !== undefined) {
-        return { ...base, renderMenu: config.renderMenu, onParamError: config.onParamError };
-      }
+      let node: CommandTreeBranchNode<
+        Name,
+        Mode,
+        Shared,
+        Children,
+        unknown,
+        unknown,
+        unknown,
+        unknown,
+        InferTreeShared<Shared>
+      > = base;
 
       if (config.renderMenu !== undefined) {
-        return { ...base, renderMenu: config.renderMenu };
+        node = { ...node, renderMenu: config.renderMenu };
       }
 
       if (config.onParamError !== undefined) {
-        return { ...base, onParamError: config.onParamError };
+        node = { ...node, onParamError: config.onParamError };
       }
 
-      return base;
+      if (config.onError !== undefined) {
+        node = { ...node, onErrorChain: toStoredErrorFormatterChain(config.onError) };
+      }
+
+      return node;
     }
 
     return {

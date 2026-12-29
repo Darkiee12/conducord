@@ -389,6 +389,8 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
     name: branch.name,
     description: branch.description,
     options: optionsRecord,
+    onErrorChain: branch.onErrorChain ?? [],
+
     resolveAckPolicy: resolveLeafPolicy,
     handler: ({
       invocation,
@@ -476,11 +478,19 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
   };
 
   if (hasAutocomplete) {
-    return buildDynamicSubcommandRoute<E, R | AllResponders, AckR, AutoR>({
+    return buildDynamicSubcommandRoute<
+      E,
+      R | AllResponders,
+      AckR,
+      AutoR,
+      Exclude<R, AllResponders>
+    >({
       ...routeConfig,
       autocomplete: autocompleteHandlers,
     });
   }
 
-  return buildDynamicSubcommandRoute<E, R | AllResponders, AckR, AutoR>(routeConfig);
+  return buildDynamicSubcommandRoute<E, R | AllResponders, AckR, AutoR, Exclude<R, AllResponders>>(
+    routeConfig,
+  );
 };

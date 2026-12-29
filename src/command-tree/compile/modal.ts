@@ -1640,17 +1640,22 @@ export const compileModalBranch = <E, R, AckR, AutoR, ErrR = never>(
       return yield* InitialResponder.replyUi(menuUi);
     });
 
+  const branchOnErrorChain: ReadonlyArray<StoredErrorFormatter<Exclude<R, AllResponders>>> =
+    branch.onErrorChain ?? [];
+
   const slashSubcommand = buildDynamicSubcommandRoute<
     ModalBranchError<E>,
     R | AllResponders,
     AckR,
-    AutoR | R
+    AutoR | R,
+    Exclude<R, AllResponders>
   >(
     branch.fastPath
       ? {
           name: branch.name,
           description: branch.description,
           options: optionsRecord,
+          onErrorChain: branchOnErrorChain,
           resolveAckPolicy: resolveSlashAckPolicy,
           handler: slashHandler,
           autocomplete: autocompleteHandlers,
@@ -1659,6 +1664,7 @@ export const compileModalBranch = <E, R, AckR, AutoR, ErrR = never>(
           name: branch.name,
           description: branch.description,
           options: optionsRecord,
+          onErrorChain: branchOnErrorChain,
           resolveAckPolicy: resolveSlashAckPolicy,
           handler: slashHandler,
         },
@@ -1667,8 +1673,15 @@ export const compileModalBranch = <E, R, AckR, AutoR, ErrR = never>(
   const inheritedOnErrorChain: ReadonlyArray<StoredErrorFormatter<ErrR>> =
     inheritedMiddleware.actionInheritedOnErrorChain ?? [];
 
+  const combinedActionOnErrorChain: ReadonlyArray<
+    StoredErrorFormatter<Exclude<R, AllResponders> | ErrR>
+  > =
+    branchOnErrorChain.length > 0
+      ? [...branchOnErrorChain, ...inheritedOnErrorChain]
+      : inheritedOnErrorChain;
+
   const allActions = [selectAction, menuNavAction, modalSubmitAction, ...wizardActions].map(
-    (action) => attachActionOnErrorChain(action, inheritedOnErrorChain),
+    (action) => attachActionOnErrorChain(action, combinedActionOnErrorChain),
   );
 
   return {

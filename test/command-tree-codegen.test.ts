@@ -938,4 +938,181 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
       }
     }
   });
+
+  it("runs branch-scoped domain onError before enclosing _group.ts onError on inline and modal branches", async () => {
+    const { CommandGroup, Conducord, InteractionDispatcher } = await import("../src/index.ts");
+
+    const {
+      TestCommand,
+      ERROR_FORMATTER_FALLBACK,
+      isErrorFormatterFallback,
+      makeTestErrorFormatterContext,
+    } = await import("../src/testing/index.ts");
+
+    const { CommandTree, compileCommandTreeBranch, extractGroupMetaErrorFormatters } =
+      await import("../src/command-tree/index.ts");
+
+    const { Cause, Data, Option } = await import("effect");
+
+    class BranchHandled extends Data.TaggedError("BranchHandled")<{}> {}
+
+    class GroupHandled extends Data.TaggedError("GroupHandled")<{}> {}
+
+    class Unhandled extends Data.TaggedError("Unhandled")<{}> {}
+
+    const groupMeta = CommandGroup.meta({
+      description: "Outer group",
+      onError: ({ cause, fallback }) => {
+        const failure = Cause.findErrorOption(cause);
+
+        if (Option.isSome(failure) && failure.value instanceof GroupHandled) {
+          return { content: "handled-by-group" };
+        }
+
+        return fallback();
+      },
+    });
+
+    const inlineBranch = CommandTree.defineBranch({
+      description: "Inline branch with scoped onError",
+      paramMode: "autocomplete",
+      onError: ({ cause, fallback }) => {
+        const failure = Cause.findErrorOption(cause);
+
+        if (Option.isSome(failure) && failure.value instanceof BranchHandled) {
+          return { content: "handled-by-branch" };
+        }
+
+        return fallback();
+      },
+    });
+
+    const branchLeaf = inlineBranch.leaf({
+      description: "Fails with BranchHandled",
+      handler: () => Effect.fail(new BranchHandled()),
+    });
+
+    const compiledInline = compileCommandTreeBranch(
+      "root",
+      "inline",
+      inlineBranch.bind("inline", [branchLeaf.bind("boom")]),
+      [],
+      [...extractGroupMetaErrorFormatters(groupMeta)],
+    );
+
+    const inlineRes = await Effect.runPromise(
+      TestCommand.execute(compiledInline.subcommand, { options: { action: "boom" } }),
+    );
+
+    expect(inlineRes.outcome).toBe("failed");
+
+    if (
+      "type" in inlineRes.ack &&
+      inlineRes.ack.type === InteractionCallbackType.enums.ChannelMessageWithSource
+    ) {
+      expect(inlineRes.ack.data.content).toBe("handled-by-branch");
+    }
+
+    const modalBranch = CommandTree.defineBranch({
+      description: "Modal branch with scoped onError",
+      paramMode: "modal",
+      onError: ({ cause, fallback }) => {
+        const failure = Cause.findErrorOption(cause);
+
+        if (Option.isSome(failure) && failure.value instanceof BranchHandled) {
+          return { content: "handled-by-modal-branch" };
+        }
+
+        return fallback();
+      },
+    });
+
+    const modalBranchLeaf = modalBranch.leaf({
+      description: "Branch error",
+      handler: () => Effect.fail(new BranchHandled()),
+    });
+
+    const modalGroupLeaf = modalBranch.leaf({
+      description: "Group error",
+      handler: () => Effect.fail(new GroupHandled()),
+    });
+
+    const compiledModal = compileCommandTreeBranch(
+      "root",
+      "modal",
+      modalBranch.bind("modal", [modalBranchLeaf.bind("b"), modalGroupLeaf.bind("g")]),
+      [],
+      [...extractGroupMetaErrorFormatters(groupMeta)],
+    );
+
+    for (const action of compiledModal.actions) {
+      expect(action.onErrorChain.length).toBe(2);
+    }
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [
+          CommandGroup.make({
+            name: "root",
+            meta: groupMeta,
+            subcommands: [compiledModal.subcommand],
+          }),
+          ...compiledModal.actions,
+        ],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
+
+    const runtimeLayer = Layer.mergeAll(
+      CommandTreeDraftStoreFromCacheLayer.pipe(Layer.provide(CacheDriver.memory())),
+      makeMockRestLayer(),
+    );
+
+    const menuReply = await Effect.runPromise(
+      dispatcher.dispatch(makeSlashSubcommand("root", "modal")).pipe(Effect.provide(runtimeLayer)),
+    );
+
+    expect(menuReply.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+    const selectId =
+      menuReply.type === InteractionCallbackType.enums.ChannelMessageWithSource
+        ? findCustomIds(menuReply)[0]
+        : undefined;
+
+    expect(selectId).toBeDefined();
+
+    if (selectId !== undefined) {
+      const branchReply = await Effect.runPromise(
+        dispatcher.dispatch(makeSelectIx(selectId, ["l:0"])).pipe(Effect.provide(runtimeLayer)),
+      );
+
+      if (branchReply.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
+        expect(branchReply.data.content).toBe("handled-by-modal-branch");
+      }
+
+      const groupReply = await Effect.runPromise(
+        dispatcher.dispatch(makeSelectIx(selectId, ["l:1"])).pipe(Effect.provide(runtimeLayer)),
+      );
+
+      if (groupReply.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
+        expect(groupReply.data.content).toBe("handled-by-group");
+      }
+    }
+
+    const ctx = makeTestErrorFormatterContext({
+      cause: Cause.fail(new Unhandled()),
+      routeKey: "root.inline",
+    });
+
+    expect(Option.getOrUndefined(ctx.routeKey)).toBe("root.inline");
+    expect(Option.isNone(ctx.invocation)).toBe(true);
+    expect(Option.isNone(ctx.traceId)).toBe(true);
+
+    const fb = ctx.fallback();
+
+    expect(isErrorFormatterFallback(fb)).toBe(true);
+    expect(fb).toBe(ERROR_FORMATTER_FALLBACK);
+  });
 });

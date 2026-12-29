@@ -348,3 +348,47 @@ onParamError: (error) =>
 | **Codegen (`conducord generate`)** | Walks `src/routes/bot/commands/` without executing user modules and emits static `compileCommandTreeBranch(...)` calls into `conducord.bot.gen.ts`. |
 | **Branch init (`compileCommandTreeBranch`)** | Runs **once** on startup (or Worker cold start). Precompiles flattened leaves, cascading menu trees (`SelectOption` `UiNode`s and folder placeholders), stateless 1–5 param modal `UiNode` trees, 6+ param wizard page slices with truncated titles/labels/descriptions, `fastPath` autocomplete choices, inline action choices, empty/search param autocomplete tables, slot names, and expected-value hints. |
 | **Per-interaction runtime** | Runs only genuinely dynamic per-request work: packing `custom_id` wire frames, filtering visibility guards for the caller, overlaying saved wizard draft fields/attachments onto precompiled wizard pages, and decoding user input. |
+
+## Choosing `paramMode`
+
+| `paramMode` | Best for | Modal-only params (`attachment`, `color`, `multiChoice`) | Opening a custom modal from an `Immediate` leaf |
+| --- | --- | --- | --- |
+| `"autocomplete"` | Large multi-leaf branches with inline slash UX and search | No | Supported |
+| `"positional"` | Short, fixed-order inline parameters | No | Supported |
+| `"modal"` | Forms (1–5 params), wizards (6+ params), cascading pickers | Yes | Not supported (Discord forbids modal-from-modal-submit) |
+
+## Scoped Domain `onError` & `formatTreeParamErrorMessage`
+
+- **`onParamError`**: Reuse `formatTreeParamErrorMessage` from `"conducord/command-tree"` instead of matching all 7 `TreeParamError` tags manually:
+
+```ts
+import { formatTreeParamErrorMessage } from "conducord/command-tree";
+
+onParamError: (error) =>
+  Effect.succeed({ content: formatTreeParamErrorMessage(error), ephemeral: true })
+```
+
+- **Branch-scoped domain `onError`**: Pass `onError` directly to `CommandTree.branch` or `CommandTree.defineBranch` to handle domain errors from leaves (works on both standalone root trees and file-based branches, including generated `paramMode: "modal"` action routes). The chain walks inner-to-outer: `branch.onError -> subgroup _group.ts -> root _group.ts -> app onError -> built-in default`.
+
+## Testing a Compiled Branch
+
+`compileCommandTreeBranch(rootName, branchPath, branch)` returns `{ subcommand, actions }`, which plug directly into `TestCommand` and `TestAction` from `"conducord/testing"`:
+
+```ts
+import { Effect } from "effect";
+import { compileCommandTreeBranch } from "conducord/command-tree";
+import { TestAction, TestCommand } from "conducord/testing";
+
+const compiled = compileCommandTreeBranch("genesis", "platform", platformBranch);
+
+const result = await Effect.runPromise(
+  TestCommand.execute(compiled.subcommand, { options: { action: "status" } }),
+);
+
+const choices = await Effect.runPromise(
+  TestCommand.autocomplete(compiled.subcommand, { focusedOptionName: "action" }),
+);
+
+// For paramMode: "modal" branches, exercise menu/select/modal/wizard actions via:
+// TestAction.execute(compiled.actions[0], { values: ["l:0"] })
+```

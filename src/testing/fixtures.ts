@@ -1,8 +1,23 @@
-import { Data, HashMap, Option, Predicate, Record as EffectRecord, Schema } from "effect";
+import {
+  type Cause,
+  Data,
+  HashMap,
+  Option,
+  Predicate,
+  Record as EffectRecord,
+  Schema,
+} from "effect";
+import {
+  ERROR_FORMATTER_FALLBACK,
+  type ErrorFormatterContext,
+  type LifecycleError,
+} from "#bot/error-formatter";
+import type { Invocation } from "#bot/invocation";
 import {
   ApplicationCommandAutocompleteInteraction,
   ApplicationCommandInteraction,
   ApplicationCommandType,
+  type Interaction,
   InteractionContextType,
   InteractionType,
   MessageComponentInteraction,
@@ -354,3 +369,27 @@ export const TestFixtures = {
 
   parseMessageId: (id: string): MessageId => decodeMessageId(id),
 } as const;
+
+export interface TestErrorFormatterContextOptions<E = never> {
+  readonly cause: Cause.Cause<E | LifecycleError>;
+  readonly traceId?: string | undefined;
+  readonly interaction?: Interaction | undefined;
+  readonly routeKey?: string | undefined;
+  readonly invocation?: Invocation | undefined;
+  readonly locale?: string | undefined;
+  readonly guildLocale?: string | undefined;
+}
+
+export const makeTestErrorFormatterContext = <E = never>(
+  options: TestErrorFormatterContextOptions<E>,
+): ErrorFormatterContext<E> => ({
+  cause: options.cause,
+  traceId: Option.fromUndefinedOr(options.traceId),
+  interaction:
+    options.interaction ?? TestFixtures.buildSlashInteraction("test", TestFixtures.decodeBase()),
+  routeKey: Option.fromUndefinedOr(options.routeKey),
+  invocation: Option.fromUndefinedOr(options.invocation),
+  locale: Option.fromUndefinedOr(options.locale),
+  guildLocale: Option.fromUndefinedOr(options.guildLocale),
+  fallback: () => ERROR_FORMATTER_FALLBACK,
+});

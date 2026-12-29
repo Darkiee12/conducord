@@ -2,6 +2,8 @@ export {
   ContextMenuTarget,
   TestFixtures,
   TestInvocationBaseSchema,
+  makeTestErrorFormatterContext,
+  type TestErrorFormatterContextOptions,
   type ModalFieldsInput,
   type NormalizedTestInvocationBase,
   type PermissionsInput,

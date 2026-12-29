@@ -1075,16 +1075,17 @@ export const Command = {
   collectContextMenus,
 } as const;
 
-export const buildDynamicSubcommandRoute = <E, R, AckR, AutoR>(config: {
+export const buildDynamicSubcommandRoute = <E, R, AckR, AutoR, ErrR = never>(config: {
   readonly name: string;
   readonly description: string;
   readonly options: CommandOptionsSchema;
   readonly autocomplete?: Record<string, RawAutocompleteHandler<E, AutoR>>;
+  readonly onErrorChain?: ReadonlyArray<StoredErrorFormatter<ErrR>>;
   readonly resolveAckPolicy: AckPolicyResolver<AckPolicy, E, AckR>;
   readonly handler: (
     context: SlashCommandHandlerContext<CommandOptionsSchema>,
   ) => Effect.Effect<void, E, R>;
-}): CommandRouteDefinition<E, Exclude<R, AllResponders>, AckR, "leaf", AutoR> => {
+}): CommandRouteDefinition<E, Exclude<R, AllResponders> | ErrR, AckR, "leaf", AutoR> => {
   const compiledOptions = compileOptionsSchema(Option.some(config.options));
   const metadata = normalizeCommandMetadata({});
   const autocompleteHandlers = normalizeAutocompleteHandlers(config.autocomplete);
@@ -1098,7 +1099,7 @@ export const buildDynamicSubcommandRoute = <E, R, AckR, AutoR>(config: {
     AutoR,
     never,
     never,
-    never,
+    ErrR,
     "leaf",
     CommandOptionsSchema,
     readonly ["slash"]
@@ -1110,7 +1111,7 @@ export const buildDynamicSubcommandRoute = <E, R, AckR, AutoR>(config: {
     compiledOptions,
     metadata,
     EMPTY_ROUTE_META,
-    EMPTY_ERROR_FORMATTER_CHAIN,
+    config.onErrorChain ?? EMPTY_ERROR_FORMATTER_CHAIN,
     config.resolveAckPolicy,
     emptyMiddleware,
     config.handler,
