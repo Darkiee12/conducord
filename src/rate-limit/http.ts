@@ -3,7 +3,12 @@ import { Observability, type RateLimitTelemetryOutcome, TelemetryEvent } from "#
 import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { RateLimitStoreError } from "./errors.ts";
 import { RateLimitStore } from "./store.ts";
-import { RateLimitResult, type HttpProxyTrust, type StoreFailureMode } from "./types.ts";
+import {
+  RateLimitResult,
+  type HttpProxyTrust,
+  type RateLimitConsumeMode,
+  type StoreFailureMode,
+} from "./types.ts";
 
 export const DEFAULT_HTTP_RATE_LIMIT_KEY_PREFIX = "rl:http";
 
@@ -32,6 +37,7 @@ export interface RateLimitCheckPolicy {
   readonly window: Duration.Input;
   readonly limit?: number;
   readonly keyPrefix?: string;
+  readonly mode?: RateLimitConsumeMode;
 }
 
 export type LimitedRateLimitResult = Extract<RateLimitResult, { readonly _tag: "Limited" }>;
@@ -113,6 +119,12 @@ export const checkRateLimit = (
 
     const store = yield* RateLimitStore;
     const effectiveKey = formatPrefixedKey(policy.keyPrefix, key);
+
+    if (policy.mode !== undefined) {
+      return yield* store.consume(effectiveKey, limit, windowMsOption.value, {
+        mode: policy.mode,
+      });
+    }
 
     return yield* store.consume(effectiveKey, limit, windowMsOption.value);
   });
@@ -294,8 +306,8 @@ export const createHttpRateLimitMiddleware = <KeyE = never, KeyR = never>(
       }
 
       const policy: RateLimitCheckPolicy = Option.match(limitOption, {
-        onSome: (limit) => ({ window: options.window, limit, keyPrefix }),
-        onNone: () => ({ window: options.window, keyPrefix }),
+        onSome: (limit) => ({ window: options.window, limit, keyPrefix, mode: "counter" }),
+        onNone: () => ({ window: options.window, keyPrefix, mode: "counter" }),
       });
 
       const outcome = yield* checkRateLimit(keyOption.value, policy).pipe(

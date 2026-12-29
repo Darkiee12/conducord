@@ -1,9 +1,9 @@
 ---
 title: Cache (Memory & Redis)
-description: Schema-validated read-through and read-write caching with tag invalidation and Memory or Redis drivers via conducord/cache.
+description: Schema-validated read-through and read-write caching with tag-epoch fencing, singleflight coalescing, SWR, circuit breaking, and Memory or Redis drivers via conducord/cache.
 ---
 
-`conducord/cache` provides typed, Effect `Schema`-validated caching with automatic tag-based invalidation, fail-open resilience, and pluggable Memory or Redis backends.
+`conducord/cache` provides typed, Effect `Schema`-validated caching with automatic tag-based invalidation, tag-epoch read fencing, monotonic version checks, singleflight request coalescing, stale-while-revalidate (SWR), circuit breaking, and pluggable Memory or Redis backends.
 
 ## Registering `CachePlugin`
 
@@ -28,9 +28,9 @@ const app = Conducord.make({
 });
 ```
 
-### Redis Driver
+### Redis Driver (`ioredis` & Upstash Ready)
 
-`CacheDriver.redis` accepts any Redis client matching `RedisCacheClient` (`get`, `set`, `del`, and optional `mget` / `incr`), such as `ioredis` or Upstash Redis. When `incr` is provided, tag invalidation uses atomic `INCR` tag-epoch counters:
+`CacheDriver.redis` accepts any Redis client matching `RedisCacheClient` (`get`, `set`, `del`, and optional `mget`, `incr`, and `eval`). Because `RedisCacheClient.eval` accepts `Promise<unknown>` (decoded internally with Effect `Schema`) and preserves `this`-binding on optional methods, you can pass an `ioredis` instance directly with zero adapter boilerplate:
 
 ```ts
 import Redis from "ioredis";
@@ -45,95 +45,132 @@ const cachePlugin = CachePlugin.make({
 });
 ```
 
+- When `incr` is provided, tag invalidation uses atomic `INCR` tag-epoch counters.
+- When `eval` is provided, `fenceWrites` and `compareVersion` run atomically via server-side Lua scripts.
+
 ## Defining Read & Read-Write Caches
 
-### `Cache.read`
+### `Cache.read` & Dynamic Per-Value TTL
 
-Define a read-through cache with a key builder, Effect `Schema`, optional `ttl` (`Duration.Input`), optional `version`, and invalidation `tags`:
+Define a read-through cache with a key builder, Effect `Schema`, optional `ttl` (`Duration.Input` or `(value: A) => Duration.Input`), optional `version`, and invalidation `tags`.
+
+Dynamic per-value TTL is useful when negative verdicts (for example, suspended or unapproved entities) should expire sooner than positive records, or when adding jitter to avoid synchronized expiry:
 
 ```ts
-import { Effect, Schema } from "effect";
+import { Duration, Effect, Schema } from "effect";
 import { Cache } from "conducord/cache";
 
-const GuildConfigSchema = Schema.Struct({
+const GuildFlagsSchema = Schema.Struct({
   guildId: Schema.String,
-  welcomeChannelId: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["approved", "suspended", "not_approved"]),
+  features: Schema.Array(Schema.String),
 });
 
-export const guildConfigCache = Cache.read({
-  name: "guild-config",
+export const guildFlagsCache = Cache.read({
+  name: "guild-flags",
   version: "v1",
   key: (guildId: string) => guildId,
-  schema: GuildConfigSchema,
-  ttl: "5 minutes",
+  schema: GuildFlagsSchema,
+  ttl: (flags) => {
+    const jitterMs = Math.floor(Math.random() * 5_000);
+
+    return flags.status === "approved"
+      ? Duration.millis(5 * 60_000 + jitterMs)
+      : Duration.millis(30_000 + jitterMs);
+  },
   tags: (guildId) => [`guild:${guildId}`],
-  read: (guildId) =>
-    Effect.succeed({
-      guildId,
-      welcomeChannelId: null,
-    }),
+  fenceWrites: true,
+  read: (guildId) => loadGuildFlagsFromDb(guildId),
 });
 ```
 
 ### `Cache.readWrite`
 
-Use `Cache.readWrite` when mutations should automatically invalidate associated tags:
+Use `Cache.readWrite` when mutations should automatically invalidate associated tags and cancel any racing in-flight loads or SWR background refreshes for those tags:
 
 ```ts
 export const guildSettingsCache = Cache.readWrite({
   name: "guild-settings",
   key: (guildId: string) => guildId,
-  schema: GuildConfigSchema,
+  schema: GuildFlagsSchema,
   ttl: "10 minutes",
   tags: (guildId) => [`guild:${guildId}`],
-  read: (guildId) => loadGuildConfig(guildId),
-  mutate: (input: { guildId: string; welcomeChannelId: string | null }) =>
-    saveGuildConfig(input),
+  read: (guildId) => loadGuildFlagsFromDb(guildId),
+  mutate: (input: { guildId: string; status: "approved" | "suspended" | "not_approved" }) =>
+    saveGuildFlagsToDb(input),
   mutationTags: (input) => [`guild:${input.guildId}`],
 });
 ```
 
-### Using a Cache in Handlers
+### Read, Inspect, Refresh & Invalidate Primitives
 
-Call `.get(input)`, `.mutate(input)`, and `.invalidate(input)` inside any Effect with `CacheStore` in context:
-
-```ts
-const config = yield* guildConfigCache.get(guildId);
-const updated = yield* guildSettingsCache.mutate({
-  guildId,
-  welcomeChannelId: "123456789012345678",
-});
-yield* guildConfigCache.invalidate(guildId);
-```
-
-### Manual Tag Invalidation
-
-Invalidate one or more tags anywhere `CacheStore` is in context:
+Every `ReadCache` exposes `get`, `getWithMeta`, `peek`, `refresh`, and `invalidate` (plus `mutate` on `ReadWriteCache`):
 
 ```ts
+import { Effect, Option } from "effect";
 import { Cache } from "conducord/cache";
 
-yield* Cache.invalidateTag(`guild:${guildId}`);
-yield* Cache.invalidateTags([`guild:${guildId}`, "global:stats"]);
+const program = Effect.gen(function* () {
+  // Standard read-through (returns value A directly)
+  const flags = yield* guildFlagsCache.get(guildId);
+
+  // Inspect cache provenance ("hit" | "stale-hit" | "miss")
+  const lookup = yield* guildFlagsCache.getWithMeta(guildId);
+  // lookup: { value, source, stale, fromCache }
+
+  // Check cache without triggering the read loader on miss
+  const cachedOnly = yield* guildFlagsCache.peek(guildId);
+  if (Option.isSome(cachedOnly)) {
+    yield* Effect.logDebug(`Warm entry for ${guildId}`);
+  }
+
+  // Bypass cache read, cancel stale in-flight write-backs, fetch live, and write through
+  const fresh = yield* guildFlagsCache.refresh(guildId);
+
+  // Key and tag invalidation
+  yield* guildFlagsCache.invalidate(guildId);
+  yield* Cache.invalidateTag(`guild:${guildId}`);
+  yield* Cache.invalidateTags([`guild:${guildId}`, "global:stats"]);
+
+  return { flags, lookup, fresh };
+});
 ```
 
 ## Fail-Open vs Strict Mode
 
 `Cache.read` and `Cache.readWrite` are fail-open by default: `CacheStoreError` and decode mismatches log warnings and fall back to `read(input)` so a Redis outage never breaks your bot. Use `Cache.readStrict` or `Cache.readWriteStrict` when you want `CacheStoreError` and `CacheCodecError` surfaced in the Effect error channel.
 
-## Singleflight, SWR & Stale-on-Error
+## Concurrency Fencing (`fenceWrites` & `compareVersion`)
 
-Enable request coalescing, stale-while-revalidate, decode-error handling, and circuit breaking directly on your cache definitions and drivers:
+### Tag-Epoch Read Fencing (`fenceWrites: true`)
+
+When a slow DB read races with a concurrent `Cache.invalidateTag(...)` or `mutate(...)`, a naive write-back can repopulate Redis with stale data. Setting `fenceWrites: true` captures the entry's tag epochs *before* running `read(input)` and performs an atomic compare-and-set on write-back: if any tag epoch changed mid-flight, the stale cache write is silently dropped while the racing caller still receives its loaded value.
+
+### Monotonic Version Fencing (`compareVersion`)
+
+When upstream records carry a monotonic timestamp or revision number, pass `compareVersion: (value) => number` so concurrent writes use atomic `setIfNewer` semantics (via Lua `EVAL` on Redis) and an older payload can never overwrite a newer cached version:
 
 ```ts
-import { Duration } from "effect";
-import { Cache, CacheDriver } from "conducord/cache";
-
-const resilientDriver = CacheDriver.withCircuitBreaker(CacheDriver.redis(redisClient), {
-  failureThreshold: 5,
-  cooldown: Duration.seconds(30),
-  halfOpenMaxProbes: 1,
+const playerProfileCache = Cache.read({
+  name: "player-profile",
+  key: (tag: string) => tag,
+  schema: PlayerProfileSchema,
+  ttl: "2 minutes",
+  staleTtl: "10 minutes",
+  staleStrategy: "swr",
+  coalesce: true,
+  compareVersion: (profile) => profile.fetchedAtMs,
+  read: (tag) => fetchPlayerFromUpstream(tag),
 });
+```
+
+## Singleflight, SWR, `serveStaleOnError` & `onDecodeError`
+
+Enable request coalescing, stale-while-revalidate, upstream outage fallback, and corrupt-entry handling directly on your cache definitions:
+
+```ts
+import { Duration, Effect } from "effect";
+import { Cache } from "conducord/cache";
 
 const profileCache = Cache.read({
   name: "profile",
@@ -144,7 +181,150 @@ const profileCache = Cache.read({
   staleStrategy: "swr", // or "revalidate-on-stale"
   coalesce: true,
   serveStaleOnError: (err) => err._tag === "UpstreamTimeoutError",
-  onDecodeError: "evict-and-reload", // or "fail" | (err) => Effect<void>
+  onDecodeError: (codecErr) =>
+    Effect.logWarning(`Evicting corrupt entry ${codecErr.key}: ${codecErr.reason}`),
   read: fetchProfile,
 });
 ```
+
+- `coalesce: true` deduplicates concurrent cache misses for the same key into one leader fiber; if a follower interrupts, the leader keeps running, and if all waiters interrupt, the leader cancels cleanly.
+- `onDecodeError` accepts `"evict-and-reload"` (default), `"fail"` (surfaces `CacheCodecError`), or `(error: CacheCodecError) => Effect<void>` (runs your hook, then evicts and reloads).
+
+## Circuit Breaker & Observability (`CacheCircuitState`)
+
+Wrap any `CacheStore` driver layer with `CacheDriver.withCircuitBreaker` to fail fast during Redis outages, probe recovery with bounded half-open concurrency, and observe transitions through `CacheCircuitState` (`Closed | Open { retryAfterMs } | HalfOpen { inFlightProbes }`):
+
+```ts
+import { Duration, Effect } from "effect";
+import { Cache, CacheCircuitState, CacheDriver } from "conducord/cache";
+
+const formatCircuitState = (state: CacheCircuitState): string =>
+  CacheCircuitState.$match(state, {
+    Closed: () => "closed",
+    Open: ({ retryAfterMs }) => `open (retry in ${String(retryAfterMs)}ms)`,
+    HalfOpen: ({ inFlightProbes }) => `half-open (${String(inFlightProbes)} probes)`,
+  });
+
+const resilientDriver = CacheDriver.withCircuitBreaker(
+  CacheDriver.redis(redis, { keyPrefix: "genesis:v1" }),
+  {
+    failureThreshold: 5,
+    cooldown: Duration.seconds(30),
+    halfOpenMaxProbes: 1,
+    onStateChange: ({ from, to }) =>
+      Effect.logWarning(
+        `Cache breaker transitioned ${formatCircuitState(from)} -> ${formatCircuitState(to)}`,
+      ),
+    onFastFail: ({ operation, state }) =>
+      Effect.logDebug(`Fast-failed ${operation} while circuit is ${formatCircuitState(state)}`),
+  },
+);
+
+const checkHealth = Effect.gen(function* () {
+  const state = yield* Cache.circuitState;
+  const open = yield* Cache.isCircuitOpen;
+
+  const summary = CacheCircuitState.$match(state, {
+    Closed: () => "healthy",
+    Open: ({ retryAfterMs }) => `open (retry in ${String(retryAfterMs)}ms)`,
+    HalfOpen: ({ inFlightProbes }) => `half-open (${String(inFlightProbes)} probes)`,
+  });
+
+  return { open, summary };
+});
+```
+
+- Once `cooldown` elapses, `Cache.circuitState` transitions to `HalfOpen({ inFlightProbes: 0 })` (not `Closed`) until a probe actually succeeds.
+- `Cache.isCircuitOpen` returns `true` for both `Open` and `HalfOpen`, eliminating any false-green window while the breaker is recovering.
+
+## Multiple `CacheStore` Instances in One App
+
+When one application needs two differently configured `CacheStore` layers — for example, a circuit-broken `genesis:v1` store for core database flags and a separate `brawl:v1` store without a breaker for upstream API responses — both layers provide the same `CacheStore` service tag.
+
+Isolate each store cleanly by providing its layer directly into a dedicated Effect service via `Layer.provide`:
+
+```ts
+import { Context, Duration, Effect, Layer, Schema } from "effect";
+import Redis from "ioredis";
+import { Cache, CacheDriver, CacheStore } from "conducord/cache";
+
+const redis = new Redis(process.env.REDIS_URL);
+
+const GenesisStoreLayer = CacheDriver.withCircuitBreaker(
+  CacheDriver.redis(redis, { keyPrefix: "genesis:v1" }),
+  { failureThreshold: 5, cooldown: Duration.seconds(30) },
+);
+
+const BrawlStoreLayer = CacheDriver.redis(redis, {
+  keyPrefix: "brawl:v1",
+});
+
+const guildFlagsCache = Cache.read({
+  name: "guild-flags",
+  key: (guildId: string) => guildId,
+  schema: GuildFlagsSchema,
+  ttl: "5 minutes",
+  tags: (guildId) => [`guild:${guildId}`],
+  fenceWrites: true,
+  read: (guildId) => loadGuildFlagsFromDb(guildId),
+});
+
+const brawlPlayerCache = Cache.read({
+  name: "brawl-player",
+  key: (tag: string) => tag,
+  schema: PlayerProfileSchema,
+  ttl: "2 minutes",
+  staleTtl: "10 minutes",
+  staleStrategy: "swr",
+  coalesce: true,
+  read: (tag) => fetchPlayerFromUpstream(tag),
+});
+
+export class GenesisCache extends Context.Service<
+  GenesisCache,
+  {
+    readonly getGuildFlags: (guildId: string) => Effect.Effect<GuildFlags>;
+    readonly invalidateGuild: (guildId: string) => Effect.Effect<void>;
+    readonly isCircuitOpen: Effect.Effect<boolean>;
+  }
+>()("app/GenesisCache") {}
+
+export class BrawlGatewayCache extends Context.Service<
+  BrawlGatewayCache,
+  {
+    readonly getPlayer: (tag: string) => Effect.Effect<PlayerProfile>;
+    readonly refreshPlayer: (tag: string) => Effect.Effect<PlayerProfile>;
+  }
+>()("app/BrawlGatewayCache") {}
+
+export const GenesisCacheLive = Layer.effect(
+  GenesisCache,
+  Effect.gen(function* () {
+    const store = yield* CacheStore;
+
+    return {
+      getGuildFlags: (guildId) =>
+        guildFlagsCache.get(guildId).pipe(Effect.provideService(CacheStore, store)),
+      invalidateGuild: (guildId) =>
+        Cache.invalidateTag(`guild:${guildId}`).pipe(Effect.provideService(CacheStore, store)),
+      isCircuitOpen: Cache.isCircuitOpen.pipe(Effect.provideService(CacheStore, store)),
+    };
+  }),
+).pipe(Layer.provide(GenesisStoreLayer));
+
+export const BrawlGatewayCacheLive = Layer.effect(
+  BrawlGatewayCache,
+  Effect.gen(function* () {
+    const store = yield* CacheStore;
+
+    return {
+      getPlayer: (tag) =>
+        brawlPlayerCache.get(tag).pipe(Effect.provideService(CacheStore, store)),
+      refreshPlayer: (tag) =>
+        brawlPlayerCache.refresh(tag).pipe(Effect.provideService(CacheStore, store)),
+    };
+  }),
+).pipe(Layer.provide(BrawlStoreLayer));
+```
+
+Because `Layer.provide` scopes each `CacheStore` strictly to its owning service, `GenesisCacheLive` and `BrawlGatewayCacheLive` compose side-by-side in `appLayer` with zero tag collisions and independent circuit-breaker states.

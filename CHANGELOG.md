@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Production Plugin Upgrades (`conducord/cache`, `conducord/rate-limit`, `conducord/analytics`, `conducord/http`, `conducord/client/effect`)**:
+  - **`conducord/cache`**: Added singleflight coalescing (`coalesce`), SWR & `revalidate-on-stale` with `serveStaleOnError`, `onDecodeError` policies, `getWithMeta`, `peek`, `refresh`, dynamic per-value `ttl`, tag-epoch read fencing (`fenceWrites`), monotonic version fencing (`compareVersion` / `setIfNewer`), `CacheDriver.withCircuitBreaker` with `CacheCircuitState` ADT (`Closed | Open | HalfOpen`), `Cache.circuitState`, `Cache.isCircuitOpen` (covering `HalfOpen`), `onStateChange` / `onFastFail` hooks, and direct `ioredis` `Promise<unknown>` `eval` + `this`-binding support.
+  - **`conducord/rate-limit`**: Added `resolvePolicy` on `RateLimit.guard`, two-phase `refundOn` across `Immediate` and `Defer*` lifecycles, per-bucket `RateLimitConsumeMode` (`"counter" | "refundable"`) on a shared `RateLimitStore`, ergonomic `RateLimit.refund` / `RateLimit.purgePrefix` / `RateLimit.peek` / `RateLimit.reset` helpers, `TYPE`-safe Redis refund/peek Lua scripts, and direct `ioredis` `Promise<unknown>` `eval` support.
+  - **`conducord/analytics`**: Added `AnalyticsHmacKeyRing` versioned key rotation, Effect-only `AnalyticsFilter<FilterR>`, and `Analytics.purgeSubject` for DSAR subject erasure.
+  - **`conducord/http` & `conducord/client/effect`**: Added `HttpEdge.fromRuntime` (reusing an existing `ManagedRuntime`), segment-boundary `basePath` stripping, and edge/browser-safe `EffectClient` with fiber interruption wired to `AbortSignal`.
 - **Treegen Plugins & `conducord/config`**:
   - Added `conducord/config` subpath (`defineConfig`, `defineCodegenPlugin`, `isCodegenPlugin`, `loadProjectConfig`, `ConfigLoadError`) with `CodegenPluginTypeId` Symbol branding for `conducord.config.{ts,mts,mjs,js}` (`routes`, `out`, `entry`, `target`, `syncGuild`, `codegen.plugins`) and `--config` CLI support.
   - Added `CodegenPlugin` host hooks (`claimDirectory`, `emitBotContributions`) in `conducord generate` / `conducord dev`, enforcing depth-2/3 claims, 1:1 claim-to-contribution bijection, collision-free import merging, and atomic temp-file manifest writes.

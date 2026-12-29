@@ -25,11 +25,19 @@ import type { GuardError } from "#errors";
 import { checkRateLimit, createHttpRateLimitMiddleware, formatRateLimitHeaders } from "./http.ts";
 import { RateLimitKey } from "./key.ts";
 import { RateLimitPolicyEvaluator } from "./policy.ts";
-import { RateLimitStore, type RateLimitStoreService } from "./store.ts";
+import {
+  RateLimitStore,
+  peekRateLimit,
+  purgeRateLimitPrefix,
+  refundRateLimit,
+  resetRateLimit,
+  type RateLimitStoreService,
+} from "./store.ts";
 import {
   RateLimitDecision,
   RateLimitResult,
   type RateLimitBypassConfig,
+  type RateLimitConsumeOptions,
   type RateLimitDeniedContext,
   type RateLimitPolicy,
   type RateLimitRouteRule,
@@ -237,6 +245,10 @@ const buildPreAckMiddleware = <PolicyE = never, PolicyR = never, BypassE = never
   const targets = options.targets ?? defaultTargets;
   const onStoreError = options.onStoreError ?? "fail-open";
   const keyPrefix = options.keyPrefix ?? defaultKeyPrefix;
+
+  const consumeOptions: RateLimitConsumeOptions =
+    leaseId !== undefined ? { mode: "refundable" } : { mode: "counter" };
+
   let warnedMissingLeaseToken = false;
 
   return {
@@ -297,38 +309,47 @@ const buildPreAckMiddleware = <PolicyE = never, PolicyR = never, BypassE = never
         const bucket = policy.bucket ?? invocation.routeKey;
         const store = yield* RateLimitStore;
 
-        const consumeOutcome = yield* store.consume(key, budget.limit, budget.windowMs).pipe(
-          Effect.asSome,
-          Effect.catchTag("RateLimitStoreError", (storeError) =>
-            Match.value(onStoreError).pipe(
-              Match.when("fail-open", () =>
-                Effect.logWarning("Rate limit store error; failing open", storeError.reason).pipe(
-                  Effect.annotateLogs({
-                    operation: storeError.operation,
-                    rate_limit_key: storeError.key,
-                  }),
-                  Effect.andThen(
-                    emitDiscordRateLimitTelemetry(invocation, bucket, "fail-open", Option.none()),
+        const consumeOutcome = yield* store
+          .consume(key, budget.limit, budget.windowMs, consumeOptions)
+          .pipe(
+            Effect.asSome,
+            Effect.catchTag("RateLimitStoreError", (storeError) =>
+              Match.value(onStoreError).pipe(
+                Match.when("fail-open", () =>
+                  Effect.logWarning("Rate limit store error; failing open", storeError.reason).pipe(
+                    Effect.annotateLogs({
+                      operation: storeError.operation,
+                      rate_limit_key: storeError.key,
+                    }),
+                    Effect.andThen(
+                      emitDiscordRateLimitTelemetry(invocation, bucket, "fail-open", Option.none()),
+                    ),
+                    Effect.as(Option.none<RateLimitResult>()),
                   ),
-                  Effect.as(Option.none<RateLimitResult>()),
                 ),
-              ),
-              Match.when("fail-closed", () =>
-                Effect.logError("Rate limit store error; failing closed", storeError.reason).pipe(
-                  Effect.annotateLogs({
-                    operation: storeError.operation,
-                    rate_limit_key: storeError.key,
-                  }),
-                  Effect.andThen(
-                    emitDiscordRateLimitTelemetry(invocation, bucket, "fail-closed", Option.none()),
+                Match.when("fail-closed", () =>
+                  Effect.logError("Rate limit store error; failing closed", storeError.reason).pipe(
+                    Effect.annotateLogs({
+                      operation: storeError.operation,
+                      rate_limit_key: storeError.key,
+                    }),
+                    Effect.andThen(
+                      emitDiscordRateLimitTelemetry(
+                        invocation,
+                        bucket,
+                        "fail-closed",
+                        Option.none(),
+                      ),
+                    ),
+                    Effect.andThen(
+                      Guards.deny("RATE_LIMIT_UNAVAILABLE", STORE_UNAVAILABLE_MESSAGE),
+                    ),
                   ),
-                  Effect.andThen(Guards.deny("RATE_LIMIT_UNAVAILABLE", STORE_UNAVAILABLE_MESSAGE)),
                 ),
+                Match.exhaustive,
               ),
-              Match.exhaustive,
             ),
-          ),
-        );
+          );
 
         if (Option.isNone(consumeOutcome)) {
           return yield* next;
@@ -351,7 +372,7 @@ const buildPreAckMiddleware = <PolicyE = never, PolicyR = never, BypassE = never
                 if (!warnedMissingLeaseToken) {
                   warnedMissingLeaseToken = true;
                   yield* Effect.logWarning(
-                    "Rate limit refundOn configured, but store did not return a leaseToken; enable enableRefunds on RateLimitStore",
+                    "Rate limit refundOn configured, but store did not return a leaseToken; ensure the RateLimitStore supports refundable mode",
                   ).pipe(Effect.annotateLogs({ rate_limit_key: key }));
                 }
 
@@ -671,6 +692,10 @@ export const RateLimit = {
   guard: createRouteGuard,
   middleware: createRateLimitMiddleware,
   check: checkRateLimit,
+  peek: peekRateLimit,
+  reset: resetRateLimit,
+  refund: refundRateLimit,
+  purgePrefix: purgeRateLimitPrefix,
   headers: formatRateLimitHeaders,
   httpMiddleware: createHttpRateLimitMiddleware,
 } as const;

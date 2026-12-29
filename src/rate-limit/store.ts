@@ -12,7 +12,18 @@ import {
   type Scope,
 } from "effect";
 import { RateLimitStoreError, type RateLimitStoreOperation } from "./errors.ts";
-import { RateLimitResult } from "./types.ts";
+import type {
+  RedisRateLimitClient,
+  RedisRateLimitEvalReply,
+  RedisRateLimitReply,
+} from "./redis-client.ts";
+import {
+  RateLimitResult,
+  type RateLimitConsumeMode,
+  type RateLimitConsumeOptions,
+} from "./types.ts";
+
+export type { RedisRateLimitClient, RedisRateLimitEvalReply, RedisRateLimitReply };
 
 const DEFAULT_MAX_CAPACITY = 10_000;
 
@@ -55,6 +66,9 @@ const REDIS_HASH_CONSUME_LUA =
   "return {1, next, ttl}";
 
 const REDIS_HASH_REFUND_LUA =
+  "if redis.call('TYPE', KEYS[1]).ok ~= 'hash' then\n" +
+  "  return 0\n" +
+  "end\n" +
   "local removed = redis.call('HDEL', KEYS[1], 't:' .. ARGV[1])\n" +
   "if removed == 0 then\n" +
   "  return 0\n" +
@@ -66,7 +80,15 @@ const REDIS_HASH_REFUND_LUA =
   "return 1";
 
 const REDIS_HASH_PEEK_LUA =
-  "local raw = redis.call('HGET', KEYS[1], 'c')\n" +
+  "local keyType = redis.call('TYPE', KEYS[1]).ok\n" +
+  "local raw = nil\n" +
+  "if keyType == 'hash' then\n" +
+  "  raw = redis.call('HGET', KEYS[1], 'c')\n" +
+  "elseif keyType == 'string' then\n" +
+  "  raw = redis.call('GET', KEYS[1])\n" +
+  "else\n" +
+  "  return {0, -2}\n" +
+  "end\n" +
   "if not raw then\n" +
   "  return {0, -2}\n" +
   "end\n" +
@@ -116,29 +138,6 @@ export interface MemoryRateLimitStoreOptions {
   readonly enableRefunds?: boolean;
 }
 
-export type RedisRateLimitReply = string | number | boolean | null | void;
-
-export type RedisRateLimitEvalReply = RedisRateLimitReply | ReadonlyArray<RedisRateLimitReply>;
-
-export interface RedisRateLimitClient {
-  readonly incr: (key: string) => Promise<number>;
-  readonly pexpire: (key: string, milliseconds: number) => Promise<RedisRateLimitReply>;
-  readonly pttl: (key: string) => Promise<number>;
-  readonly get: (key: string) => Promise<string | number | null>;
-  readonly del: (key: string) => Promise<RedisRateLimitReply>;
-  readonly eval?: (
-    script: string,
-    numKeys: number,
-    ...args: ReadonlyArray<string>
-  ) => Promise<RedisRateLimitEvalReply>;
-  readonly scan?: (
-    cursor: string,
-    match: string,
-    count?: number,
-  ) => Promise<readonly [nextCursor: string, keys: ReadonlyArray<string>]>;
-  readonly unlink?: (...keys: ReadonlyArray<string>) => Promise<RedisRateLimitReply>;
-}
-
 export interface RedisRateLimitStoreOptions {
   readonly keyPrefix?: string;
   readonly enableRefunds?: boolean;
@@ -149,10 +148,12 @@ export interface RateLimitStoreService {
     key: string,
     limit: number,
     windowMs: number,
+    options?: RateLimitConsumeOptions,
   ) => Effect.Effect<RateLimitResult, RateLimitStoreError>;
   readonly peek: (
     key: string,
     limit: number,
+    options?: RateLimitConsumeOptions,
   ) => Effect.Effect<RateLimitResult, RateLimitStoreError>;
   readonly reset: (key: string) => Effect.Effect<void, RateLimitStoreError>;
   readonly refund?: (
@@ -260,7 +261,10 @@ const buildRedisStore = (
 ): Effect.Effect<RateLimitStoreService> =>
   Effect.sync(() => {
     const keyPrefix = options?.keyPrefix ?? DEFAULT_REDIS_KEY_PREFIX;
-    const enableRefunds = options?.enableRefunds === true;
+
+    const defaultMode: RateLimitConsumeMode =
+      options?.enableRefunds === true ? "refundable" : "counter";
+
     const evalFnOption = Option.fromUndefinedOr(client.eval);
     const scanFnOption = Option.fromUndefinedOr(client.scan);
     const unlinkFnOption = Option.fromUndefinedOr(client.unlink);
@@ -269,6 +273,7 @@ const buildRedisStore = (
       key: string,
       rawLimit: number,
       windowMs: number,
+      consumeOptions?: RateLimitConsumeOptions,
     ): Effect.Effect<RateLimitResult, RateLimitStoreError> =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -293,13 +298,14 @@ const buildRedisStore = (
         }
 
         const fullKey = formatRedisKey(keyPrefix, key);
+        const mode: RateLimitConsumeMode = consumeOptions?.mode ?? defaultMode;
 
-        if (enableRefunds) {
+        if (mode === "refundable") {
           if (Option.isNone(evalFnOption)) {
             return yield* new RateLimitStoreError({
               operation: "consume",
               key,
-              reason: "Redis client must implement eval when enableRefunds is true.",
+              reason: "Redis client must implement eval for refundable rate limit buckets.",
             });
           }
 
@@ -417,9 +423,43 @@ const buildRedisStore = (
         });
       });
 
+    const toPeekResult = (
+      now: number,
+      limit: number,
+      count: number,
+      rawTtl: number,
+    ): RateLimitResult => {
+      if (!Number.isFinite(count) || count <= 0 || rawTtl === -2 || rawTtl === 0) {
+        return RateLimitResult.Allowed({
+          limit,
+          remaining: limit,
+          resetAtMs: now,
+        });
+      }
+
+      const ttlMs = rawTtl > 0 ? rawTtl : 0;
+      const resetAtMs = now + ttlMs;
+
+      if (count >= limit) {
+        return RateLimitResult.Limited({
+          limit,
+          remaining: 0,
+          retryAfterMs: Math.max(1, ttlMs),
+          resetAtMs,
+        });
+      }
+
+      return RateLimitResult.Allowed({
+        limit,
+        remaining: limit - count,
+        resetAtMs,
+      });
+    };
+
     const peek = (
       key: string,
       rawLimit: number,
+      peekOptions?: RateLimitConsumeOptions,
     ): Effect.Effect<RateLimitResult, RateLimitStoreError> =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
@@ -443,13 +483,14 @@ const buildRedisStore = (
         }
 
         const fullKey = formatRedisKey(keyPrefix, key);
+        const mode: RateLimitConsumeMode = peekOptions?.mode ?? defaultMode;
 
-        if (enableRefunds) {
+        if (mode === "refundable") {
           if (Option.isNone(evalFnOption)) {
             return yield* new RateLimitStoreError({
               operation: "peek",
               key,
-              reason: "Redis client must implement eval when enableRefunds is true.",
+              reason: "Redis client must implement eval for refundable rate limit buckets.",
             });
           }
 
@@ -469,33 +510,7 @@ const buildRedisStore = (
             });
           }
 
-          const [count, rawTtl] = parsed.value;
-
-          if (!Number.isFinite(count) || count <= 0 || rawTtl === -2 || rawTtl === 0) {
-            return RateLimitResult.Allowed({
-              limit,
-              remaining: limit,
-              resetAtMs: now,
-            });
-          }
-
-          const ttlMs = rawTtl > 0 ? rawTtl : 0;
-          const resetAtMs = now + ttlMs;
-
-          if (count >= limit) {
-            return RateLimitResult.Limited({
-              limit,
-              remaining: 0,
-              retryAfterMs: Math.max(1, ttlMs),
-              resetAtMs,
-            });
-          }
-
-          return RateLimitResult.Allowed({
-            limit,
-            remaining: limit - count,
-            resetAtMs,
-          });
+          return toPeekResult(now, limit, parsed.value[0], parsed.value[1]);
         }
 
         const rawValue = yield* runRedis("peek", key, () => client.get(fullKey));
@@ -519,34 +534,9 @@ const buildRedisStore = (
           });
         }
 
-        const count = countOption.value;
         const rawTtl = yield* runRedis("peek", key, () => client.pttl(fullKey));
 
-        if (rawTtl === -2 || rawTtl === 0) {
-          return RateLimitResult.Allowed({
-            limit,
-            remaining: limit,
-            resetAtMs: now,
-          });
-        }
-
-        const ttlMs = rawTtl > 0 ? rawTtl : 0;
-        const resetAtMs = now + ttlMs;
-
-        if (count >= limit) {
-          return RateLimitResult.Limited({
-            limit,
-            remaining: 0,
-            retryAfterMs: Math.max(1, ttlMs),
-            resetAtMs,
-          });
-        }
-
-        return RateLimitResult.Allowed({
-          limit,
-          remaining: limit - count,
-          resetAtMs,
-        });
+        return toPeekResult(now, limit, countOption.value, rawTtl);
       });
 
     const reset = (key: string): Effect.Effect<void, RateLimitStoreError> =>
@@ -554,19 +544,11 @@ const buildRedisStore = (
 
     const refund = (key: string, leaseToken: string): Effect.Effect<boolean, RateLimitStoreError> =>
       Effect.gen(function* () {
-        if (!enableRefunds) {
-          return yield* new RateLimitStoreError({
-            operation: "refund",
-            key,
-            reason: "Refunds are not enabled on this RedisRateLimitStore.",
-          });
-        }
-
         if (Option.isNone(evalFnOption)) {
           return yield* new RateLimitStoreError({
             operation: "refund",
             key,
-            reason: "Redis client must implement eval when enableRefunds is true.",
+            reason: "Redis client must implement eval for refundable rate limit buckets.",
           });
         }
 
@@ -688,7 +670,10 @@ const buildMemoryStore = (
 ): Effect.Effect<RateLimitStoreService, never, Scope.Scope> =>
   Effect.gen(function* () {
     const maxCapacity = normalizeCapacity(options?.maxCapacity);
-    const enableRefunds = options?.enableRefunds === true;
+
+    const defaultMode: RateLimitConsumeMode =
+      options?.enableRefunds === true ? "refundable" : "counter";
+
     const entries = new Map<string, FixedWindowEntry>();
 
     const sweep = Effect.map(Clock.currentTimeMillis, (now) => {
@@ -716,6 +701,7 @@ const buildMemoryStore = (
       key: string,
       rawLimit: number,
       windowMs: number,
+      consumeOptions?: RateLimitConsumeOptions,
     ): Effect.Effect<RateLimitResult> =>
       Effect.map(Clock.currentTimeMillis, (now): RateLimitResult => {
         if (!Number.isFinite(rawLimit) || !Number.isFinite(windowMs)) {
@@ -736,6 +722,7 @@ const buildMemoryStore = (
           });
         }
 
+        const trackLease = (consumeOptions?.mode ?? defaultMode) === "refundable";
         const existing = Option.fromUndefinedOr(entries.get(key));
 
         if (Option.isSome(existing) && existing.value.resetAtMs > now) {
@@ -751,7 +738,7 @@ const buildMemoryStore = (
           const nextCount = existing.value.count + 1;
           existing.value.count = nextCount;
 
-          if (enableRefunds) {
+          if (trackLease) {
             const leaseToken = mintLeaseToken();
 
             if (existing.value.tokens === undefined) {
@@ -776,7 +763,7 @@ const buildMemoryStore = (
         }
 
         const resetAtMs = now + windowMs;
-        const leaseToken = enableRefunds ? mintLeaseToken() : undefined;
+        const leaseToken = trackLease ? mintLeaseToken() : undefined;
 
         if (Option.isSome(existing)) {
           existing.value.count = 1;
@@ -817,7 +804,11 @@ const buildMemoryStore = (
         });
       });
 
-    const peek = (key: string, rawLimit: number): Effect.Effect<RateLimitResult> =>
+    const peek = (
+      key: string,
+      rawLimit: number,
+      _peekOptions?: RateLimitConsumeOptions,
+    ): Effect.Effect<RateLimitResult> =>
       Effect.map(Clock.currentTimeMillis, (now): RateLimitResult => {
         if (!Number.isFinite(rawLimit)) {
           return RateLimitResult.Allowed({
@@ -929,3 +920,52 @@ export class RateLimitStore extends Context.Service<RateLimitStore, RateLimitSto
     options?: RedisRateLimitStoreOptions,
   ): Layer.Layer<RateLimitStore> => Layer.effect(RateLimitStore, buildRedisStore(client, options));
 }
+
+export const refundRateLimit = (
+  key: string,
+  leaseToken: string,
+): Effect.Effect<boolean, RateLimitStoreError, RateLimitStore> =>
+  Effect.gen(function* () {
+    const store = yield* RateLimitStore;
+    const refundFn = Option.fromUndefinedOr(store.refund);
+
+    if (Option.isNone(refundFn)) {
+      return yield* new RateLimitStoreError({
+        operation: "refund",
+        key,
+        reason: "RateLimitStore does not implement refund.",
+      });
+    }
+
+    return yield* refundFn.value(key, leaseToken);
+  });
+
+export const purgeRateLimitPrefix = (
+  prefix: string,
+): Effect.Effect<number, RateLimitStoreError, RateLimitStore> =>
+  Effect.gen(function* () {
+    const store = yield* RateLimitStore;
+    const purgeFn = Option.fromUndefinedOr(store.purgePrefix);
+
+    if (Option.isNone(purgeFn)) {
+      return yield* new RateLimitStoreError({
+        operation: "purgePrefix",
+        key: prefix,
+        reason: "RateLimitStore does not implement purgePrefix.",
+      });
+    }
+
+    return yield* purgeFn.value(prefix);
+  });
+
+export const peekRateLimit = (
+  key: string,
+  limit: number,
+  options?: RateLimitConsumeOptions,
+): Effect.Effect<RateLimitResult, RateLimitStoreError, RateLimitStore> =>
+  Effect.flatMap(RateLimitStore, (store) => store.peek(key, limit, options));
+
+export const resetRateLimit = (
+  key: string,
+): Effect.Effect<void, RateLimitStoreError, RateLimitStore> =>
+  Effect.flatMap(RateLimitStore, (store) => store.reset(key));

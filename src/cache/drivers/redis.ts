@@ -1,26 +1,9 @@
 import { Effect, Layer, Option, Predicate, Record as EffectRecord, Schema } from "effect";
 import { CacheStoreError, type CacheStoreOperation } from "#cache/errors";
 import { CacheStore, type CacheStoreService, deduplicateStrings } from "#cache/store";
+import type { RedisCacheClient, RedisCommandReply } from "./redis-client.ts";
 
-export type RedisCommandReply = string | number | boolean | null | void;
-
-export interface RedisCacheClient {
-  readonly get: (key: string) => Promise<string | null>;
-  readonly set: (
-    key: string,
-    value: string,
-    pxOption?: "PX",
-    ttlMs?: number,
-  ) => Promise<RedisCommandReply>;
-  readonly del: (...keys: ReadonlyArray<string>) => Promise<RedisCommandReply>;
-  readonly mget?: (...keys: ReadonlyArray<string>) => Promise<ReadonlyArray<string | null>>;
-  readonly incr?: (key: string) => Promise<number>;
-  readonly eval?: (
-    script: string,
-    numKeys: number,
-    ...args: ReadonlyArray<string | number>
-  ) => Promise<RedisCommandReply>;
-}
+export type { RedisCacheClient, RedisCommandReply };
 
 export interface RedisCacheDriverOptions {
   readonly keyPrefix?: string;
@@ -125,7 +108,7 @@ export const makeRedisCacheStore = (
           const redisTagKeys = uniqueTags.map((tag) => formatTagKey(keyPrefix, tag));
 
           const values = yield* runRedis(operation, Option.some(logicalKey), () =>
-            mget.value(...redisTagKeys),
+            mget.value.call(client, ...redisTagKeys),
           );
 
           return EffectRecord.fromEntries(
@@ -241,7 +224,8 @@ export const makeRedisCacheStore = (
               const expectedValues = expectedEntries.map(([, epoch]) => epoch);
 
               yield* runRedis("set", Option.some(key), () =>
-                evalFn.value(
+                evalFn.value.call(
+                  client,
                   REDIS_FENCED_SET_SCRIPT,
                   1 + tagKeys.length,
                   fullKey,
@@ -333,7 +317,8 @@ export const makeRedisCacheStore = (
           const expectedValues = expectedEntries.map(([, epoch]) => epoch);
 
           const rawReply = yield* runRedis("setIfNewer", Option.some(key), () =>
-            evalFn.value(
+            evalFn.value.call(
+              client,
               REDIS_SET_IF_NEWER_SCRIPT,
               1 + tagKeys.length,
               fullKey,
@@ -369,7 +354,9 @@ export const makeRedisCacheStore = (
           const incr = Option.fromUndefinedOr(client.incr);
 
           if (Option.isSome(incr)) {
-            yield* runRedis("invalidateTag", Option.some(tag), () => incr.value(tagKey));
+            yield* runRedis("invalidateTag", Option.some(tag), () =>
+              incr.value.call(client, tagKey),
+            );
 
             return;
           }

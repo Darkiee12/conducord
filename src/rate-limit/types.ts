@@ -27,6 +27,14 @@ export const RateLimitTarget = Schema.Literals(["commands", "all", "slash", "com
 
 export type RateLimitTarget = typeof RateLimitTarget.Type;
 
+export const RateLimitConsumeMode = Schema.Literals(["counter", "refundable"]);
+
+export type RateLimitConsumeMode = typeof RateLimitConsumeMode.Type;
+
+export interface RateLimitConsumeOptions {
+  readonly mode?: RateLimitConsumeMode;
+}
+
 export const HttpProxyTrust = Schema.Literals([
   "none",
   "cloudflare",

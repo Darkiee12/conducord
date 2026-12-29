@@ -140,6 +140,49 @@ export const app = Conducord.make({
 
 For calling your RPC endpoints from browsers or SSR loaders, see [`conducord/client`](../plugins/custom-plugins/#zero-dependency-browser--ssr-client-conducordclient) (`Client.make`, `Client.fromRequest`, `Client.withOptions`, and `ClientCallOptions`).
 
+### Mounting onto an Existing `ManagedRuntime` (`HttpEdge.fromRuntime`)
+
+When hosting Conducord RPC or raw HTTP routes inside an existing web framework (such as TanStack Start, Hono, or a custom Bun server) that already manages its own `ManagedRuntime`, use `HttpEdge.fromRuntime` to reuse that runtime without rebuilding `appLayer` or disposing the caller's runtime on `dispose()`. Pass `basePath` to strip a mount prefix cleanly on path-segment boundaries:
+
+```ts
+import { ManagedRuntime } from "effect";
+import { HttpEdge } from "conducord/http";
+import { RateLimit } from "conducord/rate-limit";
+
+const runtime = ManagedRuntime.make(AppServicesLive);
+
+const edge = HttpEdge.fromRuntime(builtApp, runtime, {
+  basePath: "/api/bot",
+  rpcPath: "/rpc",
+  middleware: RateLimit.httpMiddleware({
+    window: "1 minute",
+    limit: 60,
+    trustProxy: "cloudflare",
+  }),
+});
+
+export const handleRequest = (request: Request) => edge.fetch(request);
+```
+
+### Effect-Native RPC Client (`conducord/client/effect`)
+
+For Effect v4 callers (SSR loaders, services, or browser apps using Effect), `conducord/client/effect` wraps `conducord/client` in typed `Effect.Effect<Success, RpcClientFailure<Error>>` with automatic fiber interruption wired to `AbortController` / `AbortSignal` (edge-safe, zero `node:*`, zero `effecord`):
+
+```ts
+import { Effect } from "effect";
+import { EffectClient } from "conducord/client/effect";
+import type { ApiContract } from "./conducord.api.gen";
+
+const rpc = EffectClient.make<ApiContract>({
+  url: "https://bot.example.com/api/bot/rpc",
+  timeoutMs: 5_000,
+});
+
+// Interrupting this Effect fiber automatically aborts the underlying HTTP fetch:
+const fetchStats = (guildId: string) =>
+  rpc.getGuildStats({ guildId }).pipe(Effect.timeout("2 seconds"));
+```
+
 ## Compile-Time Runtime Safety
 
 Gateway-only features like `Event.make` require the `GatewayCapability` Effect service. If you accidentally include a Gateway event route in an app passed to `WorkerHandler.make`, TypeScript flags the unsatisfied `GatewayCapability` requirement at compile time.
