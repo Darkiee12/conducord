@@ -6,11 +6,7 @@ import { UserId } from "effecord/model/user";
 import type { UiNode } from "#ui/nodes";
 import type { FlattenedLeaf } from "#command-tree/compile/shared";
 import type { CommandTreeDraftRecord, DraftFieldPrimitive } from "#command-tree/draft/index";
-import type {
-  AnyTreeParamDescriptor,
-  EntityParamKind,
-  TreeParamKind,
-} from "#command-tree/params/index";
+import type { AnyTreeParamDescriptor, EntityParamKind } from "#command-tree/params/index";
 import { truncateSurrogateSafe } from "#command-tree/util";
 
 export type EntitySelectKind = Exclude<EntityParamKind, "mentionable">;
@@ -148,11 +144,11 @@ export const decodeSelectDefaultValues = (
   );
 
 const toChoiceModels = (
-  param: AnyTreeParamDescriptor,
+  param: Extract<AnyTreeParamDescriptor, { readonly kind: "choices" | "multiChoice" }>,
   limit: number,
   isSelected: (value: string) => boolean,
 ): ReadonlyArray<SelectChoiceModel> =>
-  (param.choices ?? []).slice(0, limit).map((choice) => ({
+  param.choices.slice(0, limit).map((choice) => ({
     label: truncateSurrogateSafe(choice.name, 100),
     value: choice.value,
     description: Option.map(Option.fromUndefinedOr(choice.description), (text) =>
@@ -230,14 +226,9 @@ export const toControlPrefill = (
   }
 };
 
-type ModalControlBuilder = (
-  param: AnyTreeParamDescriptor,
-  prefill: ControlPrefill,
-) => ModalControlModel;
-
 const buildEntitySelectModel = (
   kind: EntitySelectKind,
-  param: AnyTreeParamDescriptor,
+  param: Extract<AnyTreeParamDescriptor, { readonly kind: "user" | "role" | "channel" }>,
   prefill: ControlPrefill,
 ): ModalControlModel =>
   ModalControlModel.EntitySelect({
@@ -249,7 +240,10 @@ const buildEntitySelectModel = (
       : Option.none(),
   });
 
-const buildNumericInputModel: ModalControlBuilder = (param, prefill) =>
+const buildNumericInputModel = (
+  param: Extract<AnyTreeParamDescriptor, { readonly kind: "integer" | "number" }>,
+  prefill: ControlPrefill,
+): ModalControlModel =>
   ModalControlModel.TextInput({
     field: param.name,
     required: param.required,
@@ -260,103 +254,123 @@ const buildNumericInputModel: ModalControlBuilder = (param, prefill) =>
     value: ControlPrefill.$is("Numeric")(prefill) ? Option.some(prefill.value) : Option.none(),
   });
 
-const MODAL_CONTROL_BUILDERS: Readonly<Record<TreeParamKind, ModalControlBuilder>> = {
-  string: (param, prefill) =>
-    ModalControlModel.TextInput({
-      field: param.name,
-      required: param.required,
-      multiline: param.multiline ?? false,
-      placeholder: Option.fromUndefinedOr(param.placeholder),
-      minLength: Option.fromUndefinedOr(param.minLength),
-      maxLength: Option.fromUndefinedOr(param.maxLength),
-      value: ControlPrefill.$is("Text")(prefill) ? Option.some(prefill.value) : Option.none(),
-    }),
+const buildChoicesControlModel = (
+  param: Extract<AnyTreeParamDescriptor, { readonly kind: "choices" }>,
+  prefill: ControlPrefill,
+): ModalControlModel => {
+  const selected = ControlPrefill.$is("Choice")(prefill)
+    ? Option.some(prefill.value)
+    : Option.none<string>();
 
-  integer: buildNumericInputModel,
+  return ModalControlModel.StringSelect({
+    field: param.name,
+    required: param.required,
+    placeholder: Option.fromUndefinedOr(param.placeholder),
+    choices: toChoiceModels(param, 25, (value) =>
+      Option.match(selected, {
+        onNone: () => false,
+        onSome: (current) => current === value,
+      }),
+    ),
+  });
+};
 
-  number: buildNumericInputModel,
+const buildBooleanControlModel = (
+  param: Extract<AnyTreeParamDescriptor, { readonly kind: "boolean" }>,
+  prefill: ControlPrefill,
+): ModalControlModel => {
+  const selected = ControlPrefill.$is("Boolean")(prefill)
+    ? Option.some(prefill.value)
+    : Option.none<boolean>();
 
-  choices: (param, prefill) => {
-    const selected = ControlPrefill.$is("Choice")(prefill)
-      ? Option.some(prefill.value)
-      : Option.none<string>();
+  return (param.checkbox ?? false)
+    ? ModalControlModel.Checkbox({
+        field: param.name,
+        defaultValue: selected,
+      })
+    : ModalControlModel.RadioGroup({
+        field: param.name,
+        required: param.required,
+        selected,
+      });
+};
 
-    return ModalControlModel.StringSelect({
-      field: param.name,
-      required: param.required,
-      placeholder: Option.fromUndefinedOr(param.placeholder),
-      choices: toChoiceModels(param, 25, (value) =>
-        Option.match(selected, {
-          onNone: () => false,
-          onSome: (current) => current === value,
-        }),
-      ),
-    });
-  },
+const buildModalControlModel = (
+  param: AnyTreeParamDescriptor,
+  prefill: ControlPrefill,
+): ModalControlModel => {
+  switch (param.kind) {
+    case "string":
+      return ModalControlModel.TextInput({
+        field: param.name,
+        required: param.required,
+        multiline: param.multiline ?? false,
+        placeholder: Option.fromUndefinedOr(param.placeholder),
+        minLength: Option.fromUndefinedOr(param.minLength),
+        maxLength: Option.fromUndefinedOr(param.maxLength),
+        value: ControlPrefill.$is("Text")(prefill) ? Option.some(prefill.value) : Option.none(),
+      });
 
-  boolean: (param, prefill) => {
-    const selected = ControlPrefill.$is("Boolean")(prefill)
-      ? Option.some(prefill.value)
-      : Option.none<boolean>();
+    case "integer":
+    case "number":
+      return buildNumericInputModel(param, prefill);
 
-    return (param.checkbox ?? false)
-      ? ModalControlModel.Checkbox({
-          field: param.name,
-          defaultValue: selected,
-        })
-      : ModalControlModel.RadioGroup({
-          field: param.name,
-          required: param.required,
-          selected,
-        });
-  },
+    case "choices":
+      return buildChoicesControlModel(param, prefill);
 
-  user: (param, prefill) => buildEntitySelectModel("user", param, prefill),
+    case "boolean":
+      return buildBooleanControlModel(param, prefill);
 
-  role: (param, prefill) => buildEntitySelectModel("role", param, prefill),
+    case "user":
+      return buildEntitySelectModel("user", param, prefill);
 
-  channel: (param, prefill) => buildEntitySelectModel("channel", param, prefill),
+    case "role":
+      return buildEntitySelectModel("role", param, prefill);
 
-  mentionable: (param) =>
-    ModalControlModel.MentionableSelect({
-      field: param.name,
-      required: param.required,
-    }),
+    case "channel":
+      return buildEntitySelectModel("channel", param, prefill);
 
-  attachment: (param, prefill) => {
-    const hasSaved = ControlPrefill.$is("Attachment")(prefill) ? prefill.hasSaved : false;
+    case "mentionable":
+      return ModalControlModel.MentionableSelect({
+        field: param.name,
+        required: param.required,
+      });
 
-    return ModalControlModel.FileUpload({
-      field: param.name,
-      required: hasSaved ? false : param.required,
-      minValues: Option.fromUndefinedOr(param.minValues),
-      maxValues: Option.fromUndefinedOr(param.maxValues),
-      fileTypes: Option.fromUndefinedOr(param.fileTypes),
-    });
-  },
+    case "attachment": {
+      const hasSaved = ControlPrefill.$is("Attachment")(prefill) ? prefill.hasSaved : false;
 
-  color: (param, prefill) =>
-    ModalControlModel.ColorPicker({
-      field: param.name,
-      required: param.required,
-      defaultValue: ControlPrefill.$is("Color")(prefill)
-        ? Option.some(prefill.value)
-        : Option.none(),
-    }),
+      return ModalControlModel.FileUpload({
+        field: param.name,
+        required: hasSaved ? false : param.required,
+        minValues: Option.fromUndefinedOr(param.minValues),
+        maxValues: Option.fromUndefinedOr(param.maxValues),
+        fileTypes: Option.fromUndefinedOr(param.fileTypes),
+      });
+    }
 
-  multiChoice: (param, prefill) => {
-    const selected = ControlPrefill.$is("MultiChoice")(prefill)
-      ? prefill.selected
-      : new Set<string>();
+    case "color":
+      return ModalControlModel.ColorPicker({
+        field: param.name,
+        required: param.required,
+        defaultValue: ControlPrefill.$is("Color")(prefill)
+          ? Option.some(prefill.value)
+          : Option.none(),
+      });
 
-    return ModalControlModel.CheckboxGroup({
-      field: param.name,
-      required: param.required,
-      minValues: Option.fromUndefinedOr(param.minValues),
-      maxValues: Option.fromUndefinedOr(param.maxValues),
-      choices: toChoiceModels(param, 10, (value) => selected.has(value)),
-    });
-  },
+    case "multiChoice": {
+      const selected = ControlPrefill.$is("MultiChoice")(prefill)
+        ? prefill.selected
+        : new Set<string>();
+
+      return ModalControlModel.CheckboxGroup({
+        field: param.name,
+        required: param.required,
+        minValues: Option.fromUndefinedOr(param.minValues),
+        maxValues: Option.fromUndefinedOr(param.maxValues),
+        choices: toChoiceModels(param, 10, (value) => selected.has(value)),
+      });
+    }
+  }
 };
 
 export const toModalControlModel = (
@@ -364,4 +378,4 @@ export const toModalControlModel = (
   saved: Option.Option<DraftFieldPrimitive>,
   hasSavedAttachment: boolean,
 ): ModalControlModel =>
-  MODAL_CONTROL_BUILDERS[param.kind](param, toControlPrefill(param, saved, hasSavedAttachment));
+  buildModalControlModel(param, toControlPrefill(param, saved, hasSavedAttachment));

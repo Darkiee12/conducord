@@ -1,4 +1,4 @@
-import { Effect, HashMap, Option, Predicate, Result } from "effect";
+import { Array as Arr, Effect, HashMap, Option, Predicate, Result } from "effect";
 import type { ApplicationCommandOptionChoice } from "effecord/model/interaction";
 import { buildDynamicSubcommandRoute } from "#bot/command";
 import type { LeafCommandRouteDefinition } from "#bot/command/types";
@@ -51,64 +51,74 @@ const buildActionChoices = <E, R, AckR, AutoR>(
     .map((leaf) => truncateChoice(truncateTailPreserving(leaf.path, 100), leaf.path));
 };
 
-const buildParamAutocomplete = <E, R, AckR, AutoR>(
-  paramIndex: number,
-  leafByPath: ReadonlyMap<string, FlattenedLeaf<E, R, AckR, AutoR>>,
-  focusedValue: string,
-  selectedAction: Option.Option<string>,
-): Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>> =>
-  Effect.gen(function* () {
-    if (Option.isNone(selectedAction) || selectedAction.value.trim().length === 0) {
-      return [truncateChoice("Select an action first", SENTINEL_HINT)];
-    }
-
-    const leaf = leafByPath.get(selectedAction.value.trim());
-
-    if (leaf === undefined) {
-      return [truncateChoice("Select a valid action first", SENTINEL_HINT)];
-    }
-
-    const param: AnyTreeParamDescriptor | undefined = leaf.node.params[paramIndex];
-
-    if (param === undefined) {
-      return [truncateChoice(`(${leaf.path} takes no more parameters)`, SENTINEL_UNUSED)];
-    }
-
-    const trimmed = focusedValue.trim();
-
-    if (trimmed.length === 0) {
-      if (param.kind === "boolean") {
-        return [truncateChoice("true", "true"), truncateChoice("false", "false")];
-      }
-
-      if (param.kind === "choices") {
-        return (param.choices ?? [])
-          .slice(0, MAX_AUTOCOMPLETE_CHOICES)
-          .map((c) => truncateChoice(c.name, c.value));
-      }
-
+const buildEmptyParamAutocomplete = (
+  param: AnyTreeParamDescriptor,
+): ReadonlyArray<ApplicationCommandOptionChoice> => {
+  switch (param.kind) {
+    case "boolean":
+      return [truncateChoice("true", "true"), truncateChoice("false", "false")];
+    case "choices":
+      return param.choices
+        .slice(0, MAX_AUTOCOMPLETE_CHOICES)
+        .map((c) => truncateChoice(c.name, c.value));
+    case "string":
+    case "integer":
+    case "number":
+    case "user":
+    case "role":
+    case "channel":
+    case "mentionable":
+    case "attachment":
+    case "color":
+    case "multiChoice": {
       const reqLabel = param.required ? "required" : "optional";
       const expected = expectedLabelForParam(param);
 
       return [truncateChoice(`${param.name} (${reqLabel}, ${expected})`, SENTINEL_HINT)];
     }
+  }
+};
 
-    if (param.kind === "choices") {
-      const lower = trimmed.toLowerCase();
+const buildTypedParamAutocomplete = (
+  leafPath: string,
+  param: AnyTreeParamDescriptor,
+  focusedValue: string,
+  trimmed: string,
+): Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>> =>
+  Effect.gen(function* () {
+    switch (param.kind) {
+      case "choices": {
+        const lower = trimmed.toLowerCase();
 
-      const matched = (param.choices ?? [])
-        .filter(
-          (c) => c.name.toLowerCase().includes(lower) || c.value.toLowerCase().includes(lower),
-        )
-        .slice(0, MAX_AUTOCOMPLETE_CHOICES)
-        .map((c) => truncateChoice(c.name, c.value));
+        const matched = param.choices
+          .filter(
+            (c) => c.name.toLowerCase().includes(lower) || c.value.toLowerCase().includes(lower),
+          )
+          .slice(0, MAX_AUTOCOMPLETE_CHOICES)
+          .map((c) => truncateChoice(c.name, c.value));
 
-      if (matched.length > 0) {
-        return matched;
+        if (matched.length > 0) {
+          return matched;
+        }
+
+        break;
       }
+
+      case "boolean":
+      case "string":
+      case "integer":
+      case "number":
+      case "user":
+      case "role":
+      case "channel":
+      case "mentionable":
+      case "attachment":
+      case "color":
+      case "multiChoice":
+        break;
     }
 
-    const decoded = yield* Effect.result(decodeInlineParamValue(leaf.path, param, focusedValue));
+    const decoded = yield* Effect.result(decodeInlineParamValue(leafPath, param, focusedValue));
 
     if (Result.isSuccess(decoded)) {
       return [truncateChoice(`${param.name}: ${focusedValue}`, focusedValue)];
@@ -119,18 +129,55 @@ const buildParamAutocomplete = <E, R, AckR, AutoR>(
     return [truncateChoice(`Invalid — ${param.name}: ${reason}`, focusedValue)];
   });
 
+const buildParamAutocomplete = <E, R, AckR, AutoR>(
+  paramIndex: number,
+  leafByPath: HashMap.HashMap<string, FlattenedLeaf<E, R, AckR, AutoR>>,
+  focusedValue: string,
+  selectedAction: Option.Option<string>,
+): Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>> => {
+  const trimmedAction = Option.map(selectedAction, (value) => value.trim()).pipe(
+    Option.filter((value) => value.length > 0),
+  );
+
+  if (Option.isNone(trimmedAction)) {
+    return Effect.succeed([truncateChoice("Select an action first", SENTINEL_HINT)]);
+  }
+
+  const leafOpt = HashMap.get(leafByPath, trimmedAction.value);
+
+  if (Option.isNone(leafOpt)) {
+    return Effect.succeed([truncateChoice("Select a valid action first", SENTINEL_HINT)]);
+  }
+
+  const leaf = leafOpt.value;
+  const paramOpt = Arr.get(leaf.node.params, paramIndex);
+
+  if (Option.isNone(paramOpt)) {
+    return Effect.succeed([
+      truncateChoice(`(${leaf.path} takes no more parameters)`, SENTINEL_UNUSED),
+    ]);
+  }
+
+  const param = paramOpt.value;
+  const trimmed = focusedValue.trim();
+
+  if (trimmed.length === 0) {
+    return Effect.succeed(buildEmptyParamAutocomplete(param));
+  }
+
+  return buildTypedParamAutocomplete(leaf.path, param, focusedValue, trimmed);
+};
+
 const readOptionalString = (
   value: InferCommandOptions<CommandOptionsSchema>[string] | undefined,
-): string | undefined => {
-  if (value === undefined) {
-    return undefined;
-  }
-
+): Option.Option<string> => {
   if (Option.isOption(value)) {
-    return Option.isSome(value) && Predicate.isString(value.value) ? value.value : undefined;
+    return Option.isSome(value) && Predicate.isString(value.value)
+      ? Option.some(value.value)
+      : Option.none();
   }
 
-  return Predicate.isString(value) ? value : undefined;
+  return Predicate.isString(value) ? Option.some(value) : Option.none();
 };
 
 export const compileInlineBranch = <E, R, AckR, AutoR>(
@@ -148,9 +195,7 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
     }
   }
 
-  const leafByPath = new Map<string, FlattenedLeaf<E, R, AckR, AutoR>>(
-    leaves.map((leaf) => [leaf.path, leaf]),
-  );
+  const leafByPath = HashMap.fromIterable(leaves.map((leaf) => [leaf.path, leaf] as const));
 
   const maxParams = leaves.reduce((max, leaf) => Math.max(max, leaf.node.params.length), 0);
 
@@ -219,14 +264,13 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
     for (let i = 0; i < maxParams; i += 1) {
       const slotName = `param${String(i + 1)}`;
 
-      autocompleteHandlers[slotName] = ({ focused, options }) => {
-        const rawAction = readOptionalString(options["action"]);
-
-        const selectedAction =
-          rawAction !== undefined ? Option.some(rawAction) : Option.none<string>();
-
-        return buildParamAutocomplete(i, leafByPath, String(focused), selectedAction);
-      };
+      autocompleteHandlers[slotName] = ({ focused, options }) =>
+        buildParamAutocomplete(
+          i,
+          leafByPath,
+          String(focused),
+          readOptionalString(options["action"]),
+        );
     }
   }
 
@@ -235,10 +279,10 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
       const rawAction = HashMap.get(invocation.options, "action");
 
       if (Option.isSome(rawAction) && Predicate.isTagged(rawAction.value, "String")) {
-        const leaf = leafByPath.get(rawAction.value.value.trim());
+        const leafOpt = HashMap.get(leafByPath, rawAction.value.value.trim());
 
-        if (leaf !== undefined) {
-          return Effect.succeed(leaf.node.ackPolicy);
+        if (Option.isSome(leafOpt)) {
+          return Effect.succeed(leafOpt.value.node.ackPolicy);
         }
       }
     }
@@ -261,10 +305,14 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
       readonly options: InferCommandOptions<CommandOptionsSchema>;
     }) =>
       Effect.gen(function* () {
-        const actionInput = (readOptionalString(options["action"]) ?? "").trim();
-        const leaf = leafByPath.get(actionInput);
+        const actionInput = Option.getOrElse(
+          readOptionalString(options["action"]),
+          () => "",
+        ).trim();
 
-        if (leaf === undefined) {
+        const leafOpt = HashMap.get(leafByPath, actionInput);
+
+        if (Option.isNone(leafOpt)) {
           return yield* dispatchParamError(
             TreeParamError.UnknownAction({
               input: actionInput,
@@ -275,6 +323,8 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
           );
         }
 
+        const leaf = leafOpt.value;
+
         const errorMode =
           leaf.node.ackPolicy === "Defer" || leaf.node.ackPolicy === "DeferEphemeral"
             ? "deferred"
@@ -282,16 +332,12 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
 
         const decodedParams: Record<string, DraftFieldValue> = {};
 
-        for (let i = 0; i < leaf.node.params.length; i += 1) {
-          const descriptor = leaf.node.params[i];
+        for (const [i, descriptor] of leaf.node.params.entries()) {
+          const rawOpt = readOptionalString(options[`param${String(i + 1)}`]).pipe(
+            Option.filter((raw) => raw.trim().length > 0 && !isSentinel(raw)),
+          );
 
-          if (descriptor === undefined) {
-            continue;
-          }
-
-          const rawString = readOptionalString(options[`param${String(i + 1)}`]);
-
-          if (rawString === undefined || rawString.trim().length === 0 || isSentinel(rawString)) {
+          if (Option.isNone(rawOpt)) {
             if (descriptor.required) {
               return yield* dispatchParamError(
                 TreeParamError.MissingRequired({
@@ -311,7 +357,7 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
           }
 
           const decoded = yield* Effect.result(
-            decodeInlineParamValue(leaf.path, descriptor, rawString),
+            decodeInlineParamValue(leaf.path, descriptor, rawOpt.value),
           );
 
           if (Result.isFailure(decoded)) {

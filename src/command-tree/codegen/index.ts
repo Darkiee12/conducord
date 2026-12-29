@@ -1,13 +1,14 @@
 import { Effect, Option, Predicate, Schema } from "effect";
 import { SlashCommandName } from "#bot/metadata";
-import type {
-  BotRouteContribution,
-  ClaimedSubtree,
-  ClaimedTreeNode,
-  CodegenImportSpec,
-  CodegenPlugin,
-  VirtualDirEntry,
-  VirtualFs,
+import {
+  defineCodegenPlugin,
+  type BotRouteContribution,
+  type ClaimedSubtree,
+  type ClaimedTreeNode,
+  type CodegenImportSpec,
+  type CodegenPlugin,
+  type VirtualDirEntry,
+  type VirtualFs,
 } from "#cli/codegen-plugin";
 import { CommandHierarchyError } from "#errors";
 import { MAX_AUTOCOMPLETE_LENGTH } from "#command-tree/compile/shared";
@@ -300,214 +301,215 @@ const scanBranchFolder = (
 
 const claimPayloads = new WeakMap<object, CommandTreeClaimPayload>();
 
-export const commandTreeCodegen = (): CodegenPlugin => ({
-  name: "conducord/command-tree",
-  claimDirectory: (ctx) =>
-    Effect.gen(function* () {
-      const branchMetas = findMetaFiles(ctx.entries, BRANCH_META_FILENAMES);
-      const rootBranchMeta = branchMetas[0];
+export const commandTreeCodegen = (): CodegenPlugin =>
+  defineCodegenPlugin({
+    name: "conducord/command-tree",
+    claimDirectory: (ctx) =>
+      Effect.gen(function* () {
+        const branchMetas = findMetaFiles(ctx.entries, BRANCH_META_FILENAMES);
+        const rootBranchMeta = branchMetas[0];
 
-      if (rootBranchMeta === undefined) {
-        return Option.none();
-      }
-
-      if (branchMetas.length > 1) {
-        return yield* new CommandHierarchyError({
-          path: ctx.relPath,
-          reason: `Duplicate branch metadata files "_branch.ts" and "_branch.tsx" in "${ctx.relPath}".`,
-        });
-      }
-
-      if (ctx.depth === 1) {
-        return yield* new CommandHierarchyError({
-          path: rootBranchMeta.relPath,
-          reason: `"${rootBranchMeta.name}" is only valid at depth 2 (commands/<root>/<branch>/) or depth 3 (commands/<root>/<group>/<branch>/), not at depth 1.`,
-        });
-      }
-
-      const groupMetas = findMetaFiles(ctx.entries, GROUP_META_FILENAMES);
-      const firstGroupMeta = groupMetas[0];
-
-      if (firstGroupMeta !== undefined) {
-        return yield* new CommandHierarchyError({
-          path: ctx.relPath,
-          reason: `Directory "${ctx.relPath}" cannot contain both "${firstGroupMeta.name}" and "${rootBranchMeta.name}".`,
-        });
-      }
-
-      if (!isValidSlashCommandName(ctx.slug)) {
-        return yield* new CommandHierarchyError({
-          path: ctx.relPath,
-          reason: `Invalid command-tree branch directory name "${ctx.slug}". Expected a valid Discord slash command name.`,
-        });
-      }
-
-      const leafFiles: Array<string> = [];
-      const metaFiles: Array<string> = [rootBranchMeta.absolutePath];
-
-      const scanned = yield* scanBranchFolder(
-        ctx.fs,
-        ctx.entries,
-        ctx.relPath,
-        "",
-        leafFiles,
-        metaFiles,
-      );
-
-      if (scanned.leafCount === 0) {
-        return yield* new CommandHierarchyError({
-          path: ctx.relPath,
-          reason: `Command-tree branch directory "${ctx.relPath}" must contain at least one leaf command file.`,
-        });
-      }
-
-      const payloadToken = {};
-      claimPayloads.set(payloadToken, {
-        rootBranchMetaAbsolutePath: rootBranchMeta.absolutePath,
-        children: scanned.nodes,
-      });
-
-      const claimed: ClaimedSubtree = {
-        kind: "CommandSubtree",
-        rootSlug: ctx.rootSlug,
-        groupSlug: ctx.groupSlug,
-        branchSlug: ctx.slug,
-        claimedRelPath: ctx.relPath,
-        claimedAbsoluteDir: ctx.absoluteDir,
-        leafFiles,
-        metaFiles,
-        treeNode: {
-          label: `${ctx.slug} (command-tree)`,
-          children: scanned.treeChildren,
-        },
-        payload: payloadToken,
-      };
-
-      return Option.some(claimed);
-    }),
-
-  emitBotContributions: (ctx) =>
-    Effect.gen(function* () {
-      const sortedClaimed = [...ctx.claimed].sort((a, b) =>
-        a.claimedRelPath < b.claimedRelPath ? -1 : a.claimedRelPath > b.claimedRelPath ? 1 : 0,
-      );
-
-      const contributions: Array<BotRouteContribution> = [];
-
-      for (const claimed of sortedClaimed) {
-        const payload = Predicate.isObject(claimed.payload)
-          ? claimPayloads.get(claimed.payload)
-          : undefined;
-
-        if (payload === undefined) {
-          return yield* Effect.die(
-            `Missing internal command-tree claim payload for "${claimed.claimedRelPath}".`,
-          );
+        if (rootBranchMeta === undefined) {
+          return Option.none();
         }
 
-        const imports: Array<CodegenImportSpec> = [];
-        const namedFromCommandTree = new Set<string>(["compileCommandTreeBranch"]);
+        if (branchMetas.length > 1) {
+          return yield* new CommandHierarchyError({
+            path: ctx.relPath,
+            reason: `Duplicate branch metadata files "_branch.ts" and "_branch.tsx" in "${ctx.relPath}".`,
+          });
+        }
 
-        const branchIdent = ctx.allocIdent("ctBranch");
-        imports.push({
-          from: ctx.toRelativeImport(payload.rootBranchMetaAbsolutePath),
-          defaultAs: branchIdent,
+        if (ctx.depth === 1) {
+          return yield* new CommandHierarchyError({
+            path: rootBranchMeta.relPath,
+            reason: `"${rootBranchMeta.name}" is only valid at depth 2 (commands/<root>/<branch>/) or depth 3 (commands/<root>/<group>/<branch>/), not at depth 1.`,
+          });
+        }
+
+        const groupMetas = findMetaFiles(ctx.entries, GROUP_META_FILENAMES);
+        const firstGroupMeta = groupMetas[0];
+
+        if (firstGroupMeta !== undefined) {
+          return yield* new CommandHierarchyError({
+            path: ctx.relPath,
+            reason: `Directory "${ctx.relPath}" cannot contain both "${firstGroupMeta.name}" and "${rootBranchMeta.name}".`,
+          });
+        }
+
+        if (!isValidSlashCommandName(ctx.slug)) {
+          return yield* new CommandHierarchyError({
+            path: ctx.relPath,
+            reason: `Invalid command-tree branch directory name "${ctx.slug}". Expected a valid Discord slash command name.`,
+          });
+        }
+
+        const leafFiles: Array<string> = [];
+        const metaFiles: Array<string> = [rootBranchMeta.absolutePath];
+
+        const scanned = yield* scanBranchFolder(
+          ctx.fs,
+          ctx.entries,
+          ctx.relPath,
+          "",
+          leafFiles,
+          metaFiles,
+        );
+
+        if (scanned.leafCount === 0) {
+          return yield* new CommandHierarchyError({
+            path: ctx.relPath,
+            reason: `Command-tree branch directory "${ctx.relPath}" must contain at least one leaf command file.`,
+          });
+        }
+
+        const payloadToken = {};
+        claimPayloads.set(payloadToken, {
+          rootBranchMetaAbsolutePath: rootBranchMeta.absolutePath,
+          children: scanned.nodes,
         });
 
-        const renderChildNode = (node: CommandTreePayloadNode, indent: string): string => {
-          if (node.kind === "Leaf") {
-            const leafIdent = ctx.allocIdent("ctLeaf");
-            imports.push({
-              from: ctx.toRelativeImport(node.absolutePath),
-              defaultAs: leafIdent,
-            });
-
-            return `${indent}${leafIdent}.bind(${JSON.stringify(node.slug)}),`;
-          }
-
-          const innerIndent = `${indent}  `;
-
-          if (Option.isSome(node.metaAbsolutePath)) {
-            const subIdent = ctx.allocIdent("ctSub");
-            imports.push({
-              from: ctx.toRelativeImport(node.metaAbsolutePath.value),
-              defaultAs: subIdent,
-            });
-
-            const renderedChildren = node.children
-              .map((child) => renderChildNode(child, innerIndent))
-              .join("\n");
-
-            return `${indent}${subIdent}.bind(${JSON.stringify(node.slug)}, [\n${renderedChildren}\n${indent}]),`;
-          }
-
-          namedFromCommandTree.add("CommandTree");
-
-          const renderedSyntheticChildren = node.children
-            .map((child) => renderChildNode(child, `${innerIndent}  `))
-            .join("\n");
-
-          return [
-            `${indent}CommandTree.branch(${JSON.stringify(node.slug)}, {`,
-            `${innerIndent}description: ${JSON.stringify(node.slug)},`,
-            `${innerIndent}children: [`,
-            renderedSyntheticChildren,
-            `${innerIndent}],`,
-            `${indent}}),`,
-          ].join("\n");
+        const claimed: ClaimedSubtree = {
+          kind: "CommandSubtree",
+          rootSlug: ctx.rootSlug,
+          groupSlug: ctx.groupSlug,
+          branchSlug: ctx.slug,
+          claimedRelPath: ctx.relPath,
+          claimedAbsoluteDir: ctx.absoluteDir,
+          leafFiles,
+          metaFiles,
+          treeNode: {
+            label: `${ctx.slug} (command-tree)`,
+            children: scanned.treeChildren,
+          },
+          payload: payloadToken,
         };
 
-        const renderedChildren = payload.children
-          .map((child) => renderChildNode(child, "    "))
-          .join("\n");
+        return Option.some(claimed);
+      }),
 
-        const metaIdents = ctx.getGroupMetaIdents(claimed.rootSlug, claimed.groupSlug);
-        const mwSpreads: Array<string> = [];
+    emitBotContributions: (ctx) =>
+      Effect.gen(function* () {
+        const sortedClaimed = [...ctx.claimed].sort((a, b) =>
+          a.claimedRelPath < b.claimedRelPath ? -1 : a.claimedRelPath > b.claimedRelPath ? 1 : 0,
+        );
 
-        if (Option.isSome(metaIdents.rootMetaIdent)) {
-          namedFromCommandTree.add("extractGroupMetaMiddleware");
-          mwSpreads.push(`...extractGroupMetaMiddleware(${metaIdents.rootMetaIdent.value})`);
+        const contributions: Array<BotRouteContribution> = [];
+
+        for (const claimed of sortedClaimed) {
+          const payload = Predicate.isObject(claimed.payload)
+            ? claimPayloads.get(claimed.payload)
+            : undefined;
+
+          if (payload === undefined) {
+            return yield* Effect.die(
+              `Missing internal command-tree claim payload for "${claimed.claimedRelPath}".`,
+            );
+          }
+
+          const imports: Array<CodegenImportSpec> = [];
+          const namedFromCommandTree = new Set<string>(["compileCommandTreeBranch"]);
+
+          const branchIdent = ctx.allocIdent("ctBranch");
+          imports.push({
+            from: ctx.toRelativeImport(payload.rootBranchMetaAbsolutePath),
+            defaultAs: branchIdent,
+          });
+
+          const renderChildNode = (node: CommandTreePayloadNode, indent: string): string => {
+            if (node.kind === "Leaf") {
+              const leafIdent = ctx.allocIdent("ctLeaf");
+              imports.push({
+                from: ctx.toRelativeImport(node.absolutePath),
+                defaultAs: leafIdent,
+              });
+
+              return `${indent}${leafIdent}.bind(${JSON.stringify(node.slug)}),`;
+            }
+
+            const innerIndent = `${indent}  `;
+
+            if (Option.isSome(node.metaAbsolutePath)) {
+              const subIdent = ctx.allocIdent("ctSub");
+              imports.push({
+                from: ctx.toRelativeImport(node.metaAbsolutePath.value),
+                defaultAs: subIdent,
+              });
+
+              const renderedChildren = node.children
+                .map((child) => renderChildNode(child, innerIndent))
+                .join("\n");
+
+              return `${indent}${subIdent}.bind(${JSON.stringify(node.slug)}, [\n${renderedChildren}\n${indent}]),`;
+            }
+
+            namedFromCommandTree.add("CommandTree");
+
+            const renderedSyntheticChildren = node.children
+              .map((child) => renderChildNode(child, `${innerIndent}  `))
+              .join("\n");
+
+            return [
+              `${indent}CommandTree.branch(${JSON.stringify(node.slug)}, {`,
+              `${innerIndent}description: ${JSON.stringify(node.slug)},`,
+              `${innerIndent}children: [`,
+              renderedSyntheticChildren,
+              `${innerIndent}],`,
+              `${indent}}),`,
+            ].join("\n");
+          };
+
+          const renderedChildren = payload.children
+            .map((child) => renderChildNode(child, "    "))
+            .join("\n");
+
+          const metaIdents = ctx.getGroupMetaIdents(claimed.rootSlug, claimed.groupSlug);
+          const mwSpreads: Array<string> = [];
+
+          if (Option.isSome(metaIdents.rootMetaIdent)) {
+            namedFromCommandTree.add("extractGroupMetaMiddleware");
+            mwSpreads.push(`...extractGroupMetaMiddleware(${metaIdents.rootMetaIdent.value})`);
+          }
+
+          if (Option.isSome(metaIdents.subgroupMetaIdent)) {
+            namedFromCommandTree.add("extractGroupMetaMiddleware");
+            mwSpreads.push(`...extractGroupMetaMiddleware(${metaIdents.subgroupMetaIdent.value})`);
+          }
+
+          const branchPath = Option.isSome(claimed.groupSlug)
+            ? `${claimed.groupSlug.value}/${claimed.branchSlug}`
+            : claimed.branchSlug;
+
+          const compiledIdent = ctx.allocIdent("ctCompiled");
+          const mwArg = mwSpreads.length > 0 ? `,\n  [${mwSpreads.join(", ")}]` : "";
+
+          const declaration = [
+            `const ${compiledIdent} = compileCommandTreeBranch(`,
+            `  ${JSON.stringify(claimed.rootSlug)},`,
+            `  ${JSON.stringify(branchPath)},`,
+            `  ${branchIdent}.bind(${JSON.stringify(claimed.branchSlug)}, [`,
+            renderedChildren,
+            `  ])${mwArg}`,
+            `);`,
+          ].join("\n");
+
+          imports.unshift({
+            from: "conducord/command-tree",
+            named: [...namedFromCommandTree].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+          });
+
+          contributions.push({
+            imports,
+            declarations: [declaration],
+            rootSlug: claimed.rootSlug,
+            groupSlug: claimed.groupSlug,
+            branchSlug: claimed.branchSlug,
+            subcommandExpr: `${compiledIdent}.subcommand`,
+            spreadActionExprs: [`...${compiledIdent}.actions`],
+            treeNode: claimed.treeNode,
+          });
         }
 
-        if (Option.isSome(metaIdents.subgroupMetaIdent)) {
-          namedFromCommandTree.add("extractGroupMetaMiddleware");
-          mwSpreads.push(`...extractGroupMetaMiddleware(${metaIdents.subgroupMetaIdent.value})`);
-        }
-
-        const branchPath = Option.isSome(claimed.groupSlug)
-          ? `${claimed.groupSlug.value}/${claimed.branchSlug}`
-          : claimed.branchSlug;
-
-        const compiledIdent = ctx.allocIdent("ctCompiled");
-        const mwArg = mwSpreads.length > 0 ? `,\n  [${mwSpreads.join(", ")}]` : "";
-
-        const declaration = [
-          `const ${compiledIdent} = compileCommandTreeBranch(`,
-          `  ${JSON.stringify(claimed.rootSlug)},`,
-          `  ${JSON.stringify(branchPath)},`,
-          `  ${branchIdent}.bind(${JSON.stringify(claimed.branchSlug)}, [`,
-          renderedChildren,
-          `  ])${mwArg}`,
-          `);`,
-        ].join("\n");
-
-        imports.unshift({
-          from: "conducord/command-tree",
-          named: [...namedFromCommandTree].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
-        });
-
-        contributions.push({
-          imports,
-          declarations: [declaration],
-          rootSlug: claimed.rootSlug,
-          groupSlug: claimed.groupSlug,
-          branchSlug: claimed.branchSlug,
-          subcommandExpr: `${compiledIdent}.subcommand`,
-          spreadActionExprs: [`...${compiledIdent}.actions`],
-          treeNode: claimed.treeNode,
-        });
-      }
-
-      return contributions;
-    }),
-});
+        return contributions;
+      }),
+  });

@@ -2,8 +2,22 @@ import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Data, Effect, Option, Predicate, Schema } from "effect";
-import type { CodegenPlugin } from "./codegen-plugin.ts";
+import {
+  CodegenPluginTypeId,
+  isCodegenPlugin,
+  defineCodegenPlugin,
+  type CodegenPlugin,
+  type CodegenPluginConfig,
+} from "./codegen-plugin.ts";
 import { InitTemplate } from "./templates/index.ts";
+
+export {
+  CodegenPluginTypeId,
+  isCodegenPlugin,
+  defineCodegenPlugin,
+  type CodegenPlugin,
+  type CodegenPluginConfig,
+};
 
 export class ConfigLoadError extends Data.TaggedError("ConfigLoadError")<{
   readonly path: string;
@@ -40,19 +54,6 @@ const DEFAULT_CONFIG_FILENAMES = [
   "conducord.config.js",
 ] as const;
 
-const isPlainObject = (value: unknown): value is object =>
-  Predicate.isObject(value) && !Array.isArray(value);
-
-const isCodegenPlugin = (value: unknown): value is CodegenPlugin =>
-  isPlainObject(value) &&
-  Predicate.hasProperty(value, "name") &&
-  Predicate.isString(value.name) &&
-  value.name.length > 0 &&
-  Predicate.hasProperty(value, "claimDirectory") &&
-  Predicate.isFunction(value.claimDirectory) &&
-  Predicate.hasProperty(value, "emitBotContributions") &&
-  Predicate.isFunction(value.emitBotContributions);
-
 const NonEmptyStringSchema = Schema.String.pipe(
   Schema.check(Schema.makeFilter((value) => value.trim().length > 0)),
 );
@@ -72,7 +73,11 @@ const ConducordConfigSchema = Schema.Struct({
   ),
 });
 
-const decodeConfig = Schema.decodeUnknownEffect(ConducordConfigSchema);
+const ConfigModuleSchema = Schema.Struct({
+  default: ConducordConfigSchema,
+});
+
+const decodeConfigModule = Schema.decodeUnknownEffect(ConfigModuleSchema);
 
 const fileExists = (filePath: string): Effect.Effect<boolean> =>
   Effect.tryPromise({
@@ -111,16 +116,17 @@ const resolveConfigPath = (
     return Option.none();
   });
 
+const isUnknownFileExtensionError = (cause: unknown): boolean =>
+  Predicate.hasProperty(cause, "code") && cause.code === "ERR_UNKNOWN_FILE_EXTENSION";
+
 const formatImportErrorReason = (resolvedPath: string, cause: unknown): string => {
   const message = cause instanceof Error ? cause.message : String(cause);
 
-  if (resolvedPath.endsWith(".ts") || resolvedPath.endsWith(".mts")) {
-    if (
-      message.includes("ERR_UNKNOWN_FILE_EXTENSION") ||
-      message.includes("Unknown file extension")
-    ) {
-      return `Unable to import TypeScript config "${resolvedPath}" on this runtime. Run via Bun or use conducord.config.mjs. (${message})`;
-    }
+  if (
+    (resolvedPath.endsWith(".ts") || resolvedPath.endsWith(".mts")) &&
+    isUnknownFileExtensionError(cause)
+  ) {
+    return `Unable to import TypeScript config "${resolvedPath}" on this runtime. Run via Bun or use conducord.config.mjs. (${message})`;
   }
 
   return `Failed to load config "${resolvedPath}": ${message}`;
@@ -144,7 +150,7 @@ export const loadProjectConfig = (
     const baseHref = pathToFileURL(resolvedPath).href;
 
     const specifier =
-      options?.cacheBust === true ? `${baseHref}?t=${String(Date.now())}` : baseHref;
+      (options?.cacheBust ?? false) ? `${baseHref}?t=${String(Date.now())}` : baseHref;
 
     const imported: unknown = yield* Effect.tryPromise({
       try: () => import(specifier),
@@ -156,19 +162,7 @@ export const loadProjectConfig = (
         }),
     });
 
-    const defaultExport =
-      isPlainObject(imported) && Predicate.hasProperty(imported, "default")
-        ? imported.default
-        : undefined;
-
-    if (!isPlainObject(defaultExport)) {
-      return yield* new ConfigLoadError({
-        path: resolvedPath,
-        reason: "Default export of conducord config must be an object.",
-      });
-    }
-
-    const config: ConducordConfig = yield* decodeConfig(defaultExport).pipe(
+    const { default: config } = yield* decodeConfigModule(imported).pipe(
       Effect.mapError(
         (cause) =>
           new ConfigLoadError({

@@ -49,13 +49,77 @@ declare const TreeParamRequiredVariance: unique symbol;
 
 declare const TreeParamHasDefaultVariance: unique symbol;
 
-export interface TreeParamDescriptor<
+interface TreeParamKindFields {
+  readonly string: {
+    readonly multiline?: boolean;
+    readonly placeholder?: string;
+    readonly minLength?: number;
+    readonly maxLength?: number;
+  };
+  readonly integer: {
+    readonly placeholder?: string;
+    readonly minValue?: number;
+    readonly maxValue?: number;
+  };
+  readonly number: {
+    readonly placeholder?: string;
+    readonly minValue?: number;
+    readonly maxValue?: number;
+  };
+  readonly boolean: {
+    readonly checkbox?: boolean;
+  };
+  readonly choices: {
+    readonly choices: ReadonlyArray<TreeChoiceOption>;
+    readonly placeholder?: string;
+  };
+  readonly user: object;
+  readonly role: object;
+  readonly channel: object;
+  readonly mentionable: object;
+  readonly attachment: {
+    readonly minValues?: number;
+    readonly maxValues?: number;
+    readonly fileTypes?: ReadonlyArray<string>;
+  };
+  readonly color: object;
+  readonly multiChoice: {
+    readonly choices: ReadonlyArray<TreeChoiceOption>;
+    readonly minValues?: number;
+    readonly maxValues?: number;
+  };
+}
+
+interface TreeSharedKindFields {
+  readonly string: {
+    readonly minLength?: number;
+    readonly maxLength?: number;
+  };
+  readonly integer: {
+    readonly minValue?: number;
+    readonly maxValue?: number;
+  };
+  readonly number: {
+    readonly minValue?: number;
+    readonly maxValue?: number;
+  };
+  readonly boolean: object;
+  readonly choices: {
+    readonly choices: ReadonlyArray<TreeChoiceOption>;
+  };
+  readonly user: object;
+  readonly role: object;
+  readonly channel: object;
+  readonly mentionable: object;
+}
+
+export type TreeParamDescriptor<
   Name extends string = string,
   Kind extends TreeParamKind = TreeParamKind,
   Value = unknown,
   Required extends boolean = boolean,
   HasDefault extends boolean = boolean,
-> {
+> = {
   readonly descriptorKind: "TreeParam";
   readonly name: Name;
   readonly kind: Kind;
@@ -63,37 +127,24 @@ export interface TreeParamDescriptor<
   readonly required: boolean;
   readonly hasDefault: boolean;
   readonly defaultValue?: Value;
-  readonly multiline?: boolean;
-  readonly placeholder?: string;
-  readonly minLength?: number;
-  readonly maxLength?: number;
-  readonly minValue?: number;
-  readonly maxValue?: number;
-  readonly choices?: ReadonlyArray<TreeChoiceOption>;
-  readonly minValues?: number;
-  readonly maxValues?: number;
-  readonly fileTypes?: ReadonlyArray<string>;
-  readonly checkbox?: boolean;
   readonly [TreeParamValueVariance]?: () => Value;
   readonly [TreeParamRequiredVariance]?: () => Required;
   readonly [TreeParamHasDefaultVariance]?: () => HasDefault;
-}
+} & TreeParamKindFields[Kind];
 
-export type AnyTreeParamDescriptor = TreeParamDescriptor<
-  string,
-  TreeParamKind,
-  unknown,
-  boolean,
-  boolean
->;
+type DistributeTreeParamDescriptor<K extends TreeParamKind> = K extends TreeParamKind
+  ? TreeParamDescriptor<string, K, unknown, boolean, boolean>
+  : never;
 
-export interface TreeSharedDescriptor<
+export type AnyTreeParamDescriptor = DistributeTreeParamDescriptor<TreeParamKind>;
+
+export type TreeSharedDescriptor<
   Name extends string = string,
   Kind extends TreeSharedKind = TreeSharedKind,
   Value = unknown,
   Required extends boolean = boolean,
   HasDefault extends boolean = boolean,
-> {
+> = {
   readonly descriptorKind: "TreeShared";
   readonly name: Name;
   readonly kind: Kind;
@@ -101,23 +152,16 @@ export interface TreeSharedDescriptor<
   readonly required: boolean;
   readonly hasDefault: boolean;
   readonly defaultValue?: Value;
-  readonly minLength?: number;
-  readonly maxLength?: number;
-  readonly minValue?: number;
-  readonly maxValue?: number;
-  readonly choices?: ReadonlyArray<TreeChoiceOption>;
   readonly [TreeParamValueVariance]?: () => Value;
   readonly [TreeParamRequiredVariance]?: () => Required;
   readonly [TreeParamHasDefaultVariance]?: () => HasDefault;
-}
+} & TreeSharedKindFields[Kind];
 
-export type AnyTreeSharedDescriptor = TreeSharedDescriptor<
-  string,
-  TreeSharedKind,
-  unknown,
-  boolean,
-  boolean
->;
+type DistributeTreeSharedDescriptor<K extends TreeSharedKind> = K extends TreeSharedKind
+  ? TreeSharedDescriptor<string, K, unknown, boolean, boolean>
+  : never;
+
+export type AnyTreeSharedDescriptor = DistributeTreeSharedDescriptor<TreeSharedKind>;
 
 type ExtractDescriptorValue<D> =
   D extends TreeParamDescriptor<string, TreeParamKind, infer V, boolean, boolean>
@@ -282,7 +326,7 @@ const makeParamDescriptor = <
     readonly description: string;
     readonly required?: boolean;
     readonly defaultValue?: Value;
-  },
+  } & TreeParamKindFields[Kind],
 >(
   kind: Kind,
   name: Name,
@@ -311,7 +355,7 @@ const makeSharedDescriptor = <
     readonly description: string;
     readonly required?: boolean;
     readonly defaultValue?: Value;
-  },
+  } & TreeSharedKindFields[Kind],
 >(
   kind: Kind,
   name: Name,

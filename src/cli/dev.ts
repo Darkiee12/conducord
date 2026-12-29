@@ -17,7 +17,7 @@ import {
   RouteCodegen,
   type RouteCodegenWatchOptions,
 } from "./generate.ts";
-import { HmrCliError, HmrRunner } from "./hmr.ts";
+import { HmrCliError, HmrRunner, type HmrRunnerOptions } from "./hmr.ts";
 import { CliEvent, CliRenderer, type CliRendererService } from "./output/index.ts";
 import { CommandSyncCli } from "./sync.ts";
 
@@ -53,7 +53,30 @@ export interface DevRunnerOptions {
   readonly configPath?: Option.Option<string>;
 }
 
+interface ValidatedGuildSyncConfig {
+  readonly guildId: GuildId;
+  readonly applicationId: ApplicationId;
+  readonly token: string;
+}
+
+type DevExecutionMode = Data.TaggedEnum<{
+  readonly Hmr: {
+    readonly entryPath: string;
+    readonly syncConfig: Option.Option<ValidatedGuildSyncConfig>;
+    readonly drainTimeoutMs: Option.Option<number>;
+  };
+  readonly Watch: {
+    readonly target: DevTarget;
+    readonly spec: DevSpawnSpec;
+    readonly syncConfig: Option.Option<ValidatedGuildSyncConfig>;
+    readonly botManifestPath: string;
+  };
+}>;
+
+const DevExecutionMode = Data.taggedEnum<DevExecutionMode>();
+
 const DEFAULT_VPS_ENTRY = "./src/index.ts";
+const CONFIG_WATCH_DEBOUNCE_MS = 150;
 const WRANGLER_CONFIG_FILES = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"] as const;
 
 const decodeApplicationId = Schema.decodeUnknownEffect(ApplicationId);
@@ -108,12 +131,6 @@ export const resolveDevSpawnSpec = (options: DevSpawnSpecOptions): DevSpawnSpec 
     Match.exhaustive,
   );
 };
-
-interface ValidatedGuildSyncConfig {
-  readonly guildId: GuildId;
-  readonly applicationId: ApplicationId;
-  readonly token: string;
-}
 
 const validateGuildSyncConfig = (
   rawGuildId: string,
@@ -197,6 +214,30 @@ const syncGuildWithSnapshot = (
       }),
     );
   }).pipe(Effect.catchCause((cause) => renderer.emitError(cause, "Guild command sync failed")));
+
+const runStartupGuildSync = (
+  manifestPath: string,
+  syncCfg: ValidatedGuildSyncConfig,
+  renderer: CliRendererService,
+): Effect.Effect<void, DevCliError> =>
+  Effect.gen(function* () {
+    const report = yield* CommandSyncCli.run({
+      manifestPath,
+      dryRun: false,
+      global: false,
+      guildId: Option.some(String(syncCfg.guildId)),
+      allowEmpty: false,
+    }).pipe(
+      Effect.mapError(
+        (err) =>
+          new DevCliError({
+            reason: `Startup guild sync failed: ${err instanceof Error ? err.message : String(err)}`,
+          }),
+      ),
+    );
+
+    yield* renderer.emit(CliEvent.SyncCompleted({ report, context: "startup" }));
+  });
 
 const awaitChildProcess = (
   child: ChildProcess,
@@ -283,6 +324,216 @@ const spawnManagedProcess = (spec: DevSpawnSpec, cwd: string) =>
       }),
   );
 
+const watchConfigFile = (configPath: string, renderer: CliRendererService) =>
+  Effect.gen(function* () {
+    const devServices = yield* Effect.context<CliRenderer>();
+    const runForkWithServices = Effect.runForkWith(devServices);
+
+    const emitWarning = (code: string, message: string): void => {
+      runForkWithServices(renderer.emit(CliEvent.CliWarning({ code, message })));
+    };
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        let timer: Option.Option<ReturnType<typeof setTimeout>> = Option.none();
+
+        const clearPendingTimer = (): void => {
+          if (Option.isSome(timer)) {
+            clearTimeout(timer.value);
+            timer = Option.none();
+          }
+        };
+
+        try {
+          const watcher: FSWatcher = watch(configPath, () => {
+            clearPendingTimer();
+
+            timer = Option.some(
+              setTimeout(() => {
+                timer = Option.none();
+                emitWarning(
+                  "config-changed",
+                  "conducord.config.ts changed — restart `conducord dev` to apply config/plugin changes.",
+                );
+              }, CONFIG_WATCH_DEBOUNCE_MS),
+            );
+          });
+
+          watcher.on("error", (err) => {
+            emitWarning(
+              "config-watch-error",
+              `Failed watching conducord.config.ts: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+
+          return { watcher: Option.some(watcher), clearPendingTimer };
+        } catch (err) {
+          emitWarning(
+            "config-watch-error",
+            `Failed watching conducord.config.ts: ${err instanceof Error ? err.message : String(err)}`,
+          );
+
+          return { watcher: Option.none<FSWatcher>(), clearPendingTimer };
+        }
+      }),
+      ({ watcher, clearPendingTimer }) =>
+        Effect.sync(() => {
+          clearPendingTimer();
+
+          if (Option.isSome(watcher)) {
+            watcher.value.close();
+          }
+        }),
+    );
+  });
+
+const startRouteWatcher = (
+  options: DevRunnerOptions,
+  reloadQueue: Option.Option<Queue.Queue<void>>,
+  renderer: CliRendererService,
+) => {
+  const baseWatchOptions: RouteCodegenWatchOptions = {
+    routesDir: options.routesDir,
+    outDir: options.outDir,
+    plugins: options.plugins ?? [],
+    onGenerated: (updated) => {
+      const changed = updated.botChanged || updated.apiChanged || updated.actionsChanged;
+
+      if (!changed) {
+        return Effect.void;
+      }
+
+      const emitEffect = renderer.emit(
+        CliEvent.GenerateCompleted({ result: updated, regenerated: true }),
+      );
+
+      return Option.match(reloadQueue, {
+        onNone: () => emitEffect,
+        onSome: (queue) =>
+          emitEffect.pipe(Effect.andThen(Queue.offer(queue, undefined)), Effect.asVoid),
+      });
+    },
+    onError: (cause) => renderer.emitError(cause, "Route regeneration failed"),
+  };
+
+  const watchOptions: RouteCodegenWatchOptions = Option.match(
+    Option.fromUndefinedOr(options.debounceMs),
+    {
+      onNone: () => baseWatchOptions,
+      onSome: (debounceMs) => ({ ...baseWatchOptions, debounceMs }),
+    },
+  );
+
+  return RouteCodegen.watch(watchOptions);
+};
+
+const resolveDevExecutionMode = (
+  options: DevRunnerOptions,
+  target: DevTarget,
+  syncConfig: Option.Option<ValidatedGuildSyncConfig>,
+  botManifestPath: string,
+  renderer: CliRendererService,
+): Effect.Effect<DevExecutionMode> =>
+  Effect.gen(function* () {
+    const hmrRequested = (options.hmr ?? false) && target === "vps";
+
+    if (hmrRequested) {
+      const viteAvailable = yield* HmrRunner.isViteAvailable;
+
+      if (viteAvailable) {
+        return DevExecutionMode.Hmr({
+          entryPath: Option.getOrElse(options.entry, () => DEFAULT_VPS_ENTRY),
+          syncConfig,
+          drainTimeoutMs: Option.fromUndefinedOr(options.hmrDrainTimeoutMs),
+        });
+      }
+
+      yield* renderer.emit(
+        CliEvent.CliWarning({
+          code: "hmr-vite-missing",
+          message:
+            "Vite is not installed; falling back to `bun --watch`. Install `vite` to enable Gateway HMR.",
+        }),
+      );
+    }
+
+    return DevExecutionMode.Watch({
+      target,
+      spec: resolveDevSpawnSpec({ target, entry: options.entry }),
+      syncConfig,
+      botManifestPath,
+    });
+  });
+
+const executeHmrMode = (
+  mode: Extract<DevExecutionMode, { readonly _tag: "Hmr" }>,
+  options: DevRunnerOptions,
+  cwd: string,
+  renderer: CliRendererService,
+) =>
+  Effect.gen(function* () {
+    const reloadQueue = yield* Queue.dropping<void>(1);
+
+    yield* startRouteWatcher(options, Option.some(reloadQueue), renderer);
+
+    const lastSyncedRef = yield* Ref.make(Option.none<SyncedCommands>());
+
+    yield* renderer.emit(
+      CliEvent.DevStarted({
+        target: "vps",
+        mode: "hmr",
+        detail: mode.entryPath,
+      }),
+    );
+
+    const baseHmrOptions: HmrRunnerOptions = {
+      entryPath: mode.entryPath,
+      cwd,
+      reloadTrigger: reloadQueue,
+    };
+
+    const withTimeout: HmrRunnerOptions = Option.match(mode.drainTimeoutMs, {
+      onNone: () => baseHmrOptions,
+      onSome: (hmrDrainTimeoutMs) => ({ ...baseHmrOptions, hmrDrainTimeoutMs }),
+    });
+
+    const hmrOptions: HmrRunnerOptions = Option.match(mode.syncConfig, {
+      onNone: () => withTimeout,
+      onSome: (syncCfg) => ({
+        ...withTimeout,
+        onAppLoaded: (app) => syncGuildWithSnapshot(app, syncCfg, lastSyncedRef, renderer),
+      }),
+    });
+
+    yield* HmrRunner.run(hmrOptions);
+  });
+
+const executeWatchMode = (
+  mode: Extract<DevExecutionMode, { readonly _tag: "Watch" }>,
+  options: DevRunnerOptions,
+  cwd: string,
+  renderer: CliRendererService,
+) =>
+  Effect.gen(function* () {
+    if (Option.isSome(mode.syncConfig)) {
+      yield* runStartupGuildSync(mode.botManifestPath, mode.syncConfig.value, renderer);
+    }
+
+    yield* startRouteWatcher(options, Option.none(), renderer);
+
+    yield* renderer.emit(
+      CliEvent.DevStarted({
+        target: mode.target,
+        mode: "watch",
+        detail: `${mode.spec.command} ${mode.spec.args.join(" ")}`,
+      }),
+    );
+
+    const managed = yield* spawnManagedProcess(mode.spec, cwd);
+
+    yield* awaitChildProcess(managed.child, mode.spec.command);
+  });
+
 export const runDev = (
   options: DevRunnerOptions,
 ): Effect.Effect<
@@ -306,16 +557,16 @@ export const runDev = (
 
     const syncGuildOption = options.syncGuild ?? Option.none<string>();
 
-    const validatedSyncConfig = yield* Option.match(syncGuildOption, {
+    const syncConfig = yield* Option.match(syncGuildOption, {
       onNone: () => Effect.succeed(Option.none<ValidatedGuildSyncConfig>()),
       onSome: (rawGuildId) => validateGuildSyncConfig(rawGuildId).pipe(Effect.asSome),
     });
 
-    if (Option.isSome(validatedSyncConfig)) {
+    if (Option.isSome(syncConfig)) {
       yield* renderer.emit(
         CliEvent.CliWarning({
           code: "sync-guild-duplicates",
-          message: `Warning: --sync-guild registers all commands (including global commands) to guild ${String(validatedSyncConfig.value.guildId)}. Avoid running this against a production application that already has global commands registered, or Discord will show duplicate commands.`,
+          message: `Warning: --sync-guild registers all commands (including global commands) to guild ${String(syncConfig.value.guildId)}. Avoid running this against a production application that already has global commands registered, or Discord will show duplicate commands.`,
         }),
       );
     }
@@ -328,186 +579,26 @@ export const runDev = (
 
     yield* renderer.emit(CliEvent.GenerateCompleted({ result: initial, regenerated: false }));
 
-    const hmrRequested = options.hmr === true && target === "vps";
-    const viteAvailable = hmrRequested ? yield* HmrRunner.isViteAvailable : false;
+    const mode = yield* resolveDevExecutionMode(
+      options,
+      target,
+      syncConfig,
+      initial.botManifestPath,
+      renderer,
+    );
 
-    if (hmrRequested && !viteAvailable) {
-      yield* renderer.emit(
-        CliEvent.CliWarning({
-          code: "hmr-vite-missing",
-          message:
-            "Vite is not installed; falling back to `bun --watch`. Install `vite` to enable Gateway HMR.",
-        }),
-      );
-    }
-
-    const useHmr = hmrRequested && viteAvailable;
-
-    if (!useHmr && Option.isSome(validatedSyncConfig)) {
-      const syncCfg = validatedSyncConfig.value;
-
-      const report = yield* CommandSyncCli.run({
-        manifestPath: initial.botManifestPath,
-        dryRun: false,
-        global: false,
-        guildId: Option.some(String(syncCfg.guildId)),
-        allowEmpty: false,
-      }).pipe(
-        Effect.mapError(
-          (err) =>
-            new DevCliError({
-              reason: `Startup guild sync failed: ${err instanceof Error ? err.message : String(err)}`,
-            }),
-        ),
-      );
-
-      yield* renderer.emit(CliEvent.SyncCompleted({ report, context: "startup" }));
-    }
-
-    const spec = resolveDevSpawnSpec({ target, entry: options.entry });
+    const configPath = options.configPath ?? Option.none<string>();
 
     yield* Effect.scoped(
       Effect.gen(function* () {
-        const reloadQueue = useHmr ? yield* Queue.dropping<void>(1) : undefined;
-
-        const configPath = options.configPath ?? Option.none<string>();
-
         if (Option.isSome(configPath)) {
-          const watchedConfigPath = configPath.value;
-          const devServices = yield* Effect.context<CliRenderer>();
-          const runForkWithServices = Effect.runForkWith(devServices);
-          yield* Effect.acquireRelease(
-            Effect.sync(() => {
-              let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-              let watcher: FSWatcher | undefined = undefined;
-
-              try {
-                watcher = watch(watchedConfigPath, () => {
-                  if (timer !== undefined) {
-                    clearTimeout(timer);
-                  }
-
-                  timer = setTimeout(() => {
-                    timer = undefined;
-                    runForkWithServices(
-                      renderer.emit(
-                        CliEvent.CliWarning({
-                          code: "config-changed",
-                          message:
-                            "conducord.config.ts changed — restart `conducord dev` to apply config/plugin changes.",
-                        }),
-                      ),
-                    );
-                  }, 150);
-                });
-
-                watcher.on("error", (err) => {
-                  runForkWithServices(
-                    renderer.emit(
-                      CliEvent.CliWarning({
-                        code: "config-watch-error",
-                        message: `Failed watching conducord.config.ts: ${err instanceof Error ? err.message : String(err)}`,
-                      }),
-                    ),
-                  );
-                });
-              } catch {
-                watcher = undefined;
-              }
-
-              return {
-                watcher,
-                clearTimer: () => {
-                  if (timer !== undefined) clearTimeout(timer);
-                },
-              };
-            }),
-            ({ watcher, clearTimer }) =>
-              Effect.sync(() => {
-                clearTimer();
-                watcher?.close();
-              }),
-          );
+          yield* watchConfigFile(configPath.value, renderer);
         }
 
-        const baseWatchOptions: RouteCodegenWatchOptions = {
-          routesDir: options.routesDir,
-          outDir: options.outDir,
-          plugins: options.plugins ?? [],
-          onGenerated: (updated) => {
-            const changed = updated.botChanged || updated.apiChanged || updated.actionsChanged;
-
-            if (!changed) {
-              return Effect.void;
-            }
-
-            const emitEffect = renderer.emit(
-              CliEvent.GenerateCompleted({ result: updated, regenerated: true }),
-            );
-
-            return reloadQueue !== undefined
-              ? emitEffect.pipe(Effect.andThen(Queue.offer(reloadQueue, undefined)), Effect.asVoid)
-              : emitEffect;
-          },
-          onError: (cause) => renderer.emitError(cause, "Route regeneration failed"),
-        };
-
-        const watchOptions: RouteCodegenWatchOptions =
-          options.debounceMs !== undefined
-            ? { ...baseWatchOptions, debounceMs: options.debounceMs }
-            : baseWatchOptions;
-
-        yield* RouteCodegen.watch(watchOptions);
-
-        if (useHmr) {
-          const entryPath = Option.getOrElse(options.entry, () => DEFAULT_VPS_ENTRY);
-          const lastSyncedRef = yield* Ref.make(Option.none<SyncedCommands>());
-
-          const onAppLoaded = Option.match(validatedSyncConfig, {
-            onNone: () => undefined,
-            onSome:
-              (syncCfg) =>
-              (app: ConducordApp<never, never, never, Error, unknown, unknown, never, unknown>) =>
-                syncGuildWithSnapshot(app, syncCfg, lastSyncedRef, renderer),
-          });
-
-          yield* renderer.emit(
-            CliEvent.DevStarted({
-              target: "vps",
-              mode: "hmr",
-              detail: entryPath,
-            }),
-          );
-
-          const baseHmrOptions =
-            reloadQueue !== undefined
-              ? { entryPath, cwd, reloadTrigger: reloadQueue }
-              : { entryPath, cwd };
-
-          const withTimeout =
-            options.hmrDrainTimeoutMs !== undefined
-              ? { ...baseHmrOptions, hmrDrainTimeoutMs: options.hmrDrainTimeoutMs }
-              : baseHmrOptions;
-
-          const hmrOptions =
-            onAppLoaded !== undefined ? { ...withTimeout, onAppLoaded } : withTimeout;
-
-          yield* HmrRunner.run(hmrOptions);
-
-          return;
-        }
-
-        yield* renderer.emit(
-          CliEvent.DevStarted({
-            target,
-            mode: "watch",
-            detail: `${spec.command} ${spec.args.join(" ")}`,
-          }),
-        );
-
-        const managed = yield* spawnManagedProcess(spec, cwd);
-
-        yield* awaitChildProcess(managed.child, spec.command);
+        yield* DevExecutionMode.$match(mode, {
+          Hmr: (hmrMode) => executeHmrMode(hmrMode, options, cwd, renderer),
+          Watch: (watchMode) => executeWatchMode(watchMode, options, cwd, renderer),
+        });
       }),
     );
   });

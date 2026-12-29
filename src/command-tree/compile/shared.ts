@@ -120,7 +120,7 @@ export const truncateChoice = (name: string, value: string): ApplicationCommandO
 const buildStringSharedOption = (
   description: CommandDescription,
   required: boolean,
-  shared: AnyTreeSharedDescriptor,
+  shared: Extract<AnyTreeSharedDescriptor, { readonly kind: "string" }>,
 ): AnyCommandOptionDescriptor => {
   if (shared.minLength !== undefined && shared.maxLength !== undefined) {
     return CommandOption.string({
@@ -146,7 +146,7 @@ const buildNumericSharedOption = (
   kind: "integer" | "number",
   description: CommandDescription,
   required: boolean,
-  shared: AnyTreeSharedDescriptor,
+  shared: Extract<AnyTreeSharedDescriptor, { readonly kind: "integer" | "number" }>,
 ): AnyCommandOptionDescriptor => {
   const ctor = kind === "integer" ? CommandOption.integer : CommandOption.number;
 
@@ -193,7 +193,7 @@ export const toCommandOptionDescriptor = (
       return CommandOption.string({
         description,
         required,
-        choices: (shared.choices ?? []).slice(0, 25).map((c) => ({
+        choices: shared.choices.slice(0, 25).map((c) => ({
           name: truncateSurrogateSafe(c.name, 100),
           value: truncateSurrogateSafe(c.value, 100),
         })),

@@ -86,8 +86,7 @@ export const encodeCompactSharedValue = (
       return Predicate.isNumber(value) ? encodeZigzagBase62(value) : "";
 
     case "choices": {
-      const choices = descriptor.choices ?? [];
-      const index = choices.findIndex((c) => c.value === value);
+      const index = descriptor.choices.findIndex((c) => c.value === value);
 
       return index >= 0 ? encodeBase62(BigInt(index)) : "";
     }
@@ -141,7 +140,7 @@ export const decodeCompactSharedValue = (
         return Option.none();
       }
 
-      const choice = descriptor.choices?.[Number(idx.value)];
+      const choice = descriptor.choices[Number(idx.value)];
 
       return choice !== undefined ? Option.some(choice.value) : Option.none();
     }
@@ -154,7 +153,7 @@ export const decodeCompactSharedValue = (
 
 export const expectedLabelForParam = (descriptor: AnyTreeParamDescriptor): string => {
   if (descriptor.kind === "choices" || descriptor.kind === "multiChoice") {
-    const values = (descriptor.choices ?? []).map((c) => c.value);
+    const values = descriptor.choices.map((c) => c.value);
 
     if (values.length > 0) {
       return values.slice(0, 5).join(", ");
@@ -230,7 +229,9 @@ interface NumericBounds {
   readonly maxValue?: number;
 }
 
-const toStringLengthBounds = (descriptor: AnyTreeParamDescriptor): StringLengthBounds => {
+const toStringLengthBounds = (
+  descriptor: Extract<AnyTreeParamDescriptor, { readonly kind: "string" }>,
+): StringLengthBounds => {
   if (descriptor.minLength !== undefined && descriptor.maxLength !== undefined) {
     return { minLength: descriptor.minLength, maxLength: descriptor.maxLength };
   }
@@ -246,7 +247,9 @@ const toStringLengthBounds = (descriptor: AnyTreeParamDescriptor): StringLengthB
   return {};
 };
 
-const toNumericBounds = (descriptor: AnyTreeParamDescriptor): NumericBounds => {
+const toNumericBounds = (
+  descriptor: Extract<AnyTreeParamDescriptor, { readonly kind: "integer" | "number" }>,
+): NumericBounds => {
   if (descriptor.minValue !== undefined && descriptor.maxValue !== undefined) {
     return { minValue: descriptor.minValue, maxValue: descriptor.maxValue };
   }
@@ -311,9 +314,8 @@ export const decodeInlineParamValue = (
       );
 
     case "choices": {
-      const choices = descriptor.choices ?? [];
       const trimmed = raw.trim();
-      const matched = choices.find((c) => c.value === trimmed);
+      const matched = descriptor.choices.find((c) => c.value === trimmed);
 
       return matched !== undefined
         ? Effect.succeed(matched.value)
@@ -321,7 +323,7 @@ export const decodeInlineParamValue = (
             TreeParamError.InvalidChoice({
               action,
               param: descriptor.name,
-              choices: choices.map((c) => c.value),
+              choices: descriptor.choices.map((c) => c.value),
             }),
           );
     }

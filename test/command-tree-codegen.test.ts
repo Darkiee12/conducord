@@ -19,7 +19,11 @@ import {
   InteractionDispatcher,
   Middleware,
 } from "../src/index.ts";
-import { CodegenPluginError, type CodegenPlugin } from "../src/cli/codegen-plugin.ts";
+import {
+  CodegenPluginError,
+  defineCodegenPlugin,
+  type CodegenPlugin,
+} from "../src/cli/codegen-plugin.ts";
 import { RouteCodegen } from "../src/cli/generate.ts";
 import { CliEvent, renderAiEvent, renderHumanEvent, AnsiStyle } from "../src/cli/output/index.ts";
 import { formatRouteTree } from "../src/cli/tree.ts";
@@ -405,7 +409,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
         "src/routes/bot/commands/admin/rewards/daily.ts": "export default {};\n",
       });
 
-      const rivalPlugin: CodegenPlugin = {
+      const rivalPlugin: CodegenPlugin = defineCodegenPlugin<unknown>({
         name: "rival/plugin",
         claimDirectory: (ctx) =>
           ctx.depth === 2 && ctx.slug === "rewards"
@@ -430,7 +434,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
               reason: "should not run",
             }),
           ),
-      };
+      });
 
       const exit = await Effect.runPromiseExit(
         RouteCodegen.emit({
@@ -616,7 +620,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
         "src/routes/bot/commands/admin/rewards/daily.ts": "export default {};\n",
       });
 
-      const depth1ClaimPlugin: CodegenPlugin = {
+      const depth1ClaimPlugin: CodegenPlugin = defineCodegenPlugin<unknown>({
         name: "bad/depth1",
         claimDirectory: (ctx) =>
           ctx.depth === 1
@@ -634,7 +638,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
               })
             : Effect.succeedNone,
         emitBotContributions: () => Effect.succeed([]),
-      };
+      });
 
       const depth1Exit = await Effect.runPromiseExit(
         RouteCodegen.generate({
@@ -650,7 +654,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
         expect(extractFailureReason(depth1Exit.cause)).toMatch(/depth-1/i);
       }
 
-      const missingContribPlugin: CodegenPlugin = {
+      const missingContribPlugin: CodegenPlugin = defineCodegenPlugin<unknown>({
         name: "bad/missing-contrib",
         claimDirectory: (ctx) =>
           ctx.depth === 2 && ctx.slug === "rewards"
@@ -668,7 +672,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
               })
             : Effect.succeedNone,
         emitBotContributions: () => Effect.succeed([]),
-      };
+      });
 
       const missingExit = await Effect.runPromiseExit(
         RouteCodegen.generate({
@@ -686,7 +690,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
         );
       }
 
-      const dupContribPlugin: CodegenPlugin = {
+      const dupContribPlugin: CodegenPlugin = defineCodegenPlugin<unknown>({
         name: "bad/dup-contrib",
         claimDirectory: (ctx) =>
           ctx.depth === 2 && ctx.slug === "rewards"
@@ -726,7 +730,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
               treeNode: { label: "b", children: [] },
             },
           ]),
-      };
+      });
 
       const dupExit = await Effect.runPromiseExit(
         RouteCodegen.generate({
@@ -742,7 +746,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
         expect(extractFailureReason(dupExit.cause)).toMatch(/Duplicate BotRouteContribution/i);
       }
 
-      const importCollisionPlugin: CodegenPlugin = {
+      const importCollisionPlugin: CodegenPlugin = defineCodegenPlugin<unknown>({
         name: "bad/import-collision",
         claimDirectory: (ctx) =>
           ctx.depth === 2 && ctx.slug === "rewards"
@@ -775,7 +779,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
               treeNode: { label: "col", children: [] },
             },
           ]),
-      };
+      });
 
       const colExit = await Effect.runPromiseExit(
         RouteCodegen.generate({

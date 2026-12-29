@@ -1,5 +1,9 @@
-import { Data, type Effect, type Option } from "effect";
+import { Data, Predicate, type Effect, type Option } from "effect";
 import type { CommandHierarchyError } from "#errors";
+
+export const CodegenPluginTypeId: unique symbol = Symbol.for("conducord/CodegenPlugin");
+
+export type CodegenPluginTypeId = typeof CodegenPluginTypeId;
 
 export class CodegenIoError extends Data.TaggedError("CodegenIoError")<{
   readonly path: string;
@@ -97,7 +101,7 @@ export interface CodegenEmitContext<Payload = unknown> {
   readonly claimed: ReadonlyArray<ClaimedSubtree<Payload>>;
 }
 
-export interface CodegenPlugin<Payload = unknown> {
+export interface CodegenPluginConfig<Payload = unknown> {
   readonly name: string;
   readonly claimDirectory: (
     ctx: DirectoryClaimContext,
@@ -109,3 +113,18 @@ export interface CodegenPlugin<Payload = unknown> {
     ctx: CodegenEmitContext<Payload>,
   ) => Effect.Effect<ReadonlyArray<BotRouteContribution>, CodegenPluginError>;
 }
+
+export interface CodegenPlugin<Payload = unknown> extends CodegenPluginConfig<Payload> {
+  readonly [CodegenPluginTypeId]: CodegenPluginTypeId;
+}
+
+export const defineCodegenPlugin = <Payload = unknown>(
+  config: CodegenPluginConfig<Payload>,
+): CodegenPlugin<Payload> => ({
+  [CodegenPluginTypeId]: CodegenPluginTypeId,
+  ...config,
+});
+
+export const isCodegenPlugin = (value: unknown): value is CodegenPlugin =>
+  Predicate.hasProperty(value, CodegenPluginTypeId) &&
+  value[CodegenPluginTypeId] === CodegenPluginTypeId;
