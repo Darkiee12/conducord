@@ -5,6 +5,10 @@ import type { AllResponders } from "#bot/primitives";
 
 export const MiddlewareStackTypeId: unique symbol = Symbol.for("conducord/MiddlewareStack");
 
+export const MiddlewareFilterableTypeId: unique symbol = Symbol.for(
+  "conducord/MiddlewareFilterable",
+);
+
 export const MiddlewarePhase = Schema.Literals(["pre-ack", "post-ack"]);
 
 export type MiddlewarePhase = typeof MiddlewarePhase.Type;
@@ -20,11 +24,14 @@ export interface MiddlewareDefinition<
   R = never,
   Scope extends MiddlewareScope = "all",
   Phase extends MiddlewarePhase = "post-ack",
+  Filterable extends boolean = boolean,
 > {
   readonly kind: "Middleware";
   readonly name: string;
   readonly scope: Scope;
   readonly phase: Phase;
+  readonly filterable?: true;
+  readonly [MiddlewareFilterableTypeId]?: () => Filterable;
   readonly run: <NextE, NextR>(
     context: ContextInput,
     next: Effect.Effect<void, NextE, NextR>,
@@ -508,6 +515,7 @@ export interface AnyMiddleware<ContextInput = Invocation, E = never, R = never> 
   readonly name: string;
   readonly scope: MiddlewareScope;
   readonly phase: MiddlewarePhase;
+  readonly filterable?: true;
   readonly run: <NextE, NextR>(
     context: ContextInput,
     next: Effect.Effect<void, NextE, NextR>,
@@ -525,6 +533,7 @@ export interface MiddlewareMakeOptions<
   readonly name: string;
   readonly scope?: Scope;
   readonly phase?: Phase;
+  readonly filterable?: true;
   readonly run: <NextE, NextR>(
     context: ContextInput,
     next: Effect.Effect<void, NextE, NextR>,
@@ -836,16 +845,31 @@ function makeMiddleware<
   readonly name: string;
   readonly scope?: MiddlewareScope | ConducordTypeError<string>;
   readonly phase?: MiddlewarePhase | ConducordTypeError<string>;
+  readonly filterable?: true;
   readonly run: <NextE, NextR>(
     context: ContextInput,
     next: Effect.Effect<void, NextE, NextR>,
   ) => Effect.Effect<void, E | NextE, Exclude<NextR, Provides> | R>;
 }): MiddlewareDefinition<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase> {
+  const scope = Predicate.isString(options.scope) ? options.scope : "all";
+  const phase = Predicate.isString(options.phase) ? options.phase : "post-ack";
+
+  if (options.filterable === true) {
+    return {
+      kind: "Middleware",
+      name: options.name,
+      scope,
+      phase,
+      filterable: true as const,
+      run: options.run,
+    };
+  }
+
   return {
     kind: "Middleware",
     name: options.name,
-    scope: Predicate.isString(options.scope) ? options.scope : "all",
-    phase: Predicate.isString(options.phase) ? options.phase : "post-ack",
+    scope,
+    phase,
     run: options.run,
   };
 }

@@ -157,5 +157,6 @@ When writing custom `Middleware.make` guards, use the built-in `Invocation` acce
 - `Invocation.user(inv)` (`Option<User>`) / `Invocation.userId(inv)` (`Option<UserId>`)
 - `Invocation.member(inv)` / `Invocation.memberRoles(inv)` / `Invocation.memberPermissions(inv)`
 - `Invocation.hasPermissions(inv, flags)` / `Invocation.hasRole(inv, roleId)` / `Invocation.hasAnyRole(inv, roleIds)`
+- `Invocation.meta(inv, key)` (`Option<A>`) / `Invocation.metaOrElse(inv, key, defaultValue)` — read typed `RouteMeta` entries attached to the matched command, group, or action
 
 For cast-free unit testing of custom guards and `MiddlewareStack`s, see [Testing (`conducord/testing`)](/conducord/core/testing/).

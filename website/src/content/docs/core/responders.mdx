@@ -99,7 +99,7 @@ export default Command.slash({
 });
 ```
 
-`InitialResponder.reply` and `UpdateResponder.update` also accept plain strings, `InteractionResponseMessageOptions` (including `files` for multipart uploads), or Effecord `MessageBuilder` instances.
+For non-JSX responses, yield the service first (`const responder = yield* InitialResponder; yield* responder.reply(...)` or `const updater = yield* UpdateResponder; yield* updater.update(...)`) — instance methods `reply` and `update` accept plain strings, `InteractionResponseMessageOptions` (including `files` for multipart uploads), or Effecord `MessageBuilder` instances.
 
 ## `AllowedMentionsPolicy`
 

@@ -73,6 +73,7 @@ export default defineConfig({
                   label: "Core",
                   items: [
                     { label: "Commands & Groups", slug: "core/commands" },
+                    { label: "Command Trees (conducord/command-tree)", slug: "core/command-tree" },
                     { label: "Actions & ActionLinks", slug: "core/actions" },
                     { label: "Middleware & Guards", slug: "core/middleware" },
                     { label: "Responders & AckPolicy", slug: "core/responders" },
@@ -145,6 +146,7 @@ export default defineConfig({
             "../src/analytics/index.ts",
             "../src/testing/index.ts",
             "../src/activity/index.ts",
+            "../src/command-tree/index.ts",
           ],
           tsconfig: "../tsconfig.json",
           output: "api",

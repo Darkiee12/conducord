@@ -1,60 +1,24 @@
-import { Effect, Option, Schema, SchemaTransformation } from "effect";
-import { ChannelId } from "effecord/model/channel";
-import { RoleId } from "effecord/model/role";
-import { UserId } from "effecord/model/user";
+import { Effect, Option, Schema } from "effect";
 import type { ConducordTypeError } from "#bot/metadata";
+import {
+  NonEmptyTrimmedString,
+  StringBooleanSchema,
+  StringChannelIdSchema,
+  StringIntegerSchema,
+  StringNumberSchema,
+  StringRoleIdSchema,
+  StringUserIdSchema,
+} from "#internal/option-codec";
 import { PrefixArgumentError } from "./errors.ts";
-
-const USER_MENTION_PATTERN = /^<@!?(\d+)>$/;
-const CHANNEL_MENTION_PATTERN = /^<#(\d+)>$/;
-const ROLE_MENTION_PATTERN = /^<@&(\d+)>$/;
-
-const extractMentionOrId = (pattern: RegExp) =>
-  SchemaTransformation.transform<string, string>({
-    decode: (input) => {
-      const trimmed = input.trim();
-      const match = pattern.exec(trimmed);
-
-      return match?.[1] ?? trimmed;
-    },
-    encode: (id) => id,
-  });
-
-const NonEmptyTrimmedString = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty());
-
-const BooleanToken = Schema.Literals(["true", "1", "yes", "on", "false", "0", "no", "off"]);
-
-const PrefixBooleanSchema = NonEmptyTrimmedString.pipe(
-  Schema.decodeTo(Schema.String, SchemaTransformation.toLowerCase()),
-  Schema.decodeTo(BooleanToken),
-  Schema.decodeTo(
-    Schema.Boolean,
-    SchemaTransformation.transform<boolean, typeof BooleanToken.Type>({
-      decode: (token) => token === "true" || token === "1" || token === "yes" || token === "on",
-      encode: (value) => (value ? "true" : "false"),
-    }),
-  ),
-);
 
 const PREFIX_OPTION_SCHEMAS = {
   string: NonEmptyTrimmedString,
-  integer: NonEmptyTrimmedString.pipe(
-    Schema.decodeTo(Schema.FiniteFromString.check(Schema.isInt())),
-  ),
-  number: NonEmptyTrimmedString.pipe(Schema.decodeTo(Schema.FiniteFromString)),
-  boolean: PrefixBooleanSchema,
-  user: NonEmptyTrimmedString.pipe(
-    Schema.decodeTo(Schema.String, extractMentionOrId(USER_MENTION_PATTERN)),
-    Schema.decodeTo(UserId),
-  ),
-  channel: NonEmptyTrimmedString.pipe(
-    Schema.decodeTo(Schema.String, extractMentionOrId(CHANNEL_MENTION_PATTERN)),
-    Schema.decodeTo(ChannelId),
-  ),
-  role: NonEmptyTrimmedString.pipe(
-    Schema.decodeTo(Schema.String, extractMentionOrId(ROLE_MENTION_PATTERN)),
-    Schema.decodeTo(RoleId),
-  ),
+  integer: StringIntegerSchema,
+  number: StringNumberSchema,
+  boolean: StringBooleanSchema,
+  user: StringUserIdSchema,
+  channel: StringChannelIdSchema,
+  role: StringRoleIdSchema,
   rest: NonEmptyTrimmedString,
 } as const;
 

@@ -1,6 +1,11 @@
 import { Option, Predicate } from "effect";
 import type { ApplicationCommandOption } from "effecord/model/interaction";
 import type { CreateApplicationCommandBody } from "effecord/rest";
+import {
+  toStoredErrorFormatterChain,
+  type ErrorFormatter,
+  type StoredErrorFormatter,
+} from "#bot/error-formatter";
 import type { Invocation } from "#bot/invocation";
 import type { ValidCommandDescription, ValidSlashName } from "#bot/metadata";
 import {
@@ -20,6 +25,12 @@ import {
   type MiddlewareInputRequirements,
 } from "#bot/middleware";
 import type { SlashOptionError } from "#bot/options";
+import {
+  buildRouteMetaMap,
+  mergeRouteMetaMaps,
+  type RouteMetaInput,
+  type RouteMetaMap,
+} from "#bot/route-meta";
 import {
   buildSubcommandGroupOption,
   compileCommandGroupBody,
@@ -49,9 +60,12 @@ export type CommandGroupMetaOptions<
   MwE = unknown,
   MwR = unknown,
   Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+  ErrR = never,
 > = CommandTopLevelMetadata & {
   readonly description: Desc & ValidCommandDescription<Desc>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?: ErrorFormatter<unknown, ErrR> | undefined;
 };
 
 export interface SubcommandGroupMetaOptions<
@@ -59,9 +73,12 @@ export interface SubcommandGroupMetaOptions<
   MwE = unknown,
   MwR = unknown,
   Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+  ErrR = never,
 > extends CommandLocalizationMetadata {
   readonly description: Desc & ValidCommandDescription<Desc>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?: ErrorFormatter<unknown, ErrR> | undefined;
 }
 
 type AnyLeafCommandRoute = LeafCommandRouteDefinition<unknown, unknown, unknown, unknown>;
@@ -91,10 +108,18 @@ export interface SubcommandGroupInlineOptions<
   MwE = unknown,
   MwR = unknown,
   Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+  ErrR = never,
 > extends CommandLocalizationMetadata {
   readonly name: Name & ValidSlashName<Name>;
   readonly description: Desc & ValidCommandDescription<Desc>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?:
+    | ErrorFormatter<
+        GroupChildChannels<NoInfer<Subcommands>[number]>["e"] | MiddlewareInputError<NoInfer<Mws>>,
+        ErrR
+      >
+    | undefined;
   readonly subcommands: Subcommands;
 }
 
@@ -129,10 +154,18 @@ export type CommandGroupInlineOptions<
   MwE = unknown,
   MwR = unknown,
   Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+  ErrR = never,
 > = CommandTopLevelMetadata & {
   readonly name: Name & ValidSlashName<Name>;
   readonly description: Desc & ValidCommandDescription<Desc>;
   readonly middleware?: Mws & DisallowRespondersInMiddleware<NoInfer<Mws>>;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?:
+    | ErrorFormatter<
+        GroupChildChannels<NoInfer<Children>[number]>["e"] | MiddlewareInputError<NoInfer<Mws>>,
+        ErrR
+      >
+    | undefined;
   readonly subcommands: Children;
 };
 
@@ -194,11 +227,12 @@ const makeCommandGroupMeta = <
   MwE = unknown,
   MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+  ErrR = never,
 >(
-  options: CommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
+  options: CommandGroupMetaOptions<Desc, MwE, MwR, Mws, ErrR>,
 ): CommandGroupMeta<
   MiddlewareInputError<Mws>,
-  MiddlewareInputRequirements<Mws>,
+  MiddlewareInputRequirements<Mws> | NoInfer<ErrR>,
   MiddlewareInputPreAckProvides<Mws>,
   MiddlewareInputPostAckProvides<Mws>,
   MiddlewareInputAutoProvides<Mws>,
@@ -212,6 +246,8 @@ const makeCommandGroupMeta = <
     kind: "CommandGroupMeta",
     description: options.description,
     metadata: normalizeCommandMetadata(options),
+    routeMeta: buildRouteMetaMap(options.routeMeta),
+    onErrorChain: toStoredErrorFormatterChain(options.onError),
     preAckMiddleware: compiled.preAckMiddleware,
     postAckMiddleware: compiled.postAckMiddleware,
     autocompleteMiddleware: compiled.autocompleteMiddleware,
@@ -223,11 +259,12 @@ const makeSubcommandGroupMeta = <
   MwE = unknown,
   MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+  ErrR = never,
 >(
-  options: SubcommandGroupMetaOptions<Desc, MwE, MwR, Mws>,
+  options: SubcommandGroupMetaOptions<Desc, MwE, MwR, Mws, ErrR>,
 ): SubcommandGroupMeta<
   MiddlewareInputError<Mws>,
-  MiddlewareInputRequirements<Mws>,
+  MiddlewareInputRequirements<Mws> | NoInfer<ErrR>,
   MiddlewareInputPreAckProvides<Mws>,
   MiddlewareInputPostAckProvides<Mws>,
   MiddlewareInputAutoProvides<Mws>,
@@ -241,6 +278,8 @@ const makeSubcommandGroupMeta = <
     kind: "SubcommandGroupMeta",
     description: options.description,
     metadata: normalizeCommandMetadata(options),
+    routeMeta: buildRouteMetaMap(options.routeMeta),
+    onErrorChain: toStoredErrorFormatterChain(options.onError),
     preAckMiddleware: compiled.preAckMiddleware,
     postAckMiddleware: compiled.postAckMiddleware,
     autocompleteMiddleware: compiled.autocompleteMiddleware,
@@ -251,6 +290,8 @@ const createSubcommandGroup = <E, R, AckR, AutoR, MwE, MwR>(
   name: string,
   description: string,
   metadata: NormalizedCommandMetadata,
+  routeMeta: RouteMetaMap,
+  onErrorChain: ReadonlyArray<StoredErrorFormatter<MwR>>,
   preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
@@ -263,6 +304,8 @@ const createSubcommandGroup = <E, R, AckR, AutoR, MwE, MwR>(
     name,
     description,
     metadata,
+    routeMeta,
+    onErrorChain,
     preAckMiddleware,
     postAckMiddleware,
     autocompleteMiddleware,
@@ -282,6 +325,8 @@ const createCommandGroupRoute = <E, R, AckR, AutoR, MwE, MwR>(
   name: string,
   description: string,
   metadata: NormalizedCommandMetadata,
+  routeMeta: RouteMetaMap,
+  onErrorChain: ReadonlyArray<StoredErrorFormatter<MwR>>,
   preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
   autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>,
@@ -345,6 +390,8 @@ const createCommandGroupRoute = <E, R, AckR, AutoR, MwE, MwR>(
           routeKey: `slash:${name} ${child.name}`,
           name: child.name,
           description: child.description,
+          routeMeta: mergeRouteMetaMaps(routeMeta, child.routeMeta),
+          onErrorChain: [...child.onErrorChain, ...onErrorChain],
           preAckMiddleware: combinedPre,
           postAckMiddleware: [...postAckMiddleware, ...child.postAckMiddleware],
           autocompleteMiddleware: [...autocompleteMiddleware, ...child.autocompleteMiddleware],
@@ -388,6 +435,8 @@ const createCommandGroupRoute = <E, R, AckR, AutoR, MwE, MwR>(
             routeKey: `slash:${name} ${child.name} ${leaf.name}`,
             name: leaf.name,
             description: leaf.description,
+            routeMeta: mergeRouteMetaMaps(routeMeta, child.routeMeta, leaf.routeMeta),
+            onErrorChain: [...leaf.onErrorChain, ...child.onErrorChain, ...onErrorChain],
             preAckMiddleware: combinedPre,
             postAckMiddleware: [...combinedPost, ...leaf.postAckMiddleware],
             autocompleteMiddleware: [
@@ -436,6 +485,8 @@ const createCommandGroupRoute = <E, R, AckR, AutoR, MwE, MwR>(
     registration: Option.getOrElse(metadata.registration, () => "global"),
     description,
     metadata,
+    routeMeta,
+    onErrorChain,
     preAckMiddleware,
     postAckMiddleware,
     autocompleteMiddleware,
@@ -480,21 +531,23 @@ function makeSubcommandGroup<
   MwE = unknown,
   MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+  ErrR = never,
 >(
-  options: SubcommandGroupInlineOptions<Name, Desc, Subcommands, MwE, MwR, Mws>,
+  options: SubcommandGroupInlineOptions<Name, Desc, Subcommands, MwE, MwR, Mws, ErrR>,
 ): SubcommandGroupDefinition<
   GroupChildChannels<Subcommands[number]>["e"] | MiddlewareInputError<Mws>,
   | Exclude<
       GroupChildChannels<Subcommands[number]>["r"],
       MiddlewareInputPreAckProvides<Mws> | MiddlewareInputPostAckProvides<Mws>
     >
-  | MiddlewareInputRequirements<Mws>,
+  | MiddlewareInputRequirements<Mws>
+  | NoInfer<ErrR>,
   | Exclude<GroupChildChannels<Subcommands[number]>["ackR"], MiddlewareInputPreAckProvides<Mws>>
   | MiddlewareInputPreAckRequirements<Mws>,
   | Exclude<GroupChildChannels<Subcommands[number]>["autoR"], MiddlewareInputAutoProvides<Mws>>
   | MiddlewareInputAutoRequirements<Mws>
 >;
-function makeSubcommandGroup<E, R, AckR, AutoR, MwE, MwR>(
+function makeSubcommandGroup<E, R, AckR, AutoR, MwE, MwR, ErrR = never>(
   options:
     | {
         readonly name: string;
@@ -505,14 +558,18 @@ function makeSubcommandGroup<E, R, AckR, AutoR, MwE, MwR>(
         readonly name: string;
         readonly description: string;
         readonly middleware?: MiddlewareInput<MwE, MwR>;
+        readonly routeMeta?: RouteMetaInput | undefined;
+        readonly onError?: ErrorFormatter<E | MwE, ErrR> | undefined;
         readonly subcommands: ReadonlyArray<LeafCommandRouteDefinition<E, R, AckR, AutoR>>;
       }),
-): SubcommandGroupDefinition<E | MwE, R | MwR, AckR, AutoR> {
+): SubcommandGroupDefinition<E | MwE, R | MwR | ErrR, AckR, AutoR> {
   if (Predicate.hasProperty(options, "meta")) {
     return createSubcommandGroup(
       options.name,
       options.meta.description,
       options.meta.metadata,
+      options.meta.routeMeta,
+      options.meta.onErrorChain,
       options.meta.preAckMiddleware,
       options.meta.postAckMiddleware,
       options.meta.autocompleteMiddleware,
@@ -522,10 +579,12 @@ function makeSubcommandGroup<E, R, AckR, AutoR, MwE, MwR>(
 
   const compiled = compileGroupMiddleware(options.middleware);
 
-  return createSubcommandGroup(
+  return createSubcommandGroup<E, R, AckR, AutoR, MwE, MwR | ErrR>(
     options.name,
     options.description,
     normalizeCommandMetadata(options),
+    buildRouteMetaMap(options.routeMeta),
+    toStoredErrorFormatterChain(options.onError),
     compiled.preAckMiddleware,
     compiled.postAckMiddleware,
     compiled.autocompleteMiddleware,
@@ -568,21 +627,23 @@ function makeCommandGroup<
   MwE = unknown,
   MwR = unknown,
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
+  ErrR = never,
 >(
-  options: CommandGroupInlineOptions<Name, Desc, Children, MwE, MwR, Mws>,
+  options: CommandGroupInlineOptions<Name, Desc, Children, MwE, MwR, Mws, ErrR>,
 ): CommandGroupRouteDefinition<
   GroupChildChannels<Children[number]>["e"] | MiddlewareInputError<Mws>,
   | Exclude<
       GroupChildChannels<Children[number]>["r"],
       MiddlewareInputPreAckProvides<Mws> | MiddlewareInputPostAckProvides<Mws>
     >
-  | MiddlewareInputRequirements<Mws>,
+  | MiddlewareInputRequirements<Mws>
+  | NoInfer<ErrR>,
   | Exclude<GroupChildChannels<Children[number]>["ackR"], MiddlewareInputPreAckProvides<Mws>>
   | MiddlewareInputPreAckRequirements<Mws>,
   | Exclude<GroupChildChannels<Children[number]>["autoR"], MiddlewareInputAutoProvides<Mws>>
   | MiddlewareInputAutoRequirements<Mws>
 >;
-function makeCommandGroup<E, R, AckR, AutoR, MwE, MwR>(
+function makeCommandGroup<E, R, AckR, AutoR, MwE, MwR, ErrR = never>(
   options:
     | {
         readonly name: string;
@@ -596,17 +657,21 @@ function makeCommandGroup<E, R, AckR, AutoR, MwE, MwR>(
         readonly name: string;
         readonly description: string;
         readonly middleware?: MiddlewareInput<MwE, MwR>;
+        readonly routeMeta?: RouteMetaInput | undefined;
+        readonly onError?: ErrorFormatter<E | MwE, ErrR> | undefined;
         readonly subcommands: ReadonlyArray<
           | LeafCommandRouteDefinition<E, R, AckR, AutoR>
           | SubcommandGroupDefinition<E, R, AckR, AutoR>
         >;
       }),
-): CommandGroupRouteDefinition<E | MwE, R | MwR, AckR, AutoR> {
+): CommandGroupRouteDefinition<E | MwE, R | MwR | ErrR, AckR, AutoR> {
   if (Predicate.hasProperty(options, "meta")) {
     return createCommandGroupRoute(
       options.name,
       options.meta.description,
       options.meta.metadata,
+      options.meta.routeMeta,
+      options.meta.onErrorChain,
       options.meta.preAckMiddleware,
       options.meta.postAckMiddleware,
       options.meta.autocompleteMiddleware,
@@ -616,10 +681,12 @@ function makeCommandGroup<E, R, AckR, AutoR, MwE, MwR>(
 
   const compiled = compileGroupMiddleware(options.middleware);
 
-  return createCommandGroupRoute(
+  return createCommandGroupRoute<E, R, AckR, AutoR, MwE, MwR | ErrR>(
     options.name,
     options.description,
     normalizeCommandMetadata(options),
+    buildRouteMetaMap(options.routeMeta),
+    toStoredErrorFormatterChain(options.onError),
     compiled.preAckMiddleware,
     compiled.postAckMiddleware,
     compiled.autocompleteMiddleware,

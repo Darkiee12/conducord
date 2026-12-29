@@ -106,6 +106,14 @@
     "#ui/*": {
       "types": "./dist/ui/*.d.ts",
       "default": "./dist/ui/*.js"
+    },
+    "#command-tree/*": {
+      "types": "./dist/command-tree/*.d.ts",
+      "default": "./dist/command-tree/*.js"
+    },
+    "#internal/*": {
+      "types": "./dist/internal/*.d.ts",
+      "default": "./dist/internal/*.js"
     }
   },
   "exports": {
@@ -200,6 +208,17 @@
       "workerd": "./dist/testing/index.js",
       "node": "./dist/testing/index.js",
       "default": "./dist/testing/index.js"
+    },
+    "./command-tree": {
+      "types": "./dist/command-tree/index.d.ts",
+      "workerd": "./dist/command-tree/index.js",
+      "node": "./dist/command-tree/index.js",
+      "default": "./dist/command-tree/index.js"
+    },
+    "./config": {
+      "types": "./dist/cli/config.d.ts",
+      "node": "./dist/cli/config.js",
+      "default": "./dist/cli/config.js"
     }
   },
   "scripts": {
@@ -214,7 +233,7 @@
     "fmt": "oxfmt --write src test",
     "fmt:check": "oxfmt --check src test",
     "check": "bun run typecheck && bun run lint && bun run fmt:check",
-    "prepare": "[ -x ./node_modules/.bin/effect-tsgo ] && ./node_modules/.bin/effect-tsgo patch --typescript --oxlint || true",
+    "prepare": "([ -d .git ] && git config core.hooksPath .githooks || true) && ([ -x ./node_modules/.bin/effect-tsgo ] && ./node_modules/.bin/effect-tsgo patch --typescript --oxlint || true)",
     "validate": "bun run build && bun run check && bun test",
     "prepublishOnly": "bun run validate"
   },

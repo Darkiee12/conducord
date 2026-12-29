@@ -1,17 +1,30 @@
 import { watch, type FSWatcher } from "node:fs";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { posix, relative, resolve, sep } from "node:path";
-import { Cause, Data, Effect, Fiber, HashMap, HashSet, Option, Schema, type Scope } from "effect";
+import { Cause, Effect, Fiber, HashMap, HashSet, Option, Schema, type Scope } from "effect";
 import { CustomId } from "#custom-id/codec";
 import { SlashCommandName } from "#bot/metadata";
 import { CommandHierarchyError, RouteCollisionError } from "#errors";
+import {
+  CodegenIoError,
+  CodegenPluginError,
+  type BotRouteContribution,
+  type ClaimedSubtree,
+  type CodegenPlugin,
+  type DirectoryClaimContext,
+  type EnclosingGroupMetaIdents,
+  type MountedPluginTreeNode,
+  type VirtualDirEntry,
+  type VirtualFs,
+} from "./codegen-plugin.ts";
 
-export class CodegenIoError extends Data.TaggedError("CodegenIoError")<{
-  readonly path: string;
-  readonly reason: string;
-}> {}
+export { CodegenIoError, CodegenPluginError };
 
-export type RouteCodegenError = CodegenIoError | RouteCollisionError | CommandHierarchyError;
+export type RouteCodegenError =
+  | CodegenIoError
+  | RouteCollisionError
+  | CommandHierarchyError
+  | CodegenPluginError;
 
 export interface DiscoveredRoute {
   readonly absolutePath: string;
@@ -29,11 +42,13 @@ export interface ApiContractTree {
 export interface RouteCodegenOptions {
   readonly routesDir: string;
   readonly outDir: string;
+  readonly plugins?: ReadonlyArray<CodegenPlugin>;
 }
 
 export interface RouteCodegenResult {
   readonly botRoutes: ReadonlyArray<DiscoveredRoute>;
   readonly apiRoutes: ReadonlyArray<DiscoveredRoute>;
+  readonly pluginNodes?: ReadonlyArray<MountedPluginTreeNode>;
   readonly botManifestPath: string;
   readonly apiManifestPath: string;
   readonly actionsManifestPath: string;
@@ -91,11 +106,22 @@ interface RawCommandLeaf {
   readonly absolutePath: string;
 }
 
+interface RawClaimedBranchNode {
+  readonly kind: "ClaimedBranch";
+  readonly slug: string;
+  readonly pluginName: string;
+  readonly subtree: ClaimedSubtree;
+}
+
+type RawSubgroupChild =
+  | { readonly kind: "Leaf"; readonly leaf: RawCommandLeaf }
+  | RawClaimedBranchNode;
+
 interface RawSubgroupNode {
   readonly kind: "SubcommandGroup";
   readonly slug: string;
   readonly metaPath: Option.Option<string>;
-  readonly subcommands: ReadonlyArray<RawCommandLeaf>;
+  readonly subcommands: ReadonlyArray<RawSubgroupChild>;
 }
 
 interface RawCommandGroupNode {
@@ -103,7 +129,9 @@ interface RawCommandGroupNode {
   readonly slug: string;
   readonly metaPath: Option.Option<string>;
   readonly children: ReadonlyArray<
-    { readonly kind: "Leaf"; readonly leaf: RawCommandLeaf } | RawSubgroupNode
+    | { readonly kind: "Leaf"; readonly leaf: RawCommandLeaf }
+    | RawClaimedBranchNode
+    | RawSubgroupNode
   >;
 }
 
@@ -117,10 +145,16 @@ interface ScannedDirParts {
   readonly subdirs: ReadonlyArray<RawDirEntry>;
 }
 
+interface ClaimedPluginEntry {
+  readonly pluginName: string;
+  readonly subtree: ClaimedSubtree;
+}
+
 interface DiscoveredCommandTree {
   readonly entries: ReadonlyArray<RawCommandTreeEntry>;
   readonly leafPaths: ReadonlyArray<string>;
   readonly metaPaths: ReadonlyArray<string>;
+  readonly claims: ReadonlyArray<ClaimedPluginEntry>;
 }
 
 const toPosixPath = (filePath: string): string => filePath.split(sep).join(posix.sep);
@@ -330,24 +364,136 @@ const scanCommandDir = (
     return { groupMeta, leaves, subdirs };
   });
 
+const makeVirtualFs = (commandsDir: string): VirtualFs => ({
+  readDir: (absoluteDir) =>
+    Effect.map(readDirEntries(absoluteDir), (entries): ReadonlyArray<VirtualDirEntry> =>
+      entries.map((entry) => ({
+        name: entry.name,
+        absolutePath: entry.absolutePath,
+        relPath: toPosixPath(relative(commandsDir, entry.absolutePath)),
+        isDirectory: entry.isDirectory,
+        isFile: entry.isFile,
+      })),
+    ),
+});
+
+const tryClaimDirectory = (
+  plugins: ReadonlyArray<CodegenPlugin>,
+  ctx: DirectoryClaimContext,
+  claims: Array<ClaimedPluginEntry>,
+): Effect.Effect<
+  Option.Option<ClaimedPluginEntry>,
+  CodegenIoError | CommandHierarchyError | CodegenPluginError
+> =>
+  Effect.gen(function* () {
+    if (plugins.length === 0) {
+      return Option.none();
+    }
+
+    const matched: Array<ClaimedPluginEntry> = [];
+
+    for (const plugin of plugins) {
+      const maybeClaim = yield* plugin.claimDirectory(ctx);
+
+      if (Option.isSome(maybeClaim)) {
+        matched.push({ pluginName: plugin.name, subtree: maybeClaim.value });
+      }
+    }
+
+    const firstMatch = matched[0];
+    const secondMatch = matched[1];
+
+    if (firstMatch !== undefined && secondMatch !== undefined) {
+      return yield* new CodegenPluginError({
+        plugin: secondMatch.pluginName,
+        path: ctx.relPath,
+        reason: `Overlapping directory claim for "${ctx.relPath}" between plugins "${firstMatch.pluginName}" and "${secondMatch.pluginName}".`,
+      });
+    }
+
+    const winner = matched[0];
+
+    if (winner === undefined) {
+      return Option.none();
+    }
+
+    claims.push(winner);
+
+    return Option.some(winner);
+  });
+
 const scanSubcommandGroupDir = (
   dir: string,
   relPath: string,
+  rootSlug: string,
   slug: string,
-): Effect.Effect<Option.Option<RawSubgroupNode>, CodegenIoError | CommandHierarchyError> =>
+  plugins: ReadonlyArray<CodegenPlugin>,
+  virtualFs: VirtualFs,
+  claims: Array<ClaimedPluginEntry>,
+): Effect.Effect<
+  Option.Option<RawSubgroupNode>,
+  CodegenIoError | CommandHierarchyError | CodegenPluginError
+> =>
   Effect.gen(function* () {
     const parts = yield* scanCommandDir(dir, relPath);
 
+    let leafSlugs = HashSet.empty<string>();
+
+    for (const leaf of parts.leaves) {
+      leafSlugs = HashSet.add(leafSlugs, leaf.slug);
+    }
+
+    const subcommands: Array<RawSubgroupChild> = parts.leaves.map((leaf) => ({
+      kind: "Leaf" as const,
+      leaf,
+    }));
+
     for (const nestedDir of parts.subdirs) {
+      const nestedRelPath = `${relPath}/${nestedDir.name}`;
+      const nestedEntries = yield* virtualFs.readDir(nestedDir.absolutePath);
+
+      const maybeClaim = yield* tryClaimDirectory(
+        plugins,
+        {
+          scope: "commands",
+          depth: 3,
+          rootSlug,
+          groupSlug: Option.some(slug),
+          slug: nestedDir.name,
+          relPath: nestedRelPath,
+          absoluteDir: nestedDir.absolutePath,
+          entries: nestedEntries,
+          fs: virtualFs,
+        },
+        claims,
+      );
+
+      if (Option.isSome(maybeClaim)) {
+        if (HashSet.has(leafSlugs, nestedDir.name)) {
+          return yield* new CommandHierarchyError({
+            path: nestedRelPath,
+            reason: `Subcommand "${nestedRelPath}" collides with claimed branch folder "${nestedRelPath}/".`,
+          });
+        }
+
+        subcommands.push({
+          kind: "ClaimedBranch",
+          slug: nestedDir.name,
+          pluginName: maybeClaim.value.pluginName,
+          subtree: maybeClaim.value.subtree,
+        });
+        continue;
+      }
+
       if (yield* hasAnyCommandContent(nestedDir.absolutePath)) {
         return yield* new CommandHierarchyError({
-          path: `${relPath}/${nestedDir.name}`,
-          reason: `Command hierarchy at "${relPath}/${nestedDir.name}" exceeds Discord's maximum depth of 3.`,
+          path: nestedRelPath,
+          reason: `Command hierarchy at "${nestedRelPath}" exceeds Discord's maximum depth of 3.`,
         });
       }
     }
 
-    if (parts.leaves.length === 0) {
+    if (subcommands.length === 0) {
       if (Option.isSome(parts.groupMeta)) {
         return yield* new CommandHierarchyError({
           path: relPath,
@@ -360,25 +506,38 @@ const scanSubcommandGroupDir = (
 
     yield* validateCommandSlug(slug, relPath);
 
-    if (parts.leaves.length > MAX_CHILDREN_PER_GROUP) {
+    if (subcommands.length > MAX_CHILDREN_PER_GROUP) {
       return yield* new CommandHierarchyError({
         path: relPath,
-        reason: `Subcommand group "${relPath}" contains ${String(parts.leaves.length)} subcommands, exceeding Discord's limit of ${String(MAX_CHILDREN_PER_GROUP)}.`,
+        reason: `Subcommand group "${relPath}" contains ${String(subcommands.length)} subcommands, exceeding Discord's limit of ${String(MAX_CHILDREN_PER_GROUP)}.`,
       });
     }
+
+    subcommands.sort((left, right) => {
+      const leftSlug = left.kind === "Leaf" ? left.leaf.slug : left.slug;
+      const rightSlug = right.kind === "Leaf" ? right.leaf.slug : right.slug;
+
+      return leftSlug.localeCompare(rightSlug);
+    });
 
     return Option.some({
       kind: "SubcommandGroup",
       slug,
       metaPath: parts.groupMeta,
-      subcommands: parts.leaves,
+      subcommands,
     });
   });
 
 const scanCommandGroupDir = (
   dir: string,
   slug: string,
-): Effect.Effect<Option.Option<RawCommandGroupNode>, CodegenIoError | CommandHierarchyError> =>
+  plugins: ReadonlyArray<CodegenPlugin>,
+  virtualFs: VirtualFs,
+  claims: Array<ClaimedPluginEntry>,
+): Effect.Effect<
+  Option.Option<RawCommandGroupNode>,
+  CodegenIoError | CommandHierarchyError | CodegenPluginError
+> =>
   Effect.gen(function* () {
     const parts = yield* scanCommandDir(dir, slug);
 
@@ -389,16 +548,56 @@ const scanCommandGroupDir = (
     }
 
     const children: Array<
-      { readonly kind: "Leaf"; readonly leaf: RawCommandLeaf } | RawSubgroupNode
+      | { readonly kind: "Leaf"; readonly leaf: RawCommandLeaf }
+      | RawClaimedBranchNode
+      | RawSubgroupNode
     > = parts.leaves.map((leaf) => ({ kind: "Leaf" as const, leaf }));
 
     for (const subDir of parts.subdirs) {
       const subPath = `${slug}/${subDir.name}`;
+      const subEntries = yield* virtualFs.readDir(subDir.absolutePath);
+
+      const maybeClaim = yield* tryClaimDirectory(
+        plugins,
+        {
+          scope: "commands",
+          depth: 2,
+          rootSlug: slug,
+          groupSlug: Option.none(),
+          slug: subDir.name,
+          relPath: subPath,
+          absoluteDir: subDir.absolutePath,
+          entries: subEntries,
+          fs: virtualFs,
+        },
+        claims,
+      );
+
+      if (Option.isSome(maybeClaim)) {
+        if (HashSet.has(leafSlugs, subDir.name)) {
+          return yield* new CommandHierarchyError({
+            path: subPath,
+            reason: `Subcommand "${subPath}" collides with claimed branch folder "${subPath}/".`,
+          });
+        }
+
+        children.push({
+          kind: "ClaimedBranch",
+          slug: subDir.name,
+          pluginName: maybeClaim.value.pluginName,
+          subtree: maybeClaim.value.subtree,
+        });
+        continue;
+      }
 
       const maybeSubgroup = yield* scanSubcommandGroupDir(
         subDir.absolutePath,
         subPath,
+        slug,
         subDir.name,
+        plugins,
+        virtualFs,
+        claims,
       );
 
       if (Option.isNone(maybeSubgroup)) {
@@ -477,12 +676,18 @@ const collectCommandPaths = (
         continue;
       }
 
+      if (child.kind === "ClaimedBranch") {
+        continue;
+      }
+
       if (Option.isSome(child.metaPath)) {
         metaPaths.push(child.metaPath.value);
       }
 
-      for (const leaf of child.subcommands) {
-        leafPaths.push(leaf.absolutePath);
+      for (const sub of child.subcommands) {
+        if (sub.kind === "Leaf") {
+          leafPaths.push(sub.leaf.absolutePath);
+        }
       }
     }
   }
@@ -492,8 +697,25 @@ const collectCommandPaths = (
 
 const discoverCommandTree = (
   commandsDir: string,
-): Effect.Effect<DiscoveredCommandTree, CodegenIoError | CommandHierarchyError> =>
+  plugins: ReadonlyArray<CodegenPlugin>,
+): Effect.Effect<
+  DiscoveredCommandTree,
+  CodegenIoError | CommandHierarchyError | CodegenPluginError
+> =>
   Effect.gen(function* () {
+    const virtualFs = makeVirtualFs(commandsDir);
+    const claims: Array<ClaimedPluginEntry> = [];
+    const rootEntries = yield* virtualFs.readDir(commandsDir);
+
+    for (const entry of rootEntries) {
+      if (entry.isFile && (entry.name === "_branch.ts" || entry.name === "_branch.tsx")) {
+        return yield* new CommandHierarchyError({
+          path: `commands/${entry.name}`,
+          reason: `"${entry.name}" is not allowed directly at routes/bot/commands/.`,
+        });
+      }
+    }
+
     const parts = yield* scanCommandDir(commandsDir, "");
 
     if (Option.isSome(parts.groupMeta)) {
@@ -515,7 +737,39 @@ const discoverCommandTree = (
     }));
 
     for (const groupDir of parts.subdirs) {
-      const maybeGroup = yield* scanCommandGroupDir(groupDir.absolutePath, groupDir.name);
+      const groupDirEntries = yield* virtualFs.readDir(groupDir.absolutePath);
+
+      const maybeDepth1Claim = yield* tryClaimDirectory(
+        plugins,
+        {
+          scope: "commands",
+          depth: 1,
+          rootSlug: groupDir.name,
+          groupSlug: Option.none(),
+          slug: groupDir.name,
+          relPath: groupDir.name,
+          absoluteDir: groupDir.absolutePath,
+          entries: groupDirEntries,
+          fs: virtualFs,
+        },
+        claims,
+      );
+
+      if (Option.isSome(maybeDepth1Claim)) {
+        return yield* new CodegenPluginError({
+          plugin: maybeDepth1Claim.value.pluginName,
+          path: groupDir.name,
+          reason: `Plugin "${maybeDepth1Claim.value.pluginName}" cannot claim depth-1 command directory "${groupDir.name}". Directory claims are only supported at depth 2 or depth 3.`,
+        });
+      }
+
+      const maybeGroup = yield* scanCommandGroupDir(
+        groupDir.absolutePath,
+        groupDir.name,
+        plugins,
+        virtualFs,
+        claims,
+      );
 
       if (Option.isNone(maybeGroup)) {
         continue;
@@ -540,7 +794,7 @@ const discoverCommandTree = (
 
     const { leafPaths, metaPaths } = collectCommandPaths(entries);
 
-    return { entries, leafPaths, metaPaths };
+    return { entries, leafPaths, metaPaths, claims };
   });
 
 const discoverNonCommandBotFiles = (
@@ -813,21 +1067,59 @@ const makeCollectContextMenusItem = (identifier: string): FormattedArrayItem => 
   renderMultiline: (itemIndent) => `${itemIndent}...Command.collectContextMenus(${identifier}),`,
 });
 
+const RESERVED_IDENTIFIERS = new Set<string>([
+  "botRoutes",
+  "Action",
+  "Command",
+  "CommandGroup",
+  "SubcommandGroup",
+]);
+
+const isReservedIdentifier = (ident: string): boolean =>
+  RESERVED_IDENTIFIERS.has(ident) || /^botRoute\d+$/.test(ident) || /^botGroupMeta\d+$/.test(ident);
+
+const contributionLookupKey = (
+  rootSlug: string,
+  groupSlug: Option.Option<string>,
+  branchSlug: string,
+): string =>
+  Option.isSome(groupSlug)
+    ? `${rootSlug}/${groupSlug.value}/${branchSlug}`
+    : `${rootSlug}/${branchSlug}`;
+
+const makeRawExprItem = (expr: string): FormattedArrayItem => ({
+  singleLine: Option.some(expr),
+  renderMultiline: (itemIndent) => `${itemIndent}${expr},`,
+});
+
 const renderSubgroupExpr = (
+  rootSlug: string,
   subgroup: RawSubgroupNode,
   routeByPath: ReadonlyMap<string, DiscoveredRoute>,
   metaByPath: ReadonlyMap<string, DiscoveredRoute>,
+  contributionByKey: ReadonlyMap<string, BotRouteContribution>,
 ): string => {
   const metaLine = Option.match(subgroup.metaPath, {
     onNone: () => `        description: ${JSON.stringify(`${subgroup.slug} commands`)},`,
     onSome: (metaPath) => `        meta: ${lookupIdentifier(metaByPath, metaPath)},`,
   });
 
-  const leaves = subgroup.subcommands.map((leaf) =>
-    makeBindSubcommandItem(lookupIdentifier(routeByPath, leaf.absolutePath), leaf.slug),
-  );
+  const subItems = subgroup.subcommands.map((sub) => {
+    if (sub.kind === "Leaf") {
+      return makeBindSubcommandItem(
+        lookupIdentifier(routeByPath, sub.leaf.absolutePath),
+        sub.leaf.slug,
+      );
+    }
 
-  const subcommandsBlock = formatArray("        subcommands: ", ",", "        ", leaves);
+    const contrib = contributionByKey.get(
+      contributionLookupKey(rootSlug, Option.some(subgroup.slug), sub.slug),
+    );
+
+    return makeRawExprItem(contrib !== undefined ? contrib.subcommandExpr : sub.slug);
+  });
+
+  const subcommandsBlock = formatArray("        subcommands: ", ",", "        ", subItems);
 
   return [
     "      SubcommandGroup.make({",
@@ -844,9 +1136,11 @@ const collectGroupLeafPaths = (group: RawCommandGroupNode): ReadonlyArray<string
   for (const child of group.children) {
     if (child.kind === "Leaf") {
       paths.push(child.leaf.absolutePath);
-    } else {
-      for (const leaf of child.subcommands) {
-        paths.push(leaf.absolutePath);
+    } else if (child.kind === "SubcommandGroup") {
+      for (const sub of child.subcommands) {
+        if (sub.kind === "Leaf") {
+          paths.push(sub.leaf.absolutePath);
+        }
       }
     }
   }
@@ -858,6 +1152,7 @@ const renderCommandEntryItems = (
   entry: RawCommandTreeEntry,
   routeByPath: ReadonlyMap<string, DiscoveredRoute>,
   metaByPath: ReadonlyMap<string, DiscoveredRoute>,
+  contributionByKey: ReadonlyMap<string, BotRouteContribution>,
 ): ReadonlyArray<FormattedArrayItem> => {
   if (entry.kind === "Leaf") {
     return [
@@ -873,17 +1168,28 @@ const renderCommandEntryItems = (
     onSome: (metaPath) => `    meta: ${lookupIdentifier(metaByPath, metaPath)},`,
   });
 
-  const children: ReadonlyArray<FormattedArrayItem> = entry.children.map((child) =>
-    child.kind === "Leaf"
-      ? makeBindSubcommandItem(
-          lookupIdentifier(routeByPath, child.leaf.absolutePath),
-          child.leaf.slug,
-        )
-      : {
-          singleLine: Option.none(),
-          renderMultiline: () => renderSubgroupExpr(child, routeByPath, metaByPath),
-        },
-  );
+  const children: ReadonlyArray<FormattedArrayItem> = entry.children.map((child) => {
+    if (child.kind === "Leaf") {
+      return makeBindSubcommandItem(
+        lookupIdentifier(routeByPath, child.leaf.absolutePath),
+        child.leaf.slug,
+      );
+    }
+
+    if (child.kind === "ClaimedBranch") {
+      const contrib = contributionByKey.get(
+        contributionLookupKey(entry.slug, Option.none(), child.slug),
+      );
+
+      return makeRawExprItem(contrib !== undefined ? contrib.subcommandExpr : child.slug);
+    }
+
+    return {
+      singleLine: Option.none(),
+      renderMultiline: () =>
+        renderSubgroupExpr(entry.slug, child, routeByPath, metaByPath, contributionByKey),
+    };
+  });
 
   const subcommandsBlock = formatArray("    subcommands: ", ",", "    ", children);
 
@@ -908,11 +1214,285 @@ const renderCommandEntryItems = (
   ];
 };
 
+interface PluginImportBucket {
+  defaultAs: Option.Option<string>;
+  readonly named: Set<string>;
+}
+
+const bindDefaultImport = (
+  from: string,
+  defaultAs: string,
+  bucket: PluginImportBucket,
+  boundLocals: Map<string, string>,
+): Effect.Effect<void, CodegenPluginError> => {
+  if (isReservedIdentifier(defaultAs)) {
+    return Effect.fail(
+      new CodegenPluginError({
+        plugin: "codegen",
+        path: from,
+        reason: `Plugin attempted to bind reserved identifier "${defaultAs}".`,
+      }),
+    );
+  }
+
+  if (Option.isSome(bucket.defaultAs) && bucket.defaultAs.value !== defaultAs) {
+    return Effect.fail(
+      new CodegenPluginError({
+        plugin: "codegen",
+        path: from,
+        reason: `Conflicting default import aliases "${bucket.defaultAs.value}" and "${defaultAs}" for "${from}".`,
+      }),
+    );
+  }
+
+  const existingOwner = boundLocals.get(defaultAs);
+
+  if ((existingOwner !== undefined && existingOwner !== from) || bucket.named.has(defaultAs)) {
+    return Effect.fail(
+      new CodegenPluginError({
+        plugin: "codegen",
+        path: from,
+        reason: `Conflicting import identifier "${defaultAs}" already bound by "${existingOwner ?? from}".`,
+      }),
+    );
+  }
+
+  bucket.defaultAs = Option.some(defaultAs);
+  boundLocals.set(defaultAs, from);
+
+  return Effect.void;
+};
+
+const bindNamedImports = (
+  from: string,
+  named: ReadonlyArray<string>,
+  bucket: PluginImportBucket,
+  boundLocals: Map<string, string>,
+): Effect.Effect<void, CodegenPluginError> => {
+  for (const name of named) {
+    if (isReservedIdentifier(name)) {
+      return Effect.fail(
+        new CodegenPluginError({
+          plugin: "codegen",
+          path: from,
+          reason: `Plugin attempted to import reserved identifier "${name}".`,
+        }),
+      );
+    }
+
+    const existingOwner = boundLocals.get(name);
+
+    if (
+      (existingOwner !== undefined && existingOwner !== from) ||
+      (Option.isSome(bucket.defaultAs) && bucket.defaultAs.value === name)
+    ) {
+      return Effect.fail(
+        new CodegenPluginError({
+          plugin: "codegen",
+          path: from,
+          reason: `Conflicting import identifier "${name}" already bound by "${existingOwner ?? from}".`,
+        }),
+      );
+    }
+
+    bucket.named.add(name);
+    boundLocals.set(name, from);
+  }
+
+  return Effect.void;
+};
+
+const formatPluginImportLine = (
+  from: string,
+  bucket: PluginImportBucket,
+): Option.Option<string> => {
+  const namedSorted = [...bucket.named].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const namedPart = namedSorted.length > 0 ? `{ ${namedSorted.join(", ")} }` : "";
+  const fromLiteral = JSON.stringify(from);
+
+  if (Option.isSome(bucket.defaultAs) && namedPart.length > 0) {
+    return Option.some(`import ${bucket.defaultAs.value}, ${namedPart} from ${fromLiteral};`);
+  }
+
+  if (Option.isSome(bucket.defaultAs)) {
+    return Option.some(`import ${bucket.defaultAs.value} from ${fromLiteral};`);
+  }
+
+  if (namedPart.length > 0) {
+    return Option.some(`import ${namedPart} from ${fromLiteral};`);
+  }
+
+  return Option.none();
+};
+
+const mergePluginImports = (
+  contributions: ReadonlyArray<BotRouteContribution>,
+): Effect.Effect<ReadonlyArray<string>, CodegenPluginError> =>
+  Effect.gen(function* () {
+    const order: Array<string> = [];
+    const boundLocals = new Map<string, string>();
+    const byFrom = new Map<string, PluginImportBucket>();
+
+    for (const contrib of contributions) {
+      for (const spec of contrib.imports) {
+        let bucket = byFrom.get(spec.from);
+
+        if (bucket === undefined) {
+          bucket = { defaultAs: Option.none(), named: new Set<string>() };
+          byFrom.set(spec.from, bucket);
+          order.push(spec.from);
+        }
+
+        if (spec.defaultAs !== undefined) {
+          yield* bindDefaultImport(spec.from, spec.defaultAs, bucket, boundLocals);
+        }
+
+        if (spec.named !== undefined) {
+          yield* bindNamedImports(spec.from, spec.named, bucket, boundLocals);
+        }
+      }
+    }
+
+    const lines: Array<string> = [];
+
+    for (const from of order) {
+      const bucket = byFrom.get(from);
+
+      if (bucket === undefined) {
+        continue;
+      }
+
+      const maybeLine = formatPluginImportLine(from, bucket);
+
+      if (Option.isSome(maybeLine)) {
+        lines.push(maybeLine.value);
+      }
+    }
+
+    return lines;
+  });
+
+const validatePluginContributions = (
+  claims: ReadonlyArray<ClaimedPluginEntry>,
+  contributions: ReadonlyArray<BotRouteContribution>,
+): Effect.Effect<void, CodegenPluginError> => {
+  const claimedByKey = new Map<string, ClaimedPluginEntry>();
+
+  for (const claim of claims) {
+    claimedByKey.set(
+      contributionLookupKey(
+        claim.subtree.rootSlug,
+        claim.subtree.groupSlug,
+        claim.subtree.branchSlug,
+      ),
+      claim,
+    );
+  }
+
+  const seenContributionKeys = new Set<string>();
+
+  for (const contrib of contributions) {
+    const key = contributionLookupKey(contrib.rootSlug, contrib.groupSlug, contrib.branchSlug);
+
+    if (seenContributionKeys.has(key)) {
+      return Effect.fail(
+        new CodegenPluginError({
+          plugin: "codegen",
+          path: key,
+          reason: `Duplicate BotRouteContribution emitted for "${key}".`,
+        }),
+      );
+    }
+
+    if (!claimedByKey.has(key)) {
+      return Effect.fail(
+        new CodegenPluginError({
+          plugin: "codegen",
+          path: key,
+          reason: `Plugin emitted BotRouteContribution for unclaimed route "${key}".`,
+        }),
+      );
+    }
+
+    seenContributionKeys.add(key);
+  }
+
+  for (const [key, claim] of claimedByKey) {
+    if (!seenContributionKeys.has(key)) {
+      return Effect.fail(
+        new CodegenPluginError({
+          plugin: claim.pluginName,
+          path: claim.subtree.claimedRelPath,
+          reason: `Plugin "${claim.pluginName}" claimed "${claim.subtree.claimedRelPath}" without emitting a matching BotRouteContribution.`,
+        }),
+      );
+    }
+  }
+
+  return Effect.void;
+};
+
+const buildBotImportLines = (input: {
+  readonly usesAction: boolean;
+  readonly usesCommand: boolean;
+  readonly usesCommandGroup: boolean;
+  readonly usesSubcommandGroup: boolean;
+  readonly pluginImportLines: ReadonlyArray<string>;
+  readonly allBotRoutes: ReadonlyArray<DiscoveredRoute>;
+  readonly nonCommandPaths: ReadonlySet<string>;
+  readonly metaRoutes: ReadonlyArray<DiscoveredRoute>;
+}): ReadonlyArray<string> => {
+  const helperImports: Array<string> = [];
+
+  if (input.usesAction) {
+    helperImports.push("Action");
+  }
+
+  if (input.usesCommand) {
+    helperImports.push("Command");
+  }
+
+  if (input.usesCommandGroup) {
+    helperImports.push("CommandGroup");
+  }
+
+  if (input.usesSubcommandGroup) {
+    helperImports.push("SubcommandGroup");
+  }
+
+  const importLines: Array<string> = [];
+
+  if (helperImports.length > 0) {
+    importLines.push(`import { ${helperImports.join(", ")} } from "conducord";`);
+  }
+
+  for (const line of input.pluginImportLines) {
+    importLines.push(line);
+  }
+
+  for (const route of input.allBotRoutes) {
+    if (input.nonCommandPaths.has(route.absolutePath)) {
+      importLines.push(`import ${route.identifier} from "${route.importSpecifier}";`);
+    } else {
+      importLines.push(`import * as ${route.identifier} from "${route.importSpecifier}";`);
+    }
+  }
+
+  for (const meta of input.metaRoutes) {
+    importLines.push(`import ${meta.identifier} from "${meta.importSpecifier}";`);
+  }
+
+  return importLines;
+};
+
 const renderBotManifest = (
   allBotRoutes: ReadonlyArray<DiscoveredRoute>,
   nonCommandPaths: ReadonlySet<string>,
   commandEntries: ReadonlyArray<RawCommandTreeEntry>,
   metaRoutes: ReadonlyArray<DiscoveredRoute>,
+  commandLeafCount: number,
+  contributions: ReadonlyArray<BotRouteContribution>,
+  pluginImportLines: ReadonlyArray<string>,
 ): string => {
   const routeByPath = new Map<string, DiscoveredRoute>();
 
@@ -926,12 +1506,21 @@ const renderBotManifest = (
     metaByPath.set(meta.absolutePath, meta);
   }
 
+  const contributionByKey = new Map<string, BotRouteContribution>();
+
+  for (const contrib of contributions) {
+    contributionByKey.set(
+      contributionLookupKey(contrib.rootSlug, contrib.groupSlug, contrib.branchSlug),
+      contrib,
+    );
+  }
+
   const usesAction = allBotRoutes.some(
     (route) =>
       nonCommandPaths.has(route.absolutePath) && route.normalizedPath.startsWith("actions/"),
   );
 
-  const usesCommand = commandEntries.length > 0;
+  const usesCommand = commandLeafCount > 0;
   const usesCommandGroup = commandEntries.some((entry) => entry.kind === "CommandGroup");
 
   const usesSubcommandGroup = commandEntries.some(
@@ -940,41 +1529,18 @@ const renderBotManifest = (
       entry.children.some((child) => child.kind === "SubcommandGroup"),
   );
 
-  const helperImports: Array<string> = [];
+  const importLines = buildBotImportLines({
+    usesAction,
+    usesCommand,
+    usesCommandGroup,
+    usesSubcommandGroup,
+    pluginImportLines,
+    allBotRoutes,
+    nonCommandPaths,
+    metaRoutes,
+  });
 
-  if (usesAction) {
-    helperImports.push("Action");
-  }
-
-  if (usesCommand) {
-    helperImports.push("Command");
-  }
-
-  if (usesCommandGroup) {
-    helperImports.push("CommandGroup");
-  }
-
-  if (usesSubcommandGroup) {
-    helperImports.push("SubcommandGroup");
-  }
-
-  const importLines: Array<string> = [];
-
-  if (helperImports.length > 0) {
-    importLines.push(`import { ${helperImports.join(", ")} } from "conducord";`);
-  }
-
-  for (const route of allBotRoutes) {
-    if (nonCommandPaths.has(route.absolutePath)) {
-      importLines.push(`import ${route.identifier} from "${route.importSpecifier}";`);
-    } else {
-      importLines.push(`import * as ${route.identifier} from "${route.importSpecifier}";`);
-    }
-  }
-
-  for (const meta of metaRoutes) {
-    importLines.push(`import ${meta.identifier} from "${meta.importSpecifier}";`);
-  }
+  const declarations = contributions.flatMap((contrib) => contrib.declarations);
 
   const manifestEntries: Array<FormattedArrayItem> = [];
 
@@ -998,13 +1564,22 @@ const renderBotManifest = (
   }
 
   for (const entry of commandEntries) {
-    manifestEntries.push(...renderCommandEntryItems(entry, routeByPath, metaByPath));
+    manifestEntries.push(
+      ...renderCommandEntryItems(entry, routeByPath, metaByPath, contributionByKey),
+    );
   }
 
-  const header = importLines.length > 0 ? `${importLines.join("\n")}\n\n` : "";
+  for (const contrib of contributions) {
+    for (const spreadExpr of contrib.spreadActionExprs) {
+      manifestEntries.push(makeRawExprItem(spreadExpr));
+    }
+  }
+
+  const importSection = importLines.length > 0 ? `${importLines.join("\n")}\n\n` : "";
+  const declSection = declarations.length > 0 ? `${declarations.join("\n\n")}\n\n` : "";
   const routesBlock = formatArray("export const botRoutes = ", " as const;", "", manifestEntries);
 
-  return `${header}${routesBlock}\n`;
+  return `${importSection}${declSection}${routesBlock}\n`;
 };
 
 const buildActionLinksTree = (
@@ -1134,6 +1709,8 @@ const renderApiManifest = (
   return `${typeImport}${importBlock}${routesBlock}\n\n${contractBlock}`;
 };
 
+let atomicWriteSeq = 0;
+
 const writeFileIfChanged = async (filePath: string, content: string): Promise<boolean> => {
   const nextBytes = Buffer.from(content, "utf8");
   const existingBytes = await readFile(filePath).then(Option.some, () => Option.none<Buffer>());
@@ -1142,7 +1719,15 @@ const writeFileIfChanged = async (filePath: string, content: string): Promise<bo
     return false;
   }
 
-  await writeFile(filePath, nextBytes);
+  const tmpPath = `${filePath}.${String(process.pid)}.${String(Date.now())}.${String(atomicWriteSeq++)}.tmp`;
+
+  try {
+    await writeFile(tmpPath, nextBytes);
+    await rename(tmpPath, filePath);
+  } catch (err) {
+    await unlink(tmpPath).catch(() => undefined);
+    throw err;
+  }
 
   return true;
 };
@@ -1182,13 +1767,28 @@ const isIgnoredWatchFilename = (filename: Option.Option<string>): boolean =>
 export const RouteCodegen = {
   generate: (options: RouteCodegenOptions): Effect.Effect<RouteCodegenResult, RouteCodegenError> =>
     Effect.gen(function* () {
+      const plugins = options.plugins ?? [];
+      const seenPluginNames = new Set<string>();
+
+      for (const plugin of plugins) {
+        if (seenPluginNames.has(plugin.name)) {
+          return yield* new CodegenPluginError({
+            plugin: plugin.name,
+            path: options.routesDir,
+            reason: `Duplicate codegen plugin name "${plugin.name}".`,
+          });
+        }
+
+        seenPluginNames.add(plugin.name);
+      }
+
       const resolvedRoutesDir = resolve(options.routesDir);
       const resolvedOutDir = resolve(options.outDir);
       const botDir = resolve(resolvedRoutesDir, "bot");
       const commandsDir = resolve(botDir, "commands");
 
       const nonCommandFiles = yield* discoverNonCommandBotFiles(botDir);
-      const commandTree = yield* discoverCommandTree(commandsDir);
+      const commandTree = yield* discoverCommandTree(commandsDir, plugins);
       const nonCommandPathSet = new Set<string>(nonCommandFiles);
 
       const allBotAbsolutePaths = [...nonCommandFiles, ...commandTree.leafPaths].sort();
@@ -1240,11 +1840,106 @@ export const RouteCodegen = {
       const apiManifestPath = resolve(resolvedOutDir, "conducord.api.gen.ts");
       const actionsManifestPath = resolve(resolvedOutDir, "conducord.actions.gen.ts");
 
+      const metaIdentByPath = new Map<string, string>();
+
+      for (const meta of metaRoutes) {
+        metaIdentByPath.set(meta.absolutePath, meta.identifier);
+      }
+
+      const rootMetaIdentBySlug = new Map<string, string>();
+      const subgroupMetaIdentByKey = new Map<string, string>();
+
+      for (const entry of commandTree.entries) {
+        if (entry.kind !== "CommandGroup") {
+          continue;
+        }
+
+        const rootIdent = Option.isSome(entry.metaPath)
+          ? metaIdentByPath.get(entry.metaPath.value)
+          : undefined;
+
+        if (rootIdent !== undefined) {
+          rootMetaIdentBySlug.set(entry.slug, rootIdent);
+        }
+
+        for (const child of entry.children) {
+          if (child.kind !== "SubcommandGroup" || Option.isNone(child.metaPath)) {
+            continue;
+          }
+
+          const subIdent = metaIdentByPath.get(child.metaPath.value);
+
+          if (subIdent !== undefined) {
+            subgroupMetaIdentByKey.set(`${entry.slug}/${child.slug}`, subIdent);
+          }
+        }
+      }
+
+      const identCounters = new Map<string, number>();
+
+      const allocIdent = (prefix: string): string => {
+        const next = identCounters.get(prefix) ?? 0;
+        identCounters.set(prefix, next + 1);
+
+        return `_p_${prefix}${String(next)}`;
+      };
+
+      const getGroupMetaIdents = (
+        rootSlug: string,
+        groupSlug: Option.Option<string>,
+      ): EnclosingGroupMetaIdents => {
+        const rootIdent = rootMetaIdentBySlug.get(rootSlug);
+
+        const subIdent = Option.isSome(groupSlug)
+          ? subgroupMetaIdentByKey.get(`${rootSlug}/${groupSlug.value}`)
+          : undefined;
+
+        return {
+          rootMetaIdent: rootIdent !== undefined ? Option.some(rootIdent) : Option.none(),
+          subgroupMetaIdent: subIdent !== undefined ? Option.some(subIdent) : Option.none(),
+        };
+      };
+
+      const contributions: Array<BotRouteContribution> = [];
+
+      for (const plugin of plugins) {
+        const pluginClaims = commandTree.claims
+          .filter((entry) => entry.pluginName === plugin.name)
+          .map((entry) => entry.subtree);
+
+        if (pluginClaims.length === 0) {
+          continue;
+        }
+
+        const emitted = yield* plugin.emitBotContributions({
+          outDir: resolvedOutDir,
+          toRelativeImport: (targetAbsolutePath) =>
+            toRelativeImport(resolvedOutDir, targetAbsolutePath),
+          allocIdent,
+          getGroupMetaIdents,
+          claimed: pluginClaims,
+        });
+
+        contributions.push(...emitted);
+      }
+
+      yield* validatePluginContributions(commandTree.claims, contributions);
+      const pluginImportLines = yield* mergePluginImports(contributions);
+
+      const pluginNodes: ReadonlyArray<MountedPluginTreeNode> = contributions.map((contrib) => ({
+        rootSlug: contrib.rootSlug,
+        groupSlug: contrib.groupSlug,
+        node: contrib.treeNode,
+      }));
+
       const botManifestContent = renderBotManifest(
         botRoutes,
         nonCommandPathSet,
         commandTree.entries,
         metaRoutes,
+        commandTree.leafPaths.length,
+        contributions,
+        pluginImportLines,
       );
 
       const apiManifestContent = renderApiManifest(apiRoutes, apiTree);
@@ -1255,7 +1950,7 @@ export const RouteCodegen = {
         actionHashes,
       );
 
-      return {
+      const baseResult: RouteCodegenResult = {
         botRoutes,
         apiRoutes,
         botManifestPath,
@@ -1265,6 +1960,8 @@ export const RouteCodegen = {
         apiManifestContent,
         actionsManifestContent,
       };
+
+      return pluginNodes.length > 0 ? { ...baseResult, pluginNodes } : baseResult;
     }),
 
   emit: (options: RouteCodegenOptions): Effect.Effect<RouteCodegenEmitResult, RouteCodegenError> =>
@@ -1336,6 +2033,7 @@ export const RouteCodegen = {
             const pass = RouteCodegen.emit({
               routesDir: options.routesDir,
               outDir: options.outDir,
+              plugins: options.plugins ?? [],
             }).pipe(
               Effect.flatMap((result) =>
                 onGenerated !== undefined ? onGenerated(result) : Effect.void,

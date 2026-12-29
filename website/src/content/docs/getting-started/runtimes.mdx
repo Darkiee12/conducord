@@ -99,6 +99,27 @@ const program = DiscordClient.supervise(runner.start).pipe(
 
 For app background workers and reconciliation loops that need access to `appLayer`, `ReadinessGate`, or graceful shutdown, register them via [`Conducord.make({ daemons })` or `Plugin.make({ daemons })`](../plugins/custom-plugins/#background-daemons--readinessgate) instead of manually building layers with `runner.memoMap`.
 
+### `runtimeLayer` for `DiscordRest`-Dependent Services
+
+Services that depend on Effecord's `DiscordRest` (for example, guild/member lookup repositories or Discord audit helpers) cannot live in `appLayer` if the same `ConducordApp` is also mounted on `HttpEdge.httpFromApp`, `WorkerHandler`, or `CommandSync` where `DiscordRest` is not provided.
+
+Pass those layers via `runtimeLayer` on `Conducord.make`:
+
+```ts
+import { Layer } from "effect";
+import { Conducord } from "conducord";
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: DatabaseLive,
+  // May depend on AppR, plugin services, and DiscordRest
+  runtimeLayer: DiscordAuditServiceLive,
+});
+```
+
+- `BotRunner.make` composes `app.runtimeLayer` over `appLayer` + `DiscordRest` using the runner's shared `Layer.MemoMap`, making its provided services available to Gateway commands, actions, events, and daemons.
+- `HttpEdge`, `WorkerHandler`, `CommandSync`, and CLI tools ignore `runtimeLayer` cleanly without requiring `DiscordRest`.
+
 ### `BotRunnerOptions` Reference
 
 | Option | Default | Notes |

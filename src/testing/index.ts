@@ -9,6 +9,17 @@ export {
 } from "#testing/fixtures";
 
 export {
+  TestAction,
+  TestCommand,
+  type CapturedInteractionOutcome,
+  type CapturedInteractionResult,
+  type TestActionExecuteOptions,
+  type TestCommandAutocompleteOptions,
+  type TestCommandExecuteOptions,
+  type TestModalFieldsInput,
+} from "#testing/harness";
+
+export {
   TestAutocompleteInvocationSchema,
   TestComponentInvocationSchema,
   TestInvocation,

@@ -19,6 +19,42 @@ CONDUCORD_ACTOR=ai bunx conducord sync --app ./src/app.ts --guild <GUILD_ID> --d
 | `human` (default) | Formatted route trees, progress banners, and human-friendly summaries |
 | `ai` | Compact, deterministic, machine-parseable output without ANSI noise or decorative banners |
 
+## Configuration (`conducord.config.ts`)
+
+`conducord` automatically loads `conducord.config.ts`, `.mts`, `.mjs`, or `.js` from the project root (or a custom path via `--config <path>`):
+
+```ts
+import { defineConfig } from "conducord/config";
+import { commandTreeCodegen } from "conducord/command-tree";
+
+export default defineConfig({
+  routes: "./src/routes",
+  out: "./src",
+  entry: "./src/index.ts",
+  target: "vps",
+  syncGuild: "123456789012345678",
+  codegen: {
+    plugins: [commandTreeCodegen()],
+  },
+});
+```
+
+Custom codegen plugins are constructed with `defineCodegenPlugin` from `"conducord/config"`, which attaches the `CodegenPluginTypeId` Symbol brand checked when `conducord.config.ts` is loaded:
+
+```ts
+import { Option, Effect } from "effect";
+import { defineCodegenPlugin } from "conducord/config";
+
+export const myCodegenPlugin = () =>
+  defineCodegenPlugin({
+    name: "my-org/custom-tree",
+    claimDirectory: (_ctx) => Effect.succeed(Option.none()),
+    emitBotContributions: (_ctx) => Effect.succeed([]),
+  });
+```
+
+Plugins may only claim depth-2 or depth-3 directories under `src/routes/bot/commands/`. `conducord generate` enforces a 1:1 bijection between claims and contributions, rejects colliding import bindings, and writes manifests atomically.
+
 ## `conducord init`
 
 Scaffold a new VPS (Gateway) or Cloudflare Worker project with starter routes, `.oxlintrc.json`, `AGENTS.md`, bundled `.agents/skills/conducord/` files, and initial generated manifests (`conducord.bot.gen.ts`, `conducord.api.gen.ts`, and `conducord.actions.gen.ts`):

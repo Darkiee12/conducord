@@ -374,6 +374,18 @@ const resolveCheckboxGroupOptionsSync = (
     out.push(toChoiceOption(option));
   }
 
+  if (out.length < 1 || out.length > 10) {
+    return Result.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(out.length < 1 ? 1 : 10),
+        actual: Option.some(out.length),
+        message: `CheckboxGroup must have between 1 and 10 options; received ${String(out.length)}.`,
+      }),
+    );
+  }
+
   return Result.succeed(out);
 };
 
@@ -441,6 +453,18 @@ const resolveRadioGroupOptionsSync = (
     }
 
     out.push(toChoiceOption(option));
+  }
+
+  if (out.length < 2 || out.length > 10) {
+    return Result.fail(
+      new UiValidationError({
+        code: "BUILDER_VALIDATION",
+        path,
+        limit: Option.some(out.length < 2 ? 2 : 10),
+        actual: Option.some(out.length),
+        message: `RadioGroup must have between 2 and 10 options; received ${String(out.length)}.`,
+      }),
+    );
   }
 
   if (defaultCount > 1) {
@@ -743,6 +767,22 @@ const serializeModalControlSync = (
 
       if (Option.isSome(upload.required)) {
         component.required = upload.required.value;
+      }
+
+      if (Option.isSome(upload.fileTypes)) {
+        if (upload.fileTypes.value.length > 10) {
+          return Result.fail(
+            new UiValidationError({
+              code: "BUILDER_VALIDATION",
+              path: `${path}.fileTypes`,
+              limit: Option.some(10),
+              actual: Option.some(upload.fileTypes.value.length),
+              message: `FileUpload supports at most 10 fileTypes; received ${String(upload.fileTypes.value.length)}.`,
+            }),
+          );
+        }
+
+        component.fileTypes = upload.fileTypes.value;
       }
 
       return Result.succeed(component);

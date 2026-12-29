@@ -16,9 +16,12 @@ src/
 │   │   │   └── mod/
 │   │   │       ├── _group.ts         -> CommandGroup.meta(...)
 │   │   │       ├── ban.ts            -> /mod ban (Command.subcommand + optional export const userMenu)
-│   │   │       └── role/
+│   │   │       ├── role/
 │   │   │           ├── _group.ts     -> SubcommandGroup.meta(...)
 │   │   │           └── add.ts        -> /mod role add (Command.subcommand)
+│   │   │       └── issues/           -> depth 4+ command tree (requires commandTreeCodegen())
+│   │   │           ├── _branch.ts    -> CommandTree.defineBranch(...)
+│   │   │           └── mute.tsx      -> branch.leaf(...)
 │   │   ├── actions/
 │   │   │   ├── hello.tsx             -> ActionLinks.hello
 │   │   │   └── tickets/
@@ -48,10 +51,11 @@ Never edit `*.gen.ts` files manually. They are overwritten on every `conducord g
 
 - **Default exports required (+ optional co-located context menus)**: Every route file under `src/routes/bot/` or `src/routes/api/` must `export default` its route definition (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.*`, `Event.make`, or RPC).
 - **Co-located context menus**: Any command file under `src/routes/bot/commands/` (at root, depth 2, or depth 3) may also export `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)`. Codegen emits filesystem-only namespace imports (`import * as botRoute0 from "..."`) passed to `Command.collectRouteModule` (at root) or `Command.collectContextMenus` (for nested subcommands), automatically lifting co-located context menus to top-level `botRoutes` while keeping Cloudflare Workers bundles isolated.
-- **Ignored files**: Files or directories prefixed with `_` (except `_group.ts` / `_group.tsx` inside `commands/`) or `.` are skipped by codegen. This makes `_shared.ts` or `_components.tsx` safe for colocated helpers.
+- **Ignored files**: Files or directories prefixed with `_` (except `_group.ts`/`.tsx` and `_branch.ts`/`.tsx` inside `commands/`) or `.` are skipped by codegen. This makes `_shared.ts` or `_components.tsx` safe for colocated helpers.
 - **Automatic slash name binding**: If a file-routed `Command.slash` or `Command.subcommand` omits `name`, `RouteCodegen` binds the filename automatically via `Command.collectRouteModule` / `Command.bindName(mod.default, "filename")`.
-- **Up to 3 command levels**:
+- **Standard 1–3 command levels + depth 4+ `_branch.ts` trees**:
   - Level 1: `commands/ping.tsx` (`Command.slash`, `Command.userMenu`, or `Command.messageMenu`) -> `/ping`
   - Level 2: `commands/mod/_group.ts` (`CommandGroup.meta`) + `commands/mod/ban.ts` (`Command.subcommand`) -> `/mod ban`
   - Level 3: `commands/mod/role/_group.ts` (`SubcommandGroup.meta`) + `commands/mod/role/add.ts` (`Command.subcommand`) -> `/mod role add`
+  - Depth 4+: Enable `commandTreeCodegen()` in `conducord.config.ts` and place `_branch.ts` (`CommandTree.defineBranch` / `CommandTree.defineSubBranch`) at depth 2 or 3 with `branch.leaf(...)` files at any nesting depth (see [Command Trees](/core/command-tree/)).
 - **Action path binding**: Actions under `src/routes/bot/actions/` that omit an explicit `id` receive a deterministic hashed route path via `Action.bindPath`.

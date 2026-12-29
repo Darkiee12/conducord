@@ -405,11 +405,13 @@ export const encodeCustomId = (
 
     const encoded = parts.join(CUSTOM_ID_SEPARATOR);
 
-    if (encoded.length > CUSTOM_ID_MAX_LENGTH) {
+    const byteLength = textEncoder.encode(encoded).byteLength;
+
+    if (byteLength > CUSTOM_ID_MAX_LENGTH) {
       return Effect.fail(
         new CustomIdOverflowError({
           routeKey,
-          actualLength: encoded.length,
+          actualLength: byteLength,
           maxLength: CUSTOM_ID_MAX_LENGTH,
         }),
       );

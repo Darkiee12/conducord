@@ -10,6 +10,7 @@ import {
   Layer,
   Option,
   Predicate,
+  Queue,
   Redacted,
   Ref,
   Schema,
@@ -45,7 +46,7 @@ export interface HmrClientOptions {
   readonly shardState?: DiscordClientLayerOptions["shardState"];
 }
 
-type AnyHmrApp = ConducordApp<never, never, never, Error, unknown, unknown>;
+type AnyHmrApp = ConducordApp<never, never, never, Error, unknown, unknown, never, unknown>;
 
 export interface HmrLoadedEntry {
   readonly app: AnyHmrApp;
@@ -69,6 +70,7 @@ export interface HmrRunnerOptions {
   readonly cwd?: string;
   readonly hmrDrainTimeoutMs?: number;
   readonly onAppLoaded?: (app: AnyHmrApp) => Effect.Effect<void, never, DiscordRest>;
+  readonly reloadTrigger?: Queue.Dequeue<void>;
 }
 
 const DEFAULT_HMR_DRAIN_TIMEOUT_MS = 5_000;
@@ -373,7 +375,7 @@ export const runHmrDev = (options: HmrRunnerOptions): Effect.Effect<void, HmrCli
               appType: "custom",
               server: { middlewareMode: true, hmr: false },
               ssr: {
-                external: ["effect", "effecord", "conducord"],
+                external: true,
               },
               resolve: {
                 builtins: [/^bun:/, "bun"],
@@ -481,11 +483,16 @@ export const runHmrDev = (options: HmrRunnerOptions): Effect.Effect<void, HmrCli
             ),
           );
 
+          let closed = false;
           let reloadTimer: ReturnType<typeof setTimeout> | undefined = undefined;
           let reloadRunning = false;
           let reloadQueued = false;
 
           const triggerReload = (): void => {
+            if (closed) {
+              return;
+            }
+
             if (reloadRunning) {
               reloadQueued = true;
 
@@ -497,15 +504,30 @@ export const runHmrDev = (options: HmrRunnerOptions): Effect.Effect<void, HmrCli
             void runWithServices(reloadEffect).finally(() => {
               reloadRunning = false;
 
-              if (reloadQueued) {
+              if (!closed && reloadQueued) {
                 reloadQueued = false;
                 triggerReload();
               }
             });
           };
 
+          if (options.reloadTrigger !== undefined) {
+            const triggerQueue = options.reloadTrigger;
+            yield* Effect.forkChild(
+              Effect.forever(
+                Queue.take(triggerQueue).pipe(
+                  Effect.flatMap(() =>
+                    Effect.sync(() => {
+                      triggerReload();
+                    }),
+                  ),
+                ),
+              ),
+            );
+          }
+
           const onFileChange = (changedPath: string): void => {
-            if (changedPath.includes("node_modules")) {
+            if (closed || changedPath.includes("node_modules") || changedPath.endsWith(".gen.ts")) {
               return;
             }
 
@@ -524,6 +546,8 @@ export const runHmrDev = (options: HmrRunnerOptions): Effect.Effect<void, HmrCli
 
           yield* Effect.addFinalizer(() =>
             Effect.sync(() => {
+              closed = true;
+              reloadQueued = false;
               server.watcher.off("change", onFileChange);
               server.watcher.off("add", onFileChange);
 

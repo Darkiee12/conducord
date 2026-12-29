@@ -1,3 +1,5 @@
+import { Option } from "effect";
+import type { ClaimedTreeNode, MountedPluginTreeNode } from "./codegen-plugin.ts";
 import type { DiscoveredRoute } from "./generate.ts";
 
 interface TreeNode {
@@ -14,7 +16,7 @@ const insertPath = (
   root: TreeNode,
   segments: ReadonlyArray<string>,
   prefixFirst?: string,
-): void => {
+): TreeNode => {
   let cursor = root;
 
   for (const [index, segment] of segments.entries()) {
@@ -28,6 +30,21 @@ const insertPath = (
       cursor.children.set(label, next);
       cursor = next;
     }
+  }
+
+  return cursor;
+};
+
+const insertClaimedNode = (parent: TreeNode, claimed: ClaimedTreeNode): void => {
+  const existing = parent.children.get(claimed.label);
+  const target = existing ?? makeNode(claimed.label);
+
+  if (existing === undefined) {
+    parent.children.set(claimed.label, target);
+  }
+
+  for (const child of claimed.children) {
+    insertClaimedNode(target, child);
   }
 };
 
@@ -49,6 +66,7 @@ const renderChildren = (node: TreeNode, indent: string, lines: Array<string>): v
 export interface RouteTreeInput {
   readonly botRoutes: ReadonlyArray<Pick<DiscoveredRoute, "normalizedPath">>;
   readonly apiRoutes: ReadonlyArray<Pick<DiscoveredRoute, "normalizedPath">>;
+  readonly pluginNodes?: ReadonlyArray<MountedPluginTreeNode>;
 }
 
 export const formatRouteTree = (input: RouteTreeInput): string => {
@@ -82,6 +100,19 @@ export const formatRouteTree = (input: RouteTreeInput): string => {
     }
   }
 
+  const pluginNodes = input.pluginNodes ?? [];
+
+  for (const mounted of pluginNodes) {
+    commandCount += 1;
+
+    const mountSegments = Option.isSome(mounted.groupSlug)
+      ? [mounted.rootSlug, mounted.groupSlug.value]
+      : [mounted.rootSlug];
+
+    const mountPoint = insertPath(commandsRoot, mountSegments, "/");
+    insertClaimedNode(mountPoint, mounted.node);
+  }
+
   for (const route of input.apiRoutes) {
     const parts = route.normalizedPath.split("/").filter((part) => part.length > 0);
 
@@ -90,8 +121,10 @@ export const formatRouteTree = (input: RouteTreeInput): string => {
     }
   }
 
+  const totalBotCount = input.botRoutes.length + pluginNodes.length;
+
   const root = makeNode(
-    `Conducord Routes (${String(input.botRoutes.length)} bot, ${String(input.apiRoutes.length)} api)`,
+    `Conducord Routes (${String(totalBotCount)} bot, ${String(input.apiRoutes.length)} api)`,
   );
 
   const sections: Array<{ readonly count: number; readonly node: TreeNode }> = [

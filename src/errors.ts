@@ -89,6 +89,15 @@ export class StaleInteractionError extends Data.TaggedError("StaleInteractionErr
   readonly reason: string;
 }> {}
 
+export class ModalFieldDecodeError extends Data.TaggedError("ModalFieldDecodeError")<{
+  readonly field: string;
+  readonly reason: string;
+  readonly routeKey: string;
+}> {
+  static readonly is = (value: unknown): value is ModalFieldDecodeError =>
+    value instanceof ModalFieldDecodeError || Predicate.isTagged(value, "ModalFieldDecodeError");
+}
+
 export class UiValidationError extends Data.TaggedError("UiValidationError")<{
   readonly code: UiValidationErrorCode;
   readonly path: string;

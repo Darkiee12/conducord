@@ -51,7 +51,9 @@ import {
 } from "./schedule.ts";
 import {
   type AnyTaskDefinition,
+  type AnyTaskSpec,
   type TaskDefinition,
+  type TaskEnqueueContract,
   type TaskExecutionOutcome,
   type TaskFailureEvent,
   TaskJobId,
@@ -89,27 +91,36 @@ type ScheduleTaskError =
   | TaskPayloadEncodeError
   | TaskDriverError;
 
-export interface TaskSchedulerService {
-  readonly scheduleOnce: <Name extends string, A, I, E, R>(
-    task: TaskDefinition<Name, A, I, E, R>,
+export interface TaskProducerService {
+  readonly scheduleOnce: <Name extends string, A, I>(
+    task: TaskEnqueueContract<Name, A, I>,
     options: ScheduleOnceOptions,
     ...payload: TaskPayloadArgs<A>
   ) => Effect.Effect<TaskJobId, ScheduleTaskError>;
-  readonly scheduleDelay: <Name extends string, A, I, E, R>(
-    task: TaskDefinition<Name, A, I, E, R>,
+  readonly scheduleDelay: <Name extends string, A, I>(
+    task: TaskEnqueueContract<Name, A, I>,
     options: ScheduleDelayOptions,
     ...payload: TaskPayloadArgs<A>
   ) => Effect.Effect<TaskJobId, ScheduleTaskError>;
-  readonly scheduleCron: <Name extends string, A, I, E, R>(
-    task: TaskDefinition<Name, A, I, E, R>,
+  readonly scheduleCron: <Name extends string, A, I>(
+    task: TaskEnqueueContract<Name, A, I>,
     options: ScheduleCronOptions,
     ...payload: TaskPayloadArgs<A>
   ) => Effect.Effect<TaskJobId, ScheduleTaskError>;
   readonly cancel: (jobId: TaskJobId) => Effect.Effect<void, TaskDriverError>;
-  readonly cancelByKey: <Name extends string, A, I, E, R>(
-    task: TaskDefinition<Name, A, I, E, R>,
+  readonly cancelByKey: <Name extends string, A, I>(
+    task: TaskEnqueueContract<Name, A, I>,
     jobKey: string,
   ) => Effect.Effect<void, TaskDriverError>;
+  readonly syncStaticTasks: Effect.Effect<ReadonlyArray<TaskJobId>, TaskDriverError>;
+  readonly list: Effect.Effect<ReadonlyArray<ScheduledTaskInfo>, TaskDriverError>;
+}
+
+export class TaskProducer extends Context.Service<TaskProducer, TaskProducerService>()(
+  "conducord/tasks/TaskProducer",
+) {}
+
+export interface TaskSchedulerService extends TaskProducerService {
   readonly runNow: <Name extends string, A, I, E, R>(
     task: TaskDefinition<Name, A, I, E, R>,
     ...payload: TaskPayloadArgs<A>
@@ -122,13 +133,22 @@ export interface TaskSchedulerService {
     expression: string,
     options?: TriggerCronOptions,
   ) => Effect.Effect<ReadonlyArray<TaskTriggerResult>>;
-  readonly syncStaticTasks: Effect.Effect<ReadonlyArray<TaskJobId>, TaskDriverError>;
-  readonly list: Effect.Effect<ReadonlyArray<ScheduledTaskInfo>, TaskDriverError>;
 }
 
 export class TaskScheduler extends Context.Service<TaskScheduler, TaskSchedulerService>()(
   "conducord/tasks/TaskScheduler",
 ) {}
+
+export interface TasksProducerPluginOptions<
+  Name extends string = "conducord/tasks/producer",
+  DriverE = never,
+  DriverR = never,
+> {
+  readonly name?: Name | undefined;
+  readonly specs: ReadonlyArray<AnyTaskSpec>;
+  readonly driver: Layer.Layer<TaskDriver, DriverE, DriverR>;
+  readonly defaultRetry?: TaskRetryPolicy | undefined;
+}
 
 export interface TasksPluginOptions<
   TaskR = never,
@@ -244,6 +264,149 @@ const withSemaphores =
       ? taskSemaphore.value.withPermits(1)(withGlobal)
       : withGlobal;
   };
+
+const buildProducerRuntime = (options: {
+  readonly specs: ReadonlyArray<AnyTaskSpec>;
+  readonly driver: TaskDriverService;
+  readonly defaultRetry: Option.Option<TaskRetryPolicy>;
+}): Effect.Effect<TaskProducerService, TaskDuplicateError | TaskScheduleError> =>
+  Effect.gen(function* () {
+    if (Option.isSome(options.defaultRetry)) {
+      yield* validateRetryPolicy("conducord/tasks", options.defaultRetry.value);
+    }
+
+    const specMap = new Map<string, AnyTaskSpec>();
+
+    for (const spec of options.specs) {
+      if (specMap.has(spec.name)) {
+        return yield* new TaskDuplicateError({ taskName: spec.name });
+      }
+
+      if (Option.isSome(spec.schedule)) {
+        yield* validateTaskSchedule(spec.name, spec.schedule.value);
+      }
+
+      if (Option.isSome(spec.retry)) {
+        yield* validateRetryPolicy(spec.name, spec.retry.value);
+      }
+
+      if (Option.isSome(spec.concurrency)) {
+        yield* validateConcurrency(spec.name, spec.concurrency.value);
+      }
+
+      specMap.set(spec.name, spec);
+    }
+
+    const resolveRetryForSpec = (spec: AnyTaskSpec): Option.Option<TaskRetryPolicy> =>
+      Option.orElse(spec.retry, () => options.defaultRetry);
+
+    const ensureRegistered = (taskName: string): Effect.Effect<AnyTaskSpec, TaskNotFoundError> => {
+      const found = specMap.get(taskName);
+
+      return Predicate.isNotUndefined(found)
+        ? Effect.succeed(found)
+        : Effect.fail(new TaskNotFoundError({ taskName }));
+    };
+
+    const syncStaticTasks: TaskProducerService["syncStaticTasks"] = Effect.gen(function* () {
+      const createdAt = yield* Clock.currentTimeMillis;
+      const jobIds: Array<TaskJobId> = [];
+
+      for (const spec of options.specs) {
+        if (Option.isNone(spec.schedule)) {
+          continue;
+        }
+
+        const jobId = yield* options.driver.enqueue({
+          jobId: TaskJobId.staticId(spec.name),
+          taskName: spec.name,
+          payload: Option.none(),
+          schedule: spec.schedule.value,
+          retry: resolveRetryForSpec(spec),
+          createdAt,
+        });
+
+        jobIds.push(jobId);
+      }
+
+      return jobIds;
+    });
+
+    const scheduleOnce: TaskProducerService["scheduleOnce"] = (task, opts, ...payload) =>
+      Effect.gen(function* () {
+        const registered = yield* ensureRegistered(task.name);
+        const runAtMs = yield* resolveRunAtMillis(task.name, opts.runAt);
+        const encoded = yield* task.encodeArgs(payload);
+        const createdAt = yield* Clock.currentTimeMillis;
+        const jobId = resolveJobId(task.name, opts.jobKey);
+
+        return yield* options.driver.enqueue({
+          jobId,
+          taskName: task.name,
+          payload: encoded,
+          schedule: TaskSchedule.Once({ runAt: runAtMs }),
+          retry: resolveRetryForSpec(registered),
+          createdAt,
+        });
+      });
+
+    const scheduleDelay: TaskProducerService["scheduleDelay"] = (task, opts, ...payload) =>
+      Effect.gen(function* () {
+        const registered = yield* ensureRegistered(task.name);
+        const delayMs = yield* resolveDelayMillis(task.name, opts.delay);
+        const encoded = yield* task.encodeArgs(payload);
+        const createdAt = yield* Clock.currentTimeMillis;
+        const jobId = resolveJobId(task.name, opts.jobKey);
+
+        return yield* options.driver.enqueue({
+          jobId,
+          taskName: task.name,
+          payload: encoded,
+          schedule: TaskSchedule.Once({ runAt: createdAt + delayMs }),
+          retry: resolveRetryForSpec(registered),
+          createdAt,
+        });
+      });
+
+    const scheduleCron: TaskProducerService["scheduleCron"] = (task, opts, ...payload) =>
+      Effect.gen(function* () {
+        const registered = yield* ensureRegistered(task.name);
+        yield* parseCronSchedule(task.name, opts.expression, opts.timezone);
+        const encoded = yield* task.encodeArgs(payload);
+        const createdAt = yield* Clock.currentTimeMillis;
+        const jobId = resolveJobId(task.name, opts.jobKey);
+
+        return yield* options.driver.enqueue({
+          jobId,
+          taskName: task.name,
+          payload: encoded,
+          schedule: TaskSchedule.Cron({
+            expression: opts.expression,
+            timezone: opts.timezone,
+            immediate: opts.immediate,
+          }),
+          retry: resolveRetryForSpec(registered),
+          createdAt,
+        });
+      });
+
+    const cancel: TaskProducerService["cancel"] = (jobId) => options.driver.cancel(jobId);
+
+    const cancelByKey: TaskProducerService["cancelByKey"] = (task, jobKey) =>
+      options.driver.cancel(TaskJobId.make(task.name, jobKey));
+
+    const list: TaskProducerService["list"] = defaultListFromDriver(options.driver);
+
+    return {
+      scheduleOnce,
+      scheduleDelay,
+      scheduleCron,
+      cancel,
+      cancelByKey,
+      syncStaticTasks,
+      list,
+    };
+  });
 
 interface InternalTaskRuntime<TaskR> {
   readonly scheduler: TaskSchedulerService;
@@ -717,11 +880,10 @@ export const TasksPlugin = {
     const autoStart = options.autoStart ?? true;
 
     const schedulerLayer: Layer.Layer<
-      TaskScheduler,
+      TaskScheduler | TaskProducer,
       TaskDuplicateError | TaskScheduleError | TaskDriverError | DriverE,
       DriverR | ErrR | TaskR
-    > = Layer.effect(
-      TaskScheduler,
+    > = Layer.effectContext(
       Effect.gen(function* () {
         const driver = yield* TaskDriver;
         const capturedTaskCtx = yield* Effect.context<TaskR>();
@@ -741,7 +903,9 @@ export const TasksPlugin = {
           yield* runtime.startWithContext(capturedTaskCtx);
         }
 
-        return runtime.scheduler;
+        return Context.make(TaskScheduler, runtime.scheduler).pipe(
+          Context.add(TaskProducer, runtime.scheduler),
+        );
       }),
     ).pipe(Layer.provide(driverLayer));
 
@@ -769,11 +933,10 @@ export const TasksPlugin = {
       >();
 
     const pluginLayer: Layer.Layer<
-      TaskScheduler,
+      TaskScheduler | TaskProducer,
       TaskDuplicateError | TaskScheduleError | DriverE,
       DriverR | ErrR
-    > = Layer.effect(
-      TaskScheduler,
+    > = Layer.effectContext(
       Effect.gen(function* () {
         const driver = yield* TaskDriver;
         const baseErrCtx = yield* Effect.context<ErrR>();
@@ -790,7 +953,9 @@ export const TasksPlugin = {
 
         yield* Deferred.succeed(startDeferred, runtime.startWithContext);
 
-        return runtime.scheduler;
+        return Context.make(TaskScheduler, runtime.scheduler).pipe(
+          Context.add(TaskProducer, runtime.scheduler),
+        );
       }),
     ).pipe(Layer.provide(driverLayer));
 
@@ -813,6 +978,37 @@ export const TasksPlugin = {
           ),
         },
       ],
+    });
+  },
+  producer: <
+    const Name extends string = "conducord/tasks/producer",
+    DriverE = never,
+    DriverR = never,
+  >(
+    options: TasksProducerPluginOptions<Name, DriverE, DriverR>,
+  ) => {
+    const pluginName = options.name ?? "conducord/tasks/producer";
+
+    const producerLayer: Layer.Layer<
+      TaskProducer,
+      TaskDuplicateError | TaskScheduleError | DriverE,
+      DriverR
+    > = Layer.effect(
+      TaskProducer,
+      Effect.gen(function* () {
+        const driver = yield* TaskDriver;
+
+        return yield* buildProducerRuntime({
+          specs: options.specs,
+          driver,
+          defaultRetry: Option.fromUndefinedOr(options.defaultRetry),
+        });
+      }),
+    ).pipe(Layer.provide(options.driver));
+
+    return Plugin.make({
+      name: pluginName,
+      layer: producerLayer,
     });
   },
 } as const;

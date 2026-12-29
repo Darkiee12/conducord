@@ -20,6 +20,7 @@ export {
   type MenuItemActionHandlerContext,
   type ModalActionHandlerContext,
   type ModalActionRouteDefinition,
+  type AnyModalFieldDescriptor,
   type ModalFieldDescriptor,
   type ModalFieldHandle,
   type ModalFieldHandles,
@@ -102,6 +103,14 @@ export {
 } from "#bot/invocation";
 
 export {
+  RouteMeta,
+  RouteMetaKeyTypeId,
+  type RouteMetaEntry,
+  type RouteMetaInput,
+  type RouteMetaKey,
+} from "#bot/route-meta";
+
+export {
   ConducordMetrics,
   IngressDecision,
   IngressDenyResponse,
@@ -109,6 +118,7 @@ export {
   type DispatcherOptions,
   type ErrorFormatter,
   type ErrorFormatterContext,
+  type ErrorFormatterFallback,
   type ErrorFormatterResult,
   type FollowupAdapter,
   type IngressInterceptor,
@@ -309,6 +319,7 @@ export {
   CustomIdDecodeError,
   CustomIdOverflowError,
   GuardError,
+  ModalFieldDecodeError,
   PluginCollisionError,
   ResponderError,
   ResponderOperation,

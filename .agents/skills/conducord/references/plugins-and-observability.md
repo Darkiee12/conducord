@@ -100,6 +100,10 @@ yield* scheduler.scheduleDelay(
 ```
 - Custom `TaskDriver` implementations receive `TaskDriverStartOptions.concurrency` as `Option.Option<number>`.
 
+### Producer / Worker Split (`Task.spec`, `Task.handler`, `TasksPlugin.producer`, `TaskProducer`)
+- Define pure edge-safe task contracts with `Task.spec({ name, schema?, retry?, ... })` and attach worker-only execution via `Task.handler(spec, { execute, prepare? })`.
+- Mount `TasksPlugin.producer({ specs: [spec], driver })` in Worker/API processes to provide `TaskProducer` (`scheduleOnce`, `scheduleDelay`, `cancel`, `cancelByKey`, `list`) without calling `driver.start()` or leaking worker-only `R` requirements. `TasksPlugin.make` provides both `TaskScheduler` and `TaskProducer`. Full guide & code snippet: `website/src/content/docs/plugins/tasks.mdx`.
+
 ## `conducord/prefix` (Gateway / VPS Only)
 
 Key signatures (watch positional `PrefixOption` args, named `args` record, and `PrefixErrorContext`):
@@ -241,3 +245,13 @@ const authorizeFlow = Activity.run(
 - **Proxy Helpers**: Pure `ActivityProxy.url(path, opts?)`, pure `ActivityProxy.rewriteUrl(url, mappings, opts?)` (anchored host matching + `{port}` support), and opt-in `Effect.Scope`-managed `ActivityProxy.patchUrlMappings(mappings, config?)` (patches `fetch`, `WebSocket`, `XHR` preserving 2-arg async, and optional `[src]` with `<script>` recreation; SSR no-op; restores descriptors on scope close).
 - **Errors** (`Data.TaggedError`): `ActivityNotEmbeddedError`, `ActivityTimeoutError`, `ActivityRpcError`, `ActivityCloseError`, `ActivityDecodeError`.
 - **Testing**: `ActivityTransport.memory({ handlers, context })` (`layer`, `emit`, `sentCommands`, `activeSubscriptions`) and `ActivityTransport.test(...)`.
+
+## `conducord/command-tree` (Edge-Safe)
+- Full guide & examples: `website/src/content/docs/core/command-tree.mdx`.
+- **2-argument constructors**: `CommandTree.root(name, { description, children, middleware? })`, `CommandTree.group(name, { description, children, middleware? })`, `CommandTree.branch(name, { description, paramMode, sharedOptions?, fastPath?, renderMenu?, invokerOnly?, onParamError?, children, middleware? })`, `CommandTree.leaf(name, { description, params?, middleware?, handler: ({ invocation, parent, params }) => ... })`. Register with `CommandTreePlugin.make({ trees: [...] })`.
+- **`TreeParam` & `TreeShared` (2-arg `(name, config)`)**: `TreeParam.{string,integer,number,boolean,user,role,channel,mentionable,choices,multiChoice,color,attachment}(name, { description, required?, defaultValue?, ... })` (`multiChoice`, `color`, and `attachment` are modal-only; excess config keys fail at compile time) and `sharedOptions: [TreeShared.user(name, { description, required?, defaultValue? }), ...]`.
+- **Errors**: `onParamError: (err: TreeParamError) => Effect<TreeErrorResponse, E, R>` handles all 7 `TreeParamError` tags (`UnknownAction`, `MissingRequired`, `InvalidValue`, `OutOfRange`, `InvalidLength`, `InvalidChoice`, `DraftExpired`).
+- **File-based branches (`conducord/config` + `commandTreeCodegen`)**: Register `codegen: { plugins: [commandTreeCodegen()] }` in `conducord.config.ts` via `defineConfig` from `"conducord/config"` (custom plugins must use `defineCodegenPlugin` from `"conducord/config"` to attach the `CodegenPluginTypeId` brand), define depth-2/3 `_branch.ts` files with `CommandTree.defineBranch` and nested sub-branches with `CommandTree.defineSubBranch`.
+- **Boot-time precompilation**: `compileCommandTreeBranch` precompiles static 1–5 param modal `UiNode` trees, 6+ param wizard page slices/labels, cascading menu `SelectOption` nodes/placeholders, `fastPath` autocomplete choices, and inline positional/autocomplete tables once at startup; only `custom_id` encoding, visibility filtering, wizard draft prefill overlay, and input decoding run per interaction.
+- **Resolving entity IDs (`UserId` → `User`)**: `TreeShared.user` / `TreeParam.user` decode to branded `UserId` (`bigint`). Fetch the full `User` via `DiscordCache.readThrough.getUser(id)` (`effecord/cache`) or `DiscordRest.users.get({ userId: id })` (`effecord/rest`). Only same-interaction submits populate `ctx.invocation.interaction.data.resolved?.users?.[String(id)]`.
+- **6+ param modal wizards & `useDraftStore`**: Wire `appLayer: CommandTreeDraftStoreFromCacheLayer.pipe(Layer.provide(cacheLayer)) (reuse the same `cacheLayer` variable if also passing it to `CachePlugin.make({ driver: cacheLayer })`)` (where `cacheLayer = CacheDriver.memory()` or `CacheDriver.redis(...)`). When `useDraftStore: true`, `__menu__` drafts are scoped per branch path and claimed atomically on modal submit (including 1–5 param forms).
