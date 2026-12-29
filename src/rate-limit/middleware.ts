@@ -3,6 +3,7 @@ import {
   DateTime,
   Effect,
   Exit,
+  HashMap,
   Match,
   Option,
   Predicate,
@@ -13,7 +14,13 @@ import { interactionGuildId, interactionUser } from "effecord/model/interaction"
 import { Observability, type RateLimitTelemetryOutcome, TelemetryEvent } from "#observability";
 import { Guards } from "#bot/guards";
 import type { Invocation } from "#bot/invocation";
-import { Middleware, type MiddlewareDefinition, type MiddlewareStack } from "#bot/middleware";
+import {
+  Middleware,
+  type MiddlewareDefinition,
+  type MiddlewareStack,
+  type PreAckRollbackHook,
+  PreAckRollbackHooks,
+} from "#bot/middleware";
 import type { GuardError } from "#errors";
 import { checkRateLimit, createHttpRateLimitMiddleware, formatRateLimitHeaders } from "./http.ts";
 import { RateLimitKey } from "./key.ts";
@@ -39,10 +46,10 @@ interface ActiveRateLimitLease {
   reachedPostAck: boolean;
 }
 
-const ActiveRateLimitLeases = Context.Reference<ReadonlyMap<symbol, ActiveRateLimitLease>>(
+const ActiveRateLimitLeases = Context.Reference<HashMap.HashMap<symbol, ActiveRateLimitLease>>(
   "conducord/rate-limit/ActiveLeases",
   {
-    defaultValue: () => new Map(),
+    defaultValue: () => HashMap.empty(),
   },
 );
 
@@ -92,14 +99,17 @@ export interface RateLimitMiddlewareOptions<
   readonly refundOn?: RateLimitRefundPredicate;
 }
 
+type DisallowPolicyFields = {
+  readonly [K in keyof RateLimitPolicy]?: undefined;
+};
+
 export type RateLimitGuardPolicyConfig<PolicyE = never, PolicyR = never> =
   | (RateLimitPolicy & { readonly resolvePolicy?: undefined })
-  | {
+  | (DisallowPolicyFields & {
       readonly resolvePolicy: (
         invocation: Invocation,
       ) => Effect.Effect<RateLimitDecision, PolicyE, PolicyR>;
-      readonly window?: undefined;
-    };
+    });
 
 export type RateLimitGuardOptions<
   PolicyE = never,
@@ -156,25 +166,54 @@ const formatDeniedMessage = (policy: RateLimitPolicy, context: RateLimitDeniedCo
   return Predicate.isString(policy.message) ? policy.message : policy.message(context);
 };
 
+const evaluateRefundPredicate = (
+  refundOn: RateLimitRefundPredicate,
+  exit: Exit.Exit<void, unknown>,
+  key: string,
+): Effect.Effect<boolean> =>
+  Effect.try({
+    try: () => refundOn(exit),
+    catch: (cause) => (Predicate.isError(cause) ? cause.message : String(cause)),
+  }).pipe(
+    Effect.catch((reason) =>
+      Effect.logWarning("Rate limit refundOn predicate threw; skipping refund").pipe(
+        Effect.annotateLogs({
+          rate_limit_key: key,
+          reason,
+        }),
+        Effect.as(false),
+      ),
+    ),
+  );
+
 const performRefund = (
   store: RateLimitStoreService,
   lease: ActiveRateLimitLease,
 ): Effect.Effect<void> => {
   lease.refunded = true;
+  const refundFn = Option.fromUndefinedOr(store.refund);
 
-  if (store.refund === undefined) {
+  if (Option.isNone(refundFn)) {
     return Effect.logWarning(
       "Rate limit refundOn configured, but RateLimitStore does not implement refund",
     ).pipe(Effect.annotateLogs({ rate_limit_key: lease.key }));
   }
 
-  return store.refund(lease.key, lease.leaseToken).pipe(
+  return Effect.suspend(() => refundFn.value(lease.key, lease.leaseToken)).pipe(
     Effect.asVoid,
     Effect.catchTag("RateLimitStoreError", (storeError) =>
       Effect.logWarning("Rate limit refund failed", storeError.reason).pipe(
         Effect.annotateLogs({
           operation: storeError.operation,
           rate_limit_key: storeError.key,
+        }),
+      ),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Rate limit refund failed unexpectedly").pipe(
+        Effect.annotateLogs({
+          rate_limit_key: lease.key,
+          reason: String(cause),
         }),
       ),
     ),
@@ -306,7 +345,9 @@ const buildPreAckMiddleware = <PolicyE = never, PolicyR = never, BypassE = never
                 return yield* next;
               }
 
-              if (allowed.leaseToken === undefined) {
+              const leaseTokenOption = Option.fromUndefinedOr(allowed.leaseToken);
+
+              if (Option.isNone(leaseTokenOption)) {
                 if (!warnedMissingLeaseToken) {
                   warnedMissingLeaseToken = true;
                   yield* Effect.logWarning(
@@ -319,17 +360,26 @@ const buildPreAckMiddleware = <PolicyE = never, PolicyR = never, BypassE = never
 
               const lease: ActiveRateLimitLease = {
                 key,
-                leaseToken: allowed.leaseToken,
+                leaseToken: leaseTokenOption.value,
                 refunded: false,
                 reachedPostAck: false,
               };
 
               const currentLeases = yield* Effect.service(ActiveRateLimitLeases);
-              const nextLeases = new Map(currentLeases);
-              nextLeases.set(leaseId, lease);
+              const nextLeases = HashMap.set(currentLeases, leaseId, lease);
+
+              const currentHooks = yield* Effect.service(PreAckRollbackHooks);
+
+              const rollbackHook: PreAckRollbackHook = (exit) =>
+                !lease.refunded && !lease.reachedPostAck && Exit.isFailure(exit)
+                  ? performRefund(store, lease)
+                  : Effect.void;
+
+              const nextHooks = [...currentHooks, rollbackHook];
 
               return yield* next.pipe(
                 Effect.provideService(ActiveRateLimitLeases, nextLeases),
+                Effect.provideService(PreAckRollbackHooks, nextHooks),
                 Effect.onExit((exit) =>
                   !lease.refunded && !lease.reachedPostAck && Exit.isFailure(exit)
                     ? performRefund(store, lease)
@@ -377,19 +427,28 @@ const buildPostAckRefundMiddleware = (
   run: (_invocation, next) =>
     Effect.gen(function* () {
       const leases = yield* Effect.service(ActiveRateLimitLeases);
-      const lease = leases.get(leaseId);
+      const leaseOption = HashMap.get(leases, leaseId);
 
-      if (lease === undefined) {
+      if (Option.isNone(leaseOption)) {
         return yield* next;
       }
 
+      const lease = leaseOption.value;
       lease.reachedPostAck = true;
       const store = yield* RateLimitStore;
 
       return yield* next.pipe(
-        Effect.onExit((exit) =>
-          !lease.refunded && refundOn(exit) ? performRefund(store, lease) : Effect.void,
-        ),
+        Effect.onExit((exit) => {
+          if (lease.refunded) {
+            return Effect.void;
+          }
+
+          return evaluateRefundPredicate(refundOn, exit, lease.key).pipe(
+            Effect.flatMap((shouldRefund) =>
+              shouldRefund && !lease.refunded ? performRefund(store, lease) : Effect.void,
+            ),
+          );
+        }),
       );
     }),
 });

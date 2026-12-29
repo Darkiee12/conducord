@@ -1,9 +1,14 @@
 import { Context, Duration, type Effect, Option } from "effect";
 import type { CacheStoreError } from "./errors.ts";
 
+export interface CacheTagFence {
+  readonly tagEpochs: Readonly<Record<string, string>>;
+}
+
 export interface CacheSetOptions {
   readonly ttlMs: Option.Option<number>;
   readonly tags: ReadonlyArray<string>;
+  readonly expectedTagEpochs?: Readonly<Record<string, string>>;
 }
 
 export interface CacheStoreService {
@@ -15,40 +20,40 @@ export interface CacheStoreService {
   ) => Effect.Effect<void, CacheStoreError>;
   readonly delete: (key: string) => Effect.Effect<void, CacheStoreError>;
   readonly invalidateTag: (tag: string) => Effect.Effect<void, CacheStoreError>;
+  readonly captureFence?: (
+    tags: ReadonlyArray<string>,
+  ) => Effect.Effect<CacheTagFence, CacheStoreError>;
+  readonly setIfNewer?: (
+    key: string,
+    value: string,
+    version: number,
+    options: CacheSetOptions,
+  ) => Effect.Effect<boolean, CacheStoreError>;
+  readonly isCircuitOpen?: Effect.Effect<boolean>;
 }
 
 export class CacheStore extends Context.Service<CacheStore, CacheStoreService>()(
   "conducord/cache/CacheStore",
 ) {}
 
-export const buildCacheKey = (
-  name: string,
-  key: string,
-  version: Option.Option<string>,
-): string => {
+export const buildCacheKeyPrefix = (name: string, version: Option.Option<string>): string => {
   const encodedName = encodeURIComponent(name);
-  const encodedKey = encodeURIComponent(key);
 
   return Option.match(version, {
-    onNone: () => `${encodedName}:${encodedKey}`,
-    onSome: (v) => `${encodedName}:v${encodeURIComponent(v)}:${encodedKey}`,
+    onNone: () => `${encodedName}:`,
+    onSome: (v) => (v.length > 0 ? `${encodedName}:v${encodeURIComponent(v)}:` : `${encodedName}:`),
   });
 };
 
-export const resolveTtlMs = (ttl: Duration.Input | undefined): Option.Option<number> => {
-  if (ttl === undefined) {
-    return Option.none();
-  }
+export const buildCacheKey = (name: string, key: string, version: Option.Option<string>): string =>
+  `${buildCacheKeyPrefix(name, version)}${encodeURIComponent(key)}`;
 
-  const duration = Duration.fromInputUnsafe(ttl);
-  const millis = Duration.toMillis(duration);
-
-  if (millis === Infinity) {
-    return Option.none();
-  }
-
-  return Option.some(millis);
-};
+export const resolveTtlMs = (ttl: Duration.Input | undefined): Option.Option<number> =>
+  Option.fromUndefinedOr(ttl).pipe(
+    Option.flatMap(Duration.fromInput),
+    Option.map(Duration.toMillis),
+    Option.filter((millis) => Number.isFinite(millis)),
+  );
 
 export const deduplicateStrings = (items: ReadonlyArray<string>): ReadonlyArray<string> => {
   if (items.length <= 1) {

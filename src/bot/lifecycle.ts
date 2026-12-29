@@ -7,6 +7,7 @@ import {
   DateTime,
   Duration,
   Effect,
+  Exit,
   HashMap,
   Layer,
   Metric,
@@ -63,7 +64,7 @@ import {
   SlashOptionValue,
   type SlashOptionMap,
 } from "#bot/invocation";
-import { runMiddlewareChain, type AnyMiddleware } from "#bot/middleware";
+import { runMiddlewareChain, runPreAckRollbackHooks, type AnyMiddleware } from "#bot/middleware";
 import {
   EMPTY_ERROR_FORMATTER_CHAIN,
   ERROR_FORMATTER_FALLBACK,
@@ -2331,7 +2332,14 @@ export const InteractionDispatcher = {
           return DispatchResult.immediate(responseSlot.value);
         }
 
-        const ackBody = yield* ackBodyForPolicy(policy, resolved.trigger, resolved.allowUpdate);
+        const ackBody = yield* ackBodyForPolicy(
+          policy,
+          resolved.trigger,
+          resolved.allowUpdate,
+        ).pipe(
+          Effect.onError((cause) => runPreAckRollbackHooks(capturedContext, Exit.failCause(cause))),
+        );
+
         const blockedInitial = unsupportedInitialResponders(resolved.trigger, policy);
 
         const phase2RespondersContext = Context.make(InitialResponder, blockedInitial.initial).pipe(
@@ -2357,6 +2365,7 @@ export const InteractionDispatcher = {
           const phase2CauseSlot: CauseSlot<E | LifecycleError> = { value: undefined };
 
           yield* phase2Terminal().pipe(
+            Effect.onExit((exit) => runPreAckRollbackHooks(phase2Context, exit)),
             Effect.catchCause((cause) =>
               Effect.gen(function* () {
                 phase2CauseSlot.value = cause;

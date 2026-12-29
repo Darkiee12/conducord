@@ -5,14 +5,22 @@ import { redisCacheDriver } from "./drivers/redis.ts";
 export {
   Cache,
   type CacheDecodeErrorPolicy,
-  type CacheStaleStrategy,
+  type CacheLookupResult,
+  CacheLookupSource,
+  CacheStaleStrategy,
+  type CacheTtl,
   type ReadCache,
   type ReadCacheDefinition,
   type ReadWriteCache,
   type ReadWriteCacheDefinition,
 } from "./cache.ts";
 
-export type { CacheCircuitBreakerOptions } from "./drivers/circuit-breaker.ts";
+export {
+  type CacheCircuitBreakerFastFailEvent,
+  type CacheCircuitBreakerOptions,
+  CacheCircuitBreakerState,
+  type CacheCircuitBreakerStateChangeEvent,
+} from "./drivers/circuit-breaker.ts";
 
 export type { MemoryCacheDriverOptions } from "./drivers/memory.ts";
 
@@ -31,7 +39,12 @@ export {
 
 export { CachePlugin, type CachePluginDefinition, type CachePluginOptions } from "./plugin.ts";
 
-export { CacheStore, type CacheSetOptions, type CacheStoreService } from "./store.ts";
+export {
+  CacheStore,
+  type CacheSetOptions,
+  type CacheStoreService,
+  type CacheTagFence,
+} from "./store.ts";
 
 export const CacheDriver = {
   memory: memoryCacheDriver,

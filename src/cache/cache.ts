@@ -18,94 +18,76 @@ import {
   Observability,
   TelemetryEvent,
 } from "#observability";
-import { CacheCodecError, type CacheStoreError } from "./errors.ts";
-import { CacheStore, type CacheStoreService, deduplicateStrings, resolveTtlMs } from "./store.ts";
+import { CacheCodecError, CacheStoreError } from "./errors.ts";
+import {
+  buildCacheKeyPrefix,
+  type CacheSetOptions,
+  CacheStore,
+  type CacheStoreService,
+  deduplicateStrings,
+  resolveTtlMs,
+} from "./store.ts";
+import {
+  CacheStaleStrategy,
+  formatSwrPayload,
+  parseSwrPayload,
+  ResolvedSwrConfig,
+  resolveSwrConfig,
+  resolveSwrFromMillis,
+  SwrParseResult,
+} from "./swr.ts";
+
+export { CacheStaleStrategy };
+
+export const CacheLookupSource = Schema.Literals(["hit", "stale-hit", "miss"]);
+
+export type CacheLookupSource = typeof CacheLookupSource.Type;
+
+export interface CacheLookupResult<A> {
+  readonly value: A;
+  readonly source: CacheLookupSource;
+  readonly stale: boolean;
+  readonly fromCache: boolean;
+}
+
+export type CacheTtl<A> = Duration.Input | ((value: A) => Duration.Input);
 
 const INVALIDATION_CONCURRENCY = 4;
-const SWR_ENVELOPE_VERSION = 1;
-
-export type CacheStaleStrategy = "swr" | "revalidate-on-stale";
+const EMPTY_TAGS: ReadonlyArray<string> = [];
 
 export type CacheDecodeErrorPolicy =
   | "evict-and-reload"
   | "fail"
   | ((error: CacheCodecError) => Effect.Effect<void>);
 
+type NonFailingDecodeErrorPolicy =
+  | "evict-and-reload"
+  | ((error: CacheCodecError) => Effect.Effect<void>);
+
 interface CacheTelemetryState {
   outcome: CacheTelemetryOutcome;
 }
 
-interface InFlightEntry<A, FlightE> {
-  readonly deferred: Deferred.Deferred<A, FlightE>;
+interface CancellationFlag {
+  cancelled: boolean;
+}
+
+type FlightError<ReadE> =
+  | { readonly kind: "read"; readonly error: ReadE }
+  | { readonly kind: "write"; readonly error: CacheStoreError | CacheCodecError };
+
+interface InFlightEntry<A, ReadE> {
+  readonly deferred: Deferred.Deferred<A, FlightError<ReadE>>;
   readonly fiber: Fiber.Fiber<void, never>;
   readonly tags: ReadonlyArray<string>;
+  readonly cancellation: CancellationFlag;
   waiters: number;
-  cancelled: boolean;
 }
 
 interface RevalidatingEntry {
   readonly tags: ReadonlyArray<string>;
   cancelled: boolean;
 }
-
-interface SwrEnvelopeParsed {
-  readonly kind: "envelope";
-  readonly freshUntil: number;
-  readonly data: string;
-}
-
-interface SwrLegacyParsed {
-  readonly kind: "legacy";
-  readonly data: string;
-}
-
-interface SwrMalformedParsed {
-  readonly kind: "malformed";
-}
-
-type SwrParseResult = SwrEnvelopeParsed | SwrLegacyParsed | SwrMalformedParsed;
-
-const SwrEnvelopeObjectSchema = Schema.Struct({
-  __conducord_swr: Schema.Literal(SWR_ENVELOPE_VERSION),
-  freshUntil: Schema.Finite,
-  data: Schema.String,
-});
-
-const SwrMarkerSchema = Schema.Struct({
-  __conducord_swr: Schema.Literal(SWR_ENVELOPE_VERSION),
-});
-
-const SwrWireEnvelopeSchema = Schema.fromJsonString(SwrEnvelopeObjectSchema);
-
-const encodeSwrEnvelope = Schema.encodeSync(SwrWireEnvelopeSchema);
-const decodeSwrMarker = Schema.decodeUnknownOption(SwrMarkerSchema);
-const decodeSwrEnvelopeObject = Schema.decodeUnknownOption(SwrEnvelopeObjectSchema);
-
-const parseSwrPayload = (raw: string): SwrParseResult => {
-  let parsed: unknown;
-
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { kind: "legacy", data: raw };
-  }
-
-  if (Option.isSome(decodeSwrMarker(parsed))) {
-    const envelope = decodeSwrEnvelopeObject(parsed);
-
-    if (Option.isSome(envelope)) {
-      return {
-        kind: "envelope",
-        freshUntil: envelope.value.freshUntil,
-        data: envelope.value.data,
-      };
-    }
-
-    return { kind: "malformed" };
-  }
-
-  return { kind: "legacy", data: raw };
-};
 
 const emitCacheTelemetry = (
   cacheName: string,
@@ -134,11 +116,13 @@ export interface ReadCacheDefinition<K, A, I, ReadE, ReadR> {
   readonly version?: string;
   readonly key: (input: K) => string;
   readonly schema: Schema.Codec<A, I, never, never>;
-  readonly ttl?: Duration.Input;
+  readonly ttl?: CacheTtl<A>;
   readonly staleTtl?: Duration.Input;
   readonly staleStrategy?: CacheStaleStrategy;
   readonly serveStaleOnError?: (error: ReadE) => boolean;
   readonly coalesce?: boolean;
+  readonly fenceWrites?: boolean;
+  readonly compareVersion?: (value: A) => number;
   readonly onDecodeError?: CacheDecodeErrorPolicy;
   readonly tags?: (input: K) => ReadonlyArray<string>;
   readonly read: (input: K) => Effect.Effect<A, ReadE, ReadR>;
@@ -161,6 +145,11 @@ export interface ReadWriteCacheDefinition<
 export interface ReadCache<K, A, ReadE, ReadR, ReadCacheE = never, InvalidateE = never> {
   readonly name: string;
   readonly get: (input: K) => Effect.Effect<A, ReadE | ReadCacheE, ReadR | CacheStore>;
+  readonly getWithMeta: (
+    input: K,
+  ) => Effect.Effect<CacheLookupResult<A>, ReadE | ReadCacheE, ReadR | CacheStore>;
+  readonly peek: (input: K) => Effect.Effect<Option.Option<A>, ReadCacheE, CacheStore>;
+  readonly refresh: (input: K) => Effect.Effect<A, ReadE | ReadCacheE, ReadR | CacheStore>;
   readonly invalidate: (input: K) => Effect.Effect<void, InvalidateE, CacheStore>;
 }
 
@@ -182,6 +171,11 @@ interface InternalReadCacheHandle<K, A, ReadE, ReadR, ReadCacheE, InvalidateE> {
   readonly cache: ReadCache<K, A, ReadE, ReadR, ReadCacheE, InvalidateE>;
   readonly cancelByTags: (tags: ReadonlyArray<string>) => void;
 }
+
+const isCircuitOpen: Effect.Effect<boolean, never, CacheStore> = Effect.flatMap(
+  CacheStore,
+  (store) => store.isCircuitOpen ?? Effect.succeed(false),
+);
 
 const invalidateTag = (tag: string): Effect.Effect<void, CacheStoreError, CacheStore> =>
   Effect.gen(function* () {
@@ -221,21 +215,13 @@ const invalidateTags = (
   });
 };
 
-const buildCacheKeyPrefix = (name: string, version: string | undefined): string => {
-  const encodedName = encodeURIComponent(name);
-
-  return version !== undefined && version.length > 0
-    ? `${encodedName}:v=${encodeURIComponent(version)}:`
-    : `${encodedName}:`;
-};
-
 const logCacheDebug = (
   message: string,
   cacheName: string,
   storageKey: string,
   outcome: "hit" | "miss",
 ): Effect.Effect<void> =>
-  Effect.flatMap(References.MinimumLogLevel, (minLevel) =>
+  Effect.flatMap(Effect.service(References.MinimumLogLevel), (minLevel) =>
     LogLevel.isGreaterThanOrEqualTo("Debug", minLevel)
       ? Effect.logDebug(message).pipe(
           Effect.annotateLogs({
@@ -247,64 +233,14 @@ const logCacheDebug = (
       : Effect.void,
   );
 
-interface ResolvedSwrConfig {
-  readonly enabled: boolean;
-  readonly ttlMs: Option.Option<number>;
-  readonly freshTtlMs: number;
-  readonly storageTtlMs: Option.Option<number>;
-  readonly invalidConfigWarning: boolean;
-}
-
-const resolveSwrConfig = (
-  ttl: Duration.Input | undefined,
-  staleTtl: Duration.Input | undefined,
-): ResolvedSwrConfig => {
-  const ttlMs = resolveTtlMs(ttl);
-
-  if (staleTtl === undefined) {
-    return {
-      enabled: false,
-      ttlMs,
-      freshTtlMs: 0,
-      storageTtlMs: ttlMs,
-      invalidConfigWarning: false,
-    };
-  }
-
-  const staleTtlMs = resolveTtlMs(staleTtl);
-
-  if (
-    Option.isSome(ttlMs) &&
-    ttlMs.value > 0 &&
-    Option.isSome(staleTtlMs) &&
-    staleTtlMs.value > 0
-  ) {
-    return {
-      enabled: true,
-      ttlMs,
-      freshTtlMs: ttlMs.value,
-      storageTtlMs: Option.some(ttlMs.value + staleTtlMs.value),
-      invalidConfigWarning: false,
-    };
-  }
-
-  return {
-    enabled: false,
-    ttlMs,
-    freshTtlMs: 0,
-    storageTtlMs: ttlMs,
-    invalidConfigWarning: true,
-  };
-};
-
 const hasTagIntersection = (
   entryTags: ReadonlyArray<string>,
-  targetSet: ReadonlySet<string>,
+  targetTags: ReadonlySet<string>,
 ): boolean => {
   for (let i = 0; i < entryTags.length; i += 1) {
     const tag = entryTags[i];
 
-    if (tag !== undefined && targetSet.has(tag)) {
+    if (tag !== undefined && targetTags.has(tag)) {
       return true;
     }
   }
@@ -327,9 +263,43 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
   const jsonSchema = Schema.fromJsonString(definition.schema);
   const decode = Schema.decodeEffect(jsonSchema);
   const encode = Schema.encodeEffect(jsonSchema);
-  const keyPrefix = buildCacheKeyPrefix(definition.name, definition.version);
-  const swr = resolveSwrConfig(definition.ttl, definition.staleTtl);
+
+  const keyPrefix = buildCacheKeyPrefix(
+    definition.name,
+    Option.fromUndefinedOr(definition.version),
+  );
+
+  const dynamicTtlFn = Predicate.isFunction(definition.ttl) ? definition.ttl : undefined;
+  const staticTtl = Predicate.isFunction(definition.ttl) ? undefined : definition.ttl;
+  const hasStaleTtl = definition.staleTtl !== undefined;
+  const staleTtlMs = resolveTtlMs(definition.staleTtl);
+
+  const staticSwr =
+    dynamicTtlFn === undefined ? resolveSwrConfig(staticTtl, definition.staleTtl) : undefined;
+
+  const swrEnabled =
+    staticSwr !== undefined
+      ? ResolvedSwrConfig.$is("Enabled")(staticSwr)
+      : hasStaleTtl && Option.isSome(staleTtlMs) && staleTtlMs.value > 0;
+
+  const swrInvalid =
+    staticSwr !== undefined
+      ? ResolvedSwrConfig.$is("Invalid")(staticSwr)
+      : hasStaleTtl && (Option.isNone(staleTtlMs) || staleTtlMs.value <= 0);
+
+  const resolveSwrForWrite = (value: A): ResolvedSwrConfig => {
+    if (staticSwr !== undefined) {
+      return staticSwr;
+    }
+
+    const valueTtlMs = resolveTtlMs(dynamicTtlFn !== undefined ? dynamicTtlFn(value) : undefined);
+
+    return resolveSwrFromMillis(valueTtlMs, staleTtlMs, hasStaleTtl);
+  };
+
   const coalesce = definition.coalesce === true;
+  const fenceWrites = definition.fenceWrites === true;
+  const compareVersion = definition.compareVersion;
 
   const staleStrategy: CacheStaleStrategy =
     definition.staleStrategy ??
@@ -344,7 +314,7 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
     ? decodeErrorPolicy
     : undefined;
 
-  const inFlight = new Map<string, InFlightEntry<A, ReadE | CacheStoreError | CacheCodecError>>();
+  const inFlight = new Map<string, InFlightEntry<A, ReadE>>();
   const revalidating = new Map<string, RevalidatingEntry>();
   let warnedInvalidSwr = false;
 
@@ -352,7 +322,7 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
     const activeFlight = inFlight.get(storageKey);
 
     if (activeFlight !== undefined) {
-      activeFlight.cancelled = true;
+      activeFlight.cancellation.cancelled = true;
       inFlight.delete(storageKey);
     }
 
@@ -373,7 +343,7 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
 
     for (const [key, entry] of inFlight) {
       if (hasTagIntersection(entry.tags, tagSet)) {
-        entry.cancelled = true;
+        entry.cancellation.cancelled = true;
         inFlight.delete(key);
       }
     }
@@ -386,18 +356,104 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
     }
   };
 
-  const formatForStorage = (encodedJson: string): Effect.Effect<string> => {
-    if (!swr.enabled) {
-      return Effect.succeed(encodedJson);
+  type CapturedFenceState =
+    | { readonly kind: "none" }
+    | { readonly kind: "captured"; readonly expectedTagEpochs: Readonly<Record<string, string>> }
+    | { readonly kind: "skip-write" };
+
+  const captureFenceBeforeRead = (
+    store: CacheStoreService,
+    storageKey: string,
+    tags: ReadonlyArray<string>,
+    isStrict: boolean,
+  ): Effect.Effect<CapturedFenceState, CacheStoreError> => {
+    if (!fenceWrites || tags.length === 0) {
+      return Effect.succeed({ kind: "none" });
     }
 
-    return Effect.map(Clock.currentTimeMillis, (now) =>
-      encodeSwrEnvelope({
-        __conducord_swr: SWR_ENVELOPE_VERSION,
-        freshUntil: now + swr.freshTtlMs,
-        data: encodedJson,
-      }),
+    if (store.captureFence === undefined) {
+      const err = new CacheStoreError({
+        operation: "captureFence",
+        key: Option.some(storageKey),
+        reason: "CacheStore does not support tag-epoch fencing (captureFence)",
+      });
+
+      if (isStrict) {
+        return Effect.fail(err);
+      }
+
+      return Effect.logWarning(
+        "CacheStore lacks captureFence; skipping fenced write-back to preserve safety",
+      ).pipe(
+        Effect.annotateLogs({
+          "cache.name": definition.name,
+          "cache.key": storageKey,
+        }),
+        Effect.as<CapturedFenceState>({ kind: "skip-write" }),
+      );
+    }
+
+    const capture = store.captureFence(tags);
+
+    if (isStrict) {
+      return Effect.map(capture, (fence): CapturedFenceState => ({
+        kind: "captured",
+        expectedTagEpochs: fence.tagEpochs,
+      }));
+    }
+
+    return capture.pipe(
+      Effect.map((fence): CapturedFenceState => ({
+        kind: "captured",
+        expectedTagEpochs: fence.tagEpochs,
+      })),
+      Effect.catchTag("CacheStoreError", (error) =>
+        Effect.logWarning("Cache fence capture failed; returning fresh value without caching").pipe(
+          Effect.annotateLogs({
+            "cache.name": definition.name,
+            "cache.key": storageKey,
+            "cache.reason": error.reason,
+          }),
+          Effect.as<CapturedFenceState>({ kind: "skip-write" }),
+        ),
+      ),
     );
+  };
+
+  const commitWrite = (
+    store: CacheStoreService,
+    storageKey: string,
+    storedPayload: string,
+    value: A,
+    setOptions: CacheSetOptions,
+  ): Effect.Effect<void, CacheStoreError> => {
+    if (compareVersion === undefined) {
+      return store.set(storageKey, storedPayload, setOptions);
+    }
+
+    if (store.setIfNewer === undefined) {
+      return Effect.fail(
+        new CacheStoreError({
+          operation: "setIfNewer",
+          key: Option.some(storageKey),
+          reason: "CacheStore does not support version-fenced writes (setIfNewer)",
+        }),
+      );
+    }
+
+    const version = compareVersion(value);
+
+    if (!Number.isFinite(version)) {
+      return Effect.fail(
+        new CacheStoreError({
+          operation: "setIfNewer",
+          key: Option.some(storageKey),
+          reason: "compareVersion returned a non-finite number",
+        }),
+      );
+    }
+
+    return store.setIfNewer(storageKey, storedPayload, version, setOptions).pipe(Effect.asVoid);
   };
 
   const writeBackNonStrict = (
@@ -407,9 +463,10 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
     value: A,
     telemetryState: CacheTelemetryState,
     isCancelled: () => boolean,
+    fenceState: CapturedFenceState,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
-      if (isCancelled()) {
+      if (isCancelled() || fenceState.kind === "skip-write") {
         return;
       }
 
@@ -437,13 +494,23 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
         return;
       }
 
-      const storedPayload = yield* formatForStorage(encodedOption.value);
+      const swr = resolveSwrForWrite(value);
+      const storedPayload = yield* formatSwrPayload(swr, encodedOption.value);
 
       if (isCancelled()) {
         return;
       }
 
-      yield* store.set(storageKey, storedPayload, { ttlMs: swr.storageTtlMs, tags }).pipe(
+      const setOptions: CacheSetOptions =
+        fenceState.kind === "captured"
+          ? {
+              ttlMs: swr.storageTtlMs,
+              tags,
+              expectedTagEpochs: fenceState.expectedTagEpochs,
+            }
+          : { ttlMs: swr.storageTtlMs, tags };
+
+      yield* commitWrite(store, storageKey, storedPayload, value, setOptions).pipe(
         Effect.catchTag("CacheStoreError", (error) => {
           if (telemetryState.outcome === "miss") {
             telemetryState.outcome = "write-error";
@@ -468,9 +535,10 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
     value: A,
     startedAtNanos: bigint,
     isCancelled: () => boolean,
+    fenceState: CapturedFenceState,
   ): Effect.Effect<void, CacheStoreError | CacheCodecError> =>
     Effect.gen(function* () {
-      if (isCancelled()) {
+      if (isCancelled() || fenceState.kind === "skip-write") {
         return;
       }
 
@@ -493,68 +561,69 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
         return;
       }
 
-      const storedPayload = yield* formatForStorage(encoded);
+      const swr = resolveSwrForWrite(value);
+      const storedPayload = yield* formatSwrPayload(swr, encoded);
 
       if (isCancelled()) {
         return;
       }
 
-      yield* store
-        .set(storageKey, storedPayload, { ttlMs: swr.storageTtlMs, tags })
-        .pipe(
-          Effect.tapError(() =>
-            emitCacheTelemetry(definition.name, "get", "write-error", startedAtNanos),
-          ),
-        );
+      const setOptions: CacheSetOptions =
+        fenceState.kind === "captured"
+          ? {
+              ttlMs: swr.storageTtlMs,
+              tags,
+              expectedTagEpochs: fenceState.expectedTagEpochs,
+            }
+          : { ttlMs: swr.storageTtlMs, tags };
+
+      yield* commitWrite(store, storageKey, storedPayload, value, setOptions).pipe(
+        Effect.tapError(() =>
+          emitCacheTelemetry(definition.name, "get", "write-error", startedAtNanos),
+        ),
+      );
     });
 
   const runCoalesced = (
     storageKey: string,
     tags: ReadonlyArray<string>,
-    loader: (
-      isCancelled: () => boolean,
-    ) => Effect.Effect<A, ReadE | CacheStoreError | CacheCodecError, ReadR>,
-  ): Effect.Effect<A, ReadE | CacheStoreError | CacheCodecError, ReadR> =>
+    loader: (isCancelled: () => boolean) => Effect.Effect<A, FlightError<ReadE>, ReadR>,
+  ): Effect.Effect<A, FlightError<ReadE>, ReadR> =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const existing = inFlight.get(storageKey);
-        let entry: InFlightEntry<A, ReadE | CacheStoreError | CacheCodecError>;
+        let entry: InFlightEntry<A, ReadE>;
 
         if (existing !== undefined) {
           existing.waiters += 1;
           entry = existing;
         } else {
-          const deferred = yield* Deferred.make<A, ReadE | CacheStoreError | CacheCodecError>();
+          const deferred = yield* Deferred.make<A, FlightError<ReadE>>();
+          const cancellation: CancellationFlag = { cancelled: false };
 
-          let createdEntry:
-            | InFlightEntry<A, ReadE | CacheStoreError | CacheCodecError>
-            | undefined = undefined;
-
-          const fiber = yield* loader(() => createdEntry?.cancelled === true).pipe(
+          const fiber = yield* loader(() => cancellation.cancelled).pipe(
             Effect.onExit((exit) =>
               Effect.suspend(() => {
-                if (createdEntry !== undefined && inFlight.get(storageKey) === createdEntry) {
+                if (inFlight.get(storageKey)?.deferred === deferred) {
                   inFlight.delete(storageKey);
                 }
 
                 return Deferred.done(deferred, exit).pipe(Effect.asVoid);
               }),
             ),
-            Effect.asVoid,
             Effect.ignoreCause,
             Effect.forkDetach,
           );
 
-          createdEntry = {
+          entry = {
             deferred,
             fiber,
             tags,
+            cancellation,
             waiters: 1,
-            cancelled: false,
           };
 
-          inFlight.set(storageKey, createdEntry);
-          entry = createdEntry;
+          inFlight.set(storageKey, entry);
         }
 
         return yield* restore(Deferred.await(entry.deferred)).pipe(
@@ -563,8 +632,10 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
               Effect.suspend(() => {
                 entry.waiters = Math.max(0, entry.waiters - 1);
 
-                if (entry.waiters === 0 && inFlight.get(storageKey) === entry) {
-                  inFlight.delete(storageKey);
+                if (entry.waiters === 0) {
+                  if (inFlight.get(storageKey) === entry) {
+                    inFlight.delete(storageKey);
+                  }
 
                   return Effect.forkDetach(Fiber.interrupt(entry.fiber)).pipe(Effect.asVoid);
                 }
@@ -593,9 +664,10 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
       revalidating.set(storageKey, entry);
 
       const refreshEffect = Effect.gen(function* () {
+        const fenceState = yield* captureFenceBeforeRead(store, storageKey, tags, false);
         const freshValue = yield* definition.read(input);
 
-        if (isCancelled()) {
+        if (isCancelled() || fenceState.kind === "skip-write") {
           return;
         }
 
@@ -605,13 +677,23 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
           return;
         }
 
-        const storedPayload = yield* formatForStorage(encoded);
+        const swr = resolveSwrForWrite(freshValue);
+        const storedPayload = yield* formatSwrPayload(swr, encoded);
 
         if (isCancelled()) {
           return;
         }
 
-        yield* store.set(storageKey, storedPayload, { ttlMs: swr.storageTtlMs, tags });
+        const setOptions: CacheSetOptions =
+          fenceState.kind === "captured"
+            ? {
+                ttlMs: swr.storageTtlMs,
+                tags,
+                expectedTagEpochs: fenceState.expectedTagEpochs,
+              }
+            : { ttlMs: swr.storageTtlMs, tags };
+
+        yield* commitWrite(store, storageKey, storedPayload, freshValue, setOptions);
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Cache SWR background refresh failed").pipe(
@@ -650,7 +732,17 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
       });
 
       if (decodeErrorCallback !== undefined) {
-        yield* decodeErrorCallback(codecError);
+        yield* Effect.suspend(() => decodeErrorCallback(codecError)).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Cache onDecodeError callback failed").pipe(
+              Effect.annotateLogs({
+                "cache.name": definition.name,
+                "cache.key": storageKey,
+                "cache.reason": String(cause),
+              }),
+            ),
+          ),
+        );
       }
 
       if (failOnDecodeError) {
@@ -674,163 +766,336 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
       return Option.none<A>();
     });
 
-  const cache: ReadCache<K, A, ReadE, ReadR, CacheStoreError | CacheCodecError, CacheStoreError> = {
-    name: definition.name,
+  const getWithMeta = (
+    input: K,
+  ): Effect.Effect<
+    CacheLookupResult<A>,
+    ReadE | CacheStoreError | CacheCodecError,
+    ReadR | CacheStore
+  > =>
+    Effect.gen(function* () {
+      if (swrInvalid && !warnedInvalidSwr) {
+        warnedInvalidSwr = true;
+        yield* Effect.logWarning(
+          "Cache staleTtl requires a finite positive ttl and staleTtl; SWR disabled",
+        ).pipe(Effect.annotateLogs({ "cache.name": definition.name }));
+      }
 
-    get: (input) =>
-      Effect.gen(function* () {
-        if (swr.invalidConfigWarning && !warnedInvalidSwr) {
-          warnedInvalidSwr = true;
-          yield* Effect.logWarning(
-            "Cache staleTtl requires a finite positive ttl and staleTtl; SWR disabled",
-          ).pipe(Effect.annotateLogs({ "cache.name": definition.name }));
-        }
+      const startedAtNanos = yield* Clock.currentTimeNanos;
+      const store = yield* CacheStore;
+      const storageKey = `${keyPrefix}${encodeURIComponent(definition.key(input))}`;
+      const tags = definition.tags !== undefined ? definition.tags(input) : EMPTY_TAGS;
+      const telemetryState: CacheTelemetryState = { outcome: "miss" };
 
-        const startedAtNanos = yield* Clock.currentTimeNanos;
-        const store = yield* CacheStore;
-        const storageKey = `${keyPrefix}${encodeURIComponent(definition.key(input))}`;
-        const tags = definition.tags !== undefined ? definition.tags(input) : [];
-        const telemetryState: CacheTelemetryState = { outcome: "miss" };
-
-        const cachedOption = strict
-          ? yield* store
-              .get(storageKey)
-              .pipe(
-                Effect.tapError(() =>
-                  emitCacheTelemetry(definition.name, "get", "store-error", startedAtNanos),
-                ),
-              )
-          : yield* store.get(storageKey).pipe(
-              Effect.catchTag("CacheStoreError", (error) => {
-                telemetryState.outcome = "store-error";
-
-                return Effect.logWarning("Cache read failed; falling back to source").pipe(
-                  Effect.annotateLogs({
-                    "cache.name": definition.name,
-                    "cache.key": storageKey,
-                    "cache.outcome": "store_error",
-                    "cache.reason": error.reason,
-                  }),
-                  Effect.as(Option.none<string>()),
-                );
-              }),
-            );
-
-        let staleValueOption: Option.Option<A> = Option.none();
-
-        if (Option.isSome(cachedOption)) {
-          const parsed = swr.enabled
-            ? parseSwrPayload(cachedOption.value)
-            : ({ kind: "legacy", data: cachedOption.value } as const);
-
-          if (parsed.kind === "malformed") {
-            yield* handleDecodeFailure(
-              store,
-              storageKey,
-              "Malformed SWR cache envelope",
-              startedAtNanos,
-              telemetryState,
-            );
-          } else {
-            const decodedOption = yield* decode(parsed.data).pipe(
-              Effect.asSome,
-              Effect.catch(() =>
-                handleDecodeFailure(
-                  store,
-                  storageKey,
-                  "Schema decode failed",
-                  startedAtNanos,
-                  telemetryState,
-                ),
+      const cachedOption = strict
+        ? yield* store
+            .get(storageKey)
+            .pipe(
+              Effect.tapError(() =>
+                emitCacheTelemetry(definition.name, "get", "store-error", startedAtNanos),
               ),
-            );
+            )
+        : yield* store.get(storageKey).pipe(
+            Effect.catchTag("CacheStoreError", (error) => {
+              telemetryState.outcome = "store-error";
 
-            if (Option.isSome(decodedOption) && parsed.kind !== "envelope") {
+              return Effect.logWarning("Cache read failed; falling back to source").pipe(
+                Effect.annotateLogs({
+                  "cache.name": definition.name,
+                  "cache.key": storageKey,
+                  "cache.outcome": "store_error",
+                  "cache.reason": error.reason,
+                }),
+                Effect.as(Option.none<string>()),
+              );
+            }),
+          );
+
+      let staleValueOption: Option.Option<A> = Option.none();
+
+      if (Option.isSome(cachedOption)) {
+        const parsed = swrEnabled
+          ? parseSwrPayload(cachedOption.value)
+          : SwrParseResult.Legacy({ data: cachedOption.value });
+
+        if (SwrParseResult.$is("Malformed")(parsed)) {
+          yield* handleDecodeFailure(
+            store,
+            storageKey,
+            "Malformed SWR cache envelope",
+            startedAtNanos,
+            telemetryState,
+          );
+        } else {
+          const decodedOption = yield* decode(parsed.data).pipe(
+            Effect.asSome,
+            Effect.catch(() =>
+              handleDecodeFailure(
+                store,
+                storageKey,
+                "Schema decode failed",
+                startedAtNanos,
+                telemetryState,
+              ),
+            ),
+          );
+
+          if (Option.isSome(decodedOption) && !SwrParseResult.$is("Envelope")(parsed)) {
+            yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
+            yield* emitCacheTelemetry(definition.name, "get", "hit", startedAtNanos);
+
+            return {
+              value: decodedOption.value,
+              source: "hit",
+              stale: false,
+              fromCache: true,
+            };
+          }
+
+          if (Option.isSome(decodedOption) && SwrParseResult.$is("Envelope")(parsed)) {
+            const now = yield* Clock.currentTimeMillis;
+
+            if (now < parsed.freshUntil) {
               yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
               yield* emitCacheTelemetry(definition.name, "get", "hit", startedAtNanos);
 
-              return decodedOption.value;
+              return {
+                value: decodedOption.value,
+                source: "hit",
+                stale: false,
+                fromCache: true,
+              };
             }
 
-            if (Option.isSome(decodedOption) && parsed.kind === "envelope") {
-              const now = yield* Clock.currentTimeMillis;
+            if (staleStrategy === "swr") {
+              yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
+              yield* emitCacheTelemetry(definition.name, "get", "hit", startedAtNanos);
+              yield* triggerBackgroundRevalidate(store, storageKey, input, tags);
 
-              if (now < parsed.freshUntil) {
-                yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
-                yield* emitCacheTelemetry(definition.name, "get", "hit", startedAtNanos);
-
-                return decodedOption.value;
-              }
-
-              if (staleStrategy === "swr") {
-                yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
-                yield* emitCacheTelemetry(definition.name, "get", "hit", startedAtNanos);
-                yield* triggerBackgroundRevalidate(store, storageKey, input, tags);
-
-                return decodedOption.value;
-              }
-
-              staleValueOption = decodedOption;
+              return {
+                value: decodedOption.value,
+                source: "stale-hit",
+                stale: true,
+                fromCache: true,
+              };
             }
+
+            staleValueOption = decodedOption;
           }
-        } else if (telemetryState.outcome === "miss") {
-          yield* logCacheDebug("Cache miss", definition.name, storageKey, "miss");
         }
+      } else if (telemetryState.outcome === "miss") {
+        yield* logCacheDebug("Cache miss", definition.name, storageKey, "miss");
+      }
 
-        const readAndWrite = (
-          isCancelled: () => boolean,
-        ): Effect.Effect<A, ReadE | CacheStoreError | CacheCodecError, ReadR> =>
-          Effect.gen(function* () {
-            const freshResult = yield* definition.read(input).pipe(
-              Effect.map((value) => ({ fromStaleFallback: false, value })),
-              Effect.catchIf(
-                (readError): readError is ReadE =>
-                  Option.isSome(staleValueOption) &&
-                  (definition.serveStaleOnError === undefined ||
-                    definition.serveStaleOnError(readError)),
-                () =>
-                  Effect.succeed({
-                    fromStaleFallback: true,
-                    value: Option.getOrThrow(staleValueOption),
-                  }),
-              ),
+      const readAndWrite = (
+        isCancelled: () => boolean,
+      ): Effect.Effect<A, FlightError<ReadE>, ReadR> =>
+        Effect.gen(function* () {
+          const fenceState = yield* captureFenceBeforeRead(store, storageKey, tags, strict).pipe(
+            Effect.mapError((error): FlightError<ReadE> => ({ kind: "write", error })),
+          );
+
+          const freshValue = yield* definition
+            .read(input)
+            .pipe(Effect.mapError((error): FlightError<ReadE> => ({ kind: "read", error })));
+
+          if (strict) {
+            yield* writeBackStrict(
+              store,
+              storageKey,
+              tags,
+              freshValue,
+              startedAtNanos,
+              isCancelled,
+              fenceState,
+            ).pipe(Effect.mapError((error): FlightError<ReadE> => ({ kind: "write", error })));
+          } else {
+            yield* writeBackNonStrict(
+              store,
+              storageKey,
+              tags,
+              freshValue,
+              telemetryState,
+              isCancelled,
+              fenceState,
             );
+          }
 
-            if (freshResult.fromStaleFallback) {
-              return freshResult.value;
+          return freshValue;
+        });
+
+      const flightEffect = coalesce
+        ? runCoalesced(storageKey, tags, readAndWrite)
+        : readAndWrite(() => false);
+
+      const lookupResult = yield* flightEffect.pipe(
+        Effect.map((value): CacheLookupResult<A> => ({
+          value,
+          source: "miss",
+          stale: false,
+          fromCache: false,
+        })),
+        Effect.catch(
+          (
+            flightError,
+          ): Effect.Effect<CacheLookupResult<A>, ReadE | CacheStoreError | CacheCodecError> => {
+            if (
+              flightError.kind === "read" &&
+              Option.isSome(staleValueOption) &&
+              (definition.serveStaleOnError === undefined ||
+                definition.serveStaleOnError(flightError.error))
+            ) {
+              telemetryState.outcome = "hit";
+
+              return Effect.succeed({
+                value: staleValueOption.value,
+                source: "stale-hit",
+                stale: true,
+                fromCache: true,
+              });
             }
 
-            if (strict) {
-              yield* writeBackStrict(
-                store,
-                storageKey,
-                tags,
-                freshResult.value,
-                startedAtNanos,
-                isCancelled,
+            return Effect.fail(flightError.error);
+          },
+        ),
+      );
+
+      yield* emitCacheTelemetry(definition.name, "get", telemetryState.outcome, startedAtNanos);
+
+      return lookupResult;
+    });
+
+  const peek = (
+    input: K,
+  ): Effect.Effect<Option.Option<A>, CacheStoreError | CacheCodecError, CacheStore> =>
+    Effect.gen(function* () {
+      const startedAtNanos = yield* Clock.currentTimeNanos;
+      const store = yield* CacheStore;
+      const storageKey = `${keyPrefix}${encodeURIComponent(definition.key(input))}`;
+      const telemetryState: CacheTelemetryState = { outcome: "miss" };
+
+      const cachedOption = strict
+        ? yield* store
+            .get(storageKey)
+            .pipe(
+              Effect.tapError(() =>
+                emitCacheTelemetry(definition.name, "get", "store-error", startedAtNanos),
+              ),
+            )
+        : yield* store.get(storageKey).pipe(
+            Effect.catchTag("CacheStoreError", (error) => {
+              telemetryState.outcome = "store-error";
+
+              return Effect.logWarning("Cache peek failed; returning None").pipe(
+                Effect.annotateLogs({
+                  "cache.name": definition.name,
+                  "cache.key": storageKey,
+                  "cache.outcome": "store_error",
+                  "cache.reason": error.reason,
+                }),
+                Effect.as(Option.none<string>()),
               );
-            } else {
-              yield* writeBackNonStrict(
-                store,
-                storageKey,
-                tags,
-                freshResult.value,
-                telemetryState,
-                isCancelled,
-              );
-            }
+            }),
+          );
 
-            return freshResult.value;
-          });
-
-        const resolvedValue = coalesce
-          ? yield* runCoalesced(storageKey, tags, readAndWrite)
-          : yield* readAndWrite(() => false);
-
+      if (Option.isNone(cachedOption)) {
         yield* emitCacheTelemetry(definition.name, "get", telemetryState.outcome, startedAtNanos);
 
-        return resolvedValue;
-      }),
+        return Option.none<A>();
+      }
+
+      const parsed = swrEnabled
+        ? parseSwrPayload(cachedOption.value)
+        : SwrParseResult.Legacy({ data: cachedOption.value });
+
+      if (SwrParseResult.$is("Malformed")(parsed)) {
+        yield* handleDecodeFailure(
+          store,
+          storageKey,
+          "Malformed SWR cache envelope",
+          startedAtNanos,
+          telemetryState,
+        );
+        yield* emitCacheTelemetry(definition.name, "get", telemetryState.outcome, startedAtNanos);
+
+        return Option.none<A>();
+      }
+
+      const decodedOption = yield* decode(parsed.data).pipe(
+        Effect.asSome,
+        Effect.catch(() =>
+          handleDecodeFailure(
+            store,
+            storageKey,
+            "Schema decode failed",
+            startedAtNanos,
+            telemetryState,
+          ),
+        ),
+      );
+
+      yield* emitCacheTelemetry(
+        definition.name,
+        "get",
+        Option.isSome(decodedOption) ? "hit" : telemetryState.outcome,
+        startedAtNanos,
+      );
+
+      return decodedOption;
+    });
+
+  const refresh = (
+    input: K,
+  ): Effect.Effect<A, ReadE | CacheStoreError | CacheCodecError, ReadR | CacheStore> =>
+    Effect.gen(function* () {
+      const startedAtNanos = yield* Clock.currentTimeNanos;
+      const store = yield* CacheStore;
+      const storageKey = `${keyPrefix}${encodeURIComponent(definition.key(input))}`;
+      const tags = definition.tags !== undefined ? definition.tags(input) : EMPTY_TAGS;
+      const telemetryState: CacheTelemetryState = { outcome: "miss" };
+
+      cancelByKey(storageKey);
+
+      const fenceState = yield* captureFenceBeforeRead(store, storageKey, tags, strict);
+      const freshValue = yield* definition.read(input);
+
+      if (strict) {
+        yield* writeBackStrict(
+          store,
+          storageKey,
+          tags,
+          freshValue,
+          startedAtNanos,
+          () => false,
+          fenceState,
+        );
+      } else {
+        yield* writeBackNonStrict(
+          store,
+          storageKey,
+          tags,
+          freshValue,
+          telemetryState,
+          () => false,
+          fenceState,
+        );
+      }
+
+      yield* emitCacheTelemetry(definition.name, "get", telemetryState.outcome, startedAtNanos);
+
+      return freshValue;
+    });
+
+  const cache: ReadCache<K, A, ReadE, ReadR, CacheStoreError | CacheCodecError, CacheStoreError> = {
+    name: definition.name,
+
+    get: (input) => Effect.map(getWithMeta(input), (result) => result.value),
+
+    getWithMeta,
+
+    peek,
+
+    refresh,
 
     invalidate: (input) =>
       Effect.gen(function* () {
@@ -885,11 +1150,13 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
 }
 
 function makeReadCache<A, I, ReadE, ReadR, K = void>(
-  definition: ReadCacheDefinition<K, A, I, ReadE, ReadR> & { readonly onDecodeError: "fail" },
-): ReadCache<K, A, ReadE, ReadR, CacheCodecError, never>;
+  definition: ReadCacheDefinition<K, A, I, ReadE, ReadR> & {
+    readonly onDecodeError?: NonFailingDecodeErrorPolicy;
+  },
+): ReadCache<K, A, ReadE, ReadR, never, never>;
 function makeReadCache<A, I, ReadE, ReadR, K = void>(
   definition: ReadCacheDefinition<K, A, I, ReadE, ReadR>,
-): ReadCache<K, A, ReadE, ReadR, never, never>;
+): ReadCache<K, A, ReadE, ReadR, CacheCodecError, never>;
 function makeReadCache<A, I, ReadE, ReadR, K = void>(
   definition: ReadCacheDefinition<K, A, I, ReadE, ReadR>,
 ): ReadCache<K, A, ReadE, ReadR, CacheCodecError, never> {
@@ -903,12 +1170,12 @@ const makeStrictReadCache = <A, I, ReadE, ReadR, K = void>(
 
 function makeReadWriteCache<A, I, ReadE, MutateE, ReadR, MutateR, K = void, M = void>(
   definition: ReadWriteCacheDefinition<K, M, A, I, ReadE, MutateE, ReadR, MutateR> & {
-    readonly onDecodeError: "fail";
+    readonly onDecodeError?: NonFailingDecodeErrorPolicy;
   },
-): ReadWriteCache<K, M, A, ReadE, MutateE, ReadR, MutateR, CacheCodecError, never>;
+): ReadWriteCache<K, M, A, ReadE, MutateE, ReadR, MutateR, never, never>;
 function makeReadWriteCache<A, I, ReadE, MutateE, ReadR, MutateR, K = void, M = void>(
   definition: ReadWriteCacheDefinition<K, M, A, I, ReadE, MutateE, ReadR, MutateR>,
-): ReadWriteCache<K, M, A, ReadE, MutateE, ReadR, MutateR, never, never>;
+): ReadWriteCache<K, M, A, ReadE, MutateE, ReadR, MutateR, CacheCodecError, never>;
 function makeReadWriteCache<A, I, ReadE, MutateE, ReadR, MutateR, K = void, M = void>(
   definition: ReadWriteCacheDefinition<K, M, A, I, ReadE, MutateE, ReadR, MutateR>,
 ): ReadWriteCache<K, M, A, ReadE, MutateE, ReadR, MutateR, CacheCodecError, never> {
@@ -1018,4 +1285,5 @@ export const Cache = {
   readWriteStrict: makeStrictReadWriteCache,
   invalidateTag,
   invalidateTags,
+  isCircuitOpen,
 } as const;

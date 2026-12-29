@@ -15,6 +15,11 @@ export interface RedisCacheClient {
   readonly del: (...keys: ReadonlyArray<string>) => Promise<RedisCommandReply>;
   readonly mget?: (...keys: ReadonlyArray<string>) => Promise<ReadonlyArray<string | null>>;
   readonly incr?: (key: string) => Promise<number>;
+  readonly eval?: (
+    script: string,
+    numKeys: number,
+    ...args: ReadonlyArray<string | number>
+  ) => Promise<RedisCommandReply>;
 }
 
 export interface RedisCacheDriverOptions {
@@ -27,16 +32,54 @@ const INITIAL_TAG_EPOCH = "0";
 
 const TAG_READ_CONCURRENCY = 4;
 
+const REDIS_FENCED_SET_SCRIPT = [
+  "for i = 2, #KEYS do",
+  "  local cur = redis.call('GET', KEYS[i]) or '0'",
+  "  if cur ~= ARGV[i + 1] then return 0 end",
+  "end",
+  "if ARGV[2] ~= '' then",
+  "  redis.call('SET', KEYS[1], ARGV[1], 'PX', tonumber(ARGV[2]))",
+  "else",
+  "  redis.call('SET', KEYS[1], ARGV[1])",
+  "end",
+  "return 1",
+].join("\n");
+
+const REDIS_SET_IF_NEWER_SCRIPT = [
+  "for i = 2, #KEYS do",
+  "  local cur = redis.call('GET', KEYS[i]) or '0'",
+  "  if cur ~= ARGV[i + 2] then return 0 end",
+  "end",
+  "local existing = redis.call('GET', KEYS[1])",
+  "if existing then",
+  "  local ok, decoded = pcall(cjson.decode, existing)",
+  "  if ok and type(decoded) == 'table' and type(decoded.ver) == 'number' then",
+  "    if tonumber(ARGV[3]) <= decoded.ver then return 0 end",
+  "  end",
+  "end",
+  "if ARGV[2] ~= '' then",
+  "  redis.call('SET', KEYS[1], ARGV[1], 'PX', tonumber(ARGV[2]))",
+  "else",
+  "  redis.call('SET', KEYS[1], ARGV[1])",
+  "end",
+  "return 1",
+].join("\n");
+
 const RedisEntryEnvelopeSchema = Schema.fromJsonString(
   Schema.Struct({
     v: Schema.String,
     t: Schema.Record(Schema.String, Schema.String),
+    ver: Schema.optionalKey(Schema.Finite),
   }),
 );
+
+const RedisNumericReplySchema = Schema.Union([Schema.Finite, Schema.FiniteFromString]);
 
 const decodeRedisEnvelope = Schema.decodeEffect(RedisEntryEnvelopeSchema);
 
 const encodeRedisEnvelope = Schema.encodeEffect(RedisEntryEnvelopeSchema);
+
+const decodeRedisNumericReply = Schema.decodeUnknownOption(RedisNumericReplySchema);
 
 const formatEntryKey = (keyPrefix: string, key: string): string => `${keyPrefix}:entry:${key}`;
 
@@ -162,7 +205,15 @@ export const makeRedisCacheStore = (
             return;
           }
 
-          const epochs = yield* readTagEpochs(setOptions.tags, "set", key);
+          const expectedEntries =
+            setOptions.expectedTagEpochs !== undefined
+              ? EffectRecord.toEntries(setOptions.expectedTagEpochs)
+              : [];
+
+          const epochs =
+            setOptions.expectedTagEpochs !== undefined
+              ? setOptions.expectedTagEpochs
+              : yield* readTagEpochs(setOptions.tags, "set", key);
 
           const encoded = yield* encodeRedisEnvelope({
             v: value,
@@ -178,6 +229,45 @@ export const makeRedisCacheStore = (
             ),
           );
 
+          const ttlStr = Option.isSome(setOptions.ttlMs)
+            ? String(Math.ceil(setOptions.ttlMs.value))
+            : "";
+
+          if (expectedEntries.length > 0) {
+            const evalFn = Option.fromUndefinedOr(client.eval);
+
+            if (Option.isSome(evalFn)) {
+              const tagKeys = expectedEntries.map(([tag]) => formatTagKey(keyPrefix, tag));
+              const expectedValues = expectedEntries.map(([, epoch]) => epoch);
+
+              yield* runRedis("set", Option.some(key), () =>
+                evalFn.value(
+                  REDIS_FENCED_SET_SCRIPT,
+                  1 + tagKeys.length,
+                  fullKey,
+                  ...tagKeys,
+                  encoded,
+                  ttlStr,
+                  ...expectedValues,
+                ),
+              );
+
+              return;
+            }
+
+            const currentEpochs = yield* readTagEpochs(
+              expectedEntries.map(([tag]) => tag),
+              "set",
+              key,
+            );
+
+            for (const [tag, expectedEpoch] of expectedEntries) {
+              if ((currentEpochs[tag] ?? INITIAL_TAG_EPOCH) !== expectedEpoch) {
+                return;
+              }
+            }
+          }
+
           if (Option.isSome(setOptions.ttlMs)) {
             const ttlMs = Math.ceil(setOptions.ttlMs.value);
             yield* runRedis("set", Option.some(key), () =>
@@ -188,6 +278,84 @@ export const makeRedisCacheStore = (
           }
 
           yield* runRedis("set", Option.some(key), () => client.set(fullKey, encoded));
+        }),
+
+      setIfNewer: (key, value, version, setOptions) =>
+        Effect.gen(function* () {
+          const evalFn = Option.fromUndefinedOr(client.eval);
+
+          if (Option.isNone(evalFn)) {
+            return yield* new CacheStoreError({
+              operation: "setIfNewer",
+              key: Option.some(key),
+              reason: "RedisCacheClient.eval is required for atomic setIfNewer",
+            });
+          }
+
+          const fullKey = formatEntryKey(keyPrefix, key);
+
+          if (Option.isSome(setOptions.ttlMs) && setOptions.ttlMs.value <= 0) {
+            yield* runRedis("setIfNewer", Option.some(key), () => client.del(fullKey));
+
+            return true;
+          }
+
+          const expectedEntries =
+            setOptions.expectedTagEpochs !== undefined
+              ? EffectRecord.toEntries(setOptions.expectedTagEpochs)
+              : [];
+
+          const epochs =
+            setOptions.expectedTagEpochs !== undefined
+              ? setOptions.expectedTagEpochs
+              : yield* readTagEpochs(setOptions.tags, "setIfNewer", key);
+
+          const encoded = yield* encodeRedisEnvelope({
+            v: value,
+            t: epochs,
+            ver: version,
+          }).pipe(
+            Effect.mapError(
+              () =>
+                new CacheStoreError({
+                  operation: "setIfNewer",
+                  key: Option.some(key),
+                  reason: "Redis envelope encode failed",
+                }),
+            ),
+          );
+
+          const ttlStr = Option.isSome(setOptions.ttlMs)
+            ? String(Math.ceil(setOptions.ttlMs.value))
+            : "";
+
+          const tagKeys = expectedEntries.map(([tag]) => formatTagKey(keyPrefix, tag));
+          const expectedValues = expectedEntries.map(([, epoch]) => epoch);
+
+          const rawReply = yield* runRedis("setIfNewer", Option.some(key), () =>
+            evalFn.value(
+              REDIS_SET_IF_NEWER_SCRIPT,
+              1 + tagKeys.length,
+              fullKey,
+              ...tagKeys,
+              encoded,
+              ttlStr,
+              String(version),
+              ...expectedValues,
+            ),
+          );
+
+          const parsed = decodeRedisNumericReply(rawReply);
+
+          if (Option.isNone(parsed)) {
+            return yield* new CacheStoreError({
+              operation: "setIfNewer",
+              key: Option.some(key),
+              reason: "Unexpected Redis EVAL reply for setIfNewer",
+            });
+          }
+
+          return parsed.value === 1;
         }),
 
       delete: (key) =>
@@ -209,6 +377,11 @@ export const makeRedisCacheStore = (
           const epoch = yield* Effect.sync(() => crypto.randomUUID());
           yield* runRedis("invalidateTag", Option.some(tag), () => client.set(tagKey, epoch));
         }),
+
+      captureFence: (tags) =>
+        readTagEpochs(tags, "captureFence", tags.join(",")).pipe(
+          Effect.map((tagEpochs) => ({ tagEpochs })),
+        ),
     };
 
     return store;

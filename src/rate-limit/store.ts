@@ -8,6 +8,7 @@ import {
   Option,
   Predicate,
   Schedule,
+  Schema,
   type Scope,
 } from "effect";
 import { RateLimitStoreError, type RateLimitStoreOperation } from "./errors.ts";
@@ -71,6 +72,22 @@ const REDIS_HASH_PEEK_LUA =
   "end\n" +
   "local ttl = redis.call('PTTL', KEYS[1])\n" +
   "return {tonumber(raw), ttl}";
+
+const RedisNumericSchema = Schema.Union([Schema.Finite, Schema.FiniteFromString]);
+const RedisEvalConsumeReplySchema = Schema.Tuple([RedisNumericSchema, RedisNumericSchema]);
+
+const RedisHashConsumeReplySchema = Schema.Tuple([
+  RedisNumericSchema,
+  RedisNumericSchema,
+  RedisNumericSchema,
+]);
+
+const RedisScanReplySchema = Schema.Tuple([Schema.String, Schema.Array(Schema.String)]);
+
+const decodeRedisNumeric = Schema.decodeUnknownOption(RedisNumericSchema);
+const decodeEvalConsumeReply = Schema.decodeUnknownOption(RedisEvalConsumeReplySchema);
+const decodeHashConsumeReply = Schema.decodeUnknownOption(RedisHashConsumeReplySchema);
+const decodeScanReply = Schema.decodeUnknownOption(RedisScanReplySchema);
 
 let leaseSequence = 0;
 
@@ -222,59 +239,6 @@ const evictOldestBatchInPlace = (
 const formatRedisKey = (keyPrefix: string, key: string): string =>
   keyPrefix.length > 0 ? `${keyPrefix}:${key}` : key;
 
-const parseNumericReply = (value: RedisRateLimitReply): Option.Option<number> => {
-  if (Predicate.isNumber(value)) {
-    return Number.isFinite(value) ? Option.some(value) : Option.none();
-  }
-
-  if (Predicate.isString(value)) {
-    const parsed = Number.parseInt(value, 10);
-
-    return Number.isFinite(parsed) ? Option.some(parsed) : Option.none();
-  }
-
-  return Option.none();
-};
-
-const isRedisReplyArray = (
-  reply: RedisRateLimitEvalReply,
-): reply is ReadonlyArray<RedisRateLimitReply> => Arr.isArray(reply);
-
-const parseEvalConsumeReply = (
-  reply: RedisRateLimitEvalReply,
-): Option.Option<readonly [count: number, ttlMs: number]> => {
-  if (!isRedisReplyArray(reply)) {
-    return Option.none();
-  }
-
-  const countOption = Option.flatMap(Arr.get(reply, 0), parseNumericReply);
-  const ttlOption = Option.flatMap(Arr.get(reply, 1), parseNumericReply);
-
-  if (Option.isNone(countOption) || Option.isNone(ttlOption)) {
-    return Option.none();
-  }
-
-  return Option.some([countOption.value, ttlOption.value]);
-};
-
-const parseHashConsumeReply = (
-  reply: RedisRateLimitEvalReply,
-): Option.Option<readonly [allowed: number, count: number, ttlMs: number]> => {
-  if (!isRedisReplyArray(reply)) {
-    return Option.none();
-  }
-
-  const allowedOption = Option.flatMap(Arr.get(reply, 0), parseNumericReply);
-  const countOption = Option.flatMap(Arr.get(reply, 1), parseNumericReply);
-  const ttlOption = Option.flatMap(Arr.get(reply, 2), parseNumericReply);
-
-  if (Option.isNone(allowedOption) || Option.isNone(countOption) || Option.isNone(ttlOption)) {
-    return Option.none();
-  }
-
-  return Option.some([allowedOption.value, countOption.value, ttlOption.value]);
-};
-
 const runRedis = <A>(
   operation: RateLimitStoreOperation,
   key: string,
@@ -354,7 +318,7 @@ const buildRedisStore = (
             ),
           );
 
-          const parsed = parseHashConsumeReply(reply);
+          const parsed = decodeHashConsumeReply(reply);
 
           if (Option.isNone(parsed)) {
             return yield* new RateLimitStoreError({
@@ -401,7 +365,7 @@ const buildRedisStore = (
             ),
           );
 
-          const parsed = parseEvalConsumeReply(reply);
+          const parsed = decodeEvalConsumeReply(reply);
 
           if (Option.isNone(parsed)) {
             return yield* new RateLimitStoreError({
@@ -495,7 +459,7 @@ const buildRedisStore = (
             evalFn.call(client, REDIS_HASH_PEEK_LUA, 1, fullKey),
           );
 
-          const parsed = parseEvalConsumeReply(reply);
+          const parsed = decodeEvalConsumeReply(reply);
 
           if (Option.isNone(parsed)) {
             return yield* new RateLimitStoreError({
@@ -545,11 +509,9 @@ const buildRedisStore = (
           });
         }
 
-        const count = Predicate.isNumber(rawValueOption.value)
-          ? rawValueOption.value
-          : Number.parseInt(rawValueOption.value, 10);
+        const countOption = decodeRedisNumeric(rawValueOption.value);
 
-        if (!Number.isFinite(count) || count <= 0) {
+        if (Option.isNone(countOption) || countOption.value <= 0) {
           return RateLimitResult.Allowed({
             limit,
             remaining: limit,
@@ -557,6 +519,7 @@ const buildRedisStore = (
           });
         }
 
+        const count = countOption.value;
         const rawTtl = yield* runRedis("peek", key, () => client.pttl(fullKey));
 
         if (rawTtl === -2 || rawTtl === 0) {
@@ -614,9 +577,17 @@ const buildRedisStore = (
           evalFn.call(client, REDIS_HASH_REFUND_LUA, 1, fullKey, leaseToken),
         );
 
-        const numeric = isRedisReplyArray(reply) ? Option.none() : parseNumericReply(reply);
+        const numeric = decodeRedisNumeric(reply);
 
-        return Option.isSome(numeric) && numeric.value === 1;
+        if (Option.isNone(numeric)) {
+          return yield* new RateLimitStoreError({
+            operation: "refund",
+            key,
+            reason: "Unexpected Redis EVAL reply; expected numeric refund status.",
+          });
+        }
+
+        return numeric.value === 1;
       });
 
     const purgePrefix = (prefix: string): Effect.Effect<number, RateLimitStoreError> =>
@@ -643,20 +614,32 @@ const buildRedisStore = (
 
         let cursor = "0";
         const seenCursors = new Set<string>();
-        const keysToDelete: Array<string> = [];
+        const uniqueKeySet = new Set<string>();
 
         while (true) {
           const currentCursor = cursor;
 
-          const [nextCursor, keys] = yield* runRedis("purgePrefix", prefix, () =>
+          const rawScan = yield* runRedis("purgePrefix", prefix, () =>
             scanFn.call(client, currentCursor, matchPattern, REDIS_SCAN_COUNT),
           );
+
+          const parsedScan = decodeScanReply(rawScan);
+
+          if (Option.isNone(parsedScan)) {
+            return yield* new RateLimitStoreError({
+              operation: "purgePrefix",
+              key: prefix,
+              reason: "Unexpected Redis SCAN reply; expected [nextCursor, keys] tuple.",
+            });
+          }
+
+          const [nextCursor, keys] = parsedScan.value;
 
           for (let i = 0; i < keys.length; i += 1) {
             const k = keys[i];
 
             if (k !== undefined) {
-              keysToDelete.push(k);
+              uniqueKeySet.add(k);
             }
           }
 
@@ -668,17 +651,16 @@ const buildRedisStore = (
           cursor = nextCursor;
         }
 
-        if (keysToDelete.length === 0) {
+        if (uniqueKeySet.size === 0) {
           return 0;
         }
 
-        const uniqueKeys = Array.from(new Set(keysToDelete));
+        const uniqueKeys = Array.from(uniqueKeySet);
 
         if (Option.isSome(unlinkFnOption)) {
           const unlinkFn = unlinkFnOption.value;
 
-          for (let i = 0; i < uniqueKeys.length; i += REDIS_DELETE_BATCH_SIZE) {
-            const batch = uniqueKeys.slice(i, i + REDIS_DELETE_BATCH_SIZE);
+          for (const batch of Arr.chunksOf(uniqueKeys, REDIS_DELETE_BATCH_SIZE)) {
             yield* runRedis("purgePrefix", prefix, () => unlinkFn.call(client, ...batch));
           }
         } else {
@@ -888,34 +870,44 @@ const buildMemoryStore = (
 
     const refund = (key: string, leaseToken: string): Effect.Effect<boolean> =>
       Effect.map(Clock.currentTimeMillis, (now) => {
-        const existing = entries.get(key);
+        const existing = Option.fromUndefinedOr(entries.get(key));
 
-        if (existing === undefined || existing.resetAtMs <= now) {
+        if (Option.isNone(existing) || existing.value.resetAtMs <= now) {
           return false;
         }
 
-        if (existing.tokens === undefined || !existing.tokens.delete(leaseToken)) {
+        const tokens = Option.fromUndefinedOr(existing.value.tokens);
+
+        if (Option.isNone(tokens) || !tokens.value.delete(leaseToken)) {
           return false;
         }
 
-        existing.count = Math.max(0, existing.count - 1);
+        existing.value.count = Math.max(0, existing.value.count - 1);
 
         return true;
       });
 
-    const purgePrefix = (prefix: string): Effect.Effect<number> =>
-      Effect.sync(() => {
-        let deleted = 0;
+    const purgePrefix = (prefix: string): Effect.Effect<number, RateLimitStoreError> =>
+      prefix.length === 0
+        ? Effect.fail(
+            new RateLimitStoreError({
+              operation: "purgePrefix",
+              key: prefix,
+              reason: "Refusing to purgePrefix with empty prefix.",
+            }),
+          )
+        : Effect.sync(() => {
+            let deleted = 0;
 
-        for (const key of entries.keys()) {
-          if (key.startsWith(prefix)) {
-            entries.delete(key);
-            deleted += 1;
-          }
-        }
+            for (const key of entries.keys()) {
+              if (key.startsWith(prefix)) {
+                entries.delete(key);
+                deleted += 1;
+              }
+            }
 
-        return deleted;
-      });
+            return deleted;
+          });
 
     return {
       consume,

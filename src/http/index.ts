@@ -3,6 +3,7 @@ import {
   Effect,
   Layer,
   type ManagedRuntime,
+  Option,
   Predicate,
   type Scope,
   type Struct,
@@ -162,36 +163,44 @@ const noopExecutionContext: WebFetchExecutionContext = {
   waitUntil: () => undefined,
 };
 
-const normalizeBasePath = (basePath: string | undefined): string | undefined => {
+const normalizeBasePath = (basePath: string | undefined): Option.Option<string> => {
   if (basePath === undefined) {
-    return undefined;
+    return Option.none();
   }
 
-  const normalized = normalizeHttpPath(basePath);
+  const trimmed = basePath.trim();
 
-  return normalized === "/" ? undefined : normalized;
+  if (trimmed.length === 0) {
+    return Option.none();
+  }
+
+  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  const withoutTrailing = withLeading.replace(/\/+$/, "");
+
+  return withoutTrailing.length === 0 ? Option.none() : Option.some(withoutTrailing);
 };
 
 const stripBasePath = (
   request: Request,
-  normalizedBasePath: string | undefined,
+  normalizedBasePath: Option.Option<string>,
 ): Request | Response => {
-  if (normalizedBasePath === undefined) {
+  if (Option.isNone(normalizedBasePath)) {
     return request;
   }
 
+  const basePath = normalizedBasePath.value;
   const url = new URL(request.url);
   const pathname = url.pathname;
 
-  if (pathname !== normalizedBasePath && !pathname.startsWith(`${normalizedBasePath}/`)) {
-    return request;
+  if (pathname !== basePath && !pathname.startsWith(`${basePath}/`)) {
+    return new Response("Not Found", { status: 404 });
   }
 
   if (request.bodyUsed) {
     return new Response("Request body already consumed", { status: 400 });
   }
 
-  const stripped = pathname.slice(normalizedBasePath.length);
+  const stripped = pathname.slice(basePath.length);
   url.pathname = stripped.length === 0 ? "/" : stripped;
 
   return new Request(url.toString(), request);
@@ -551,6 +560,8 @@ function fromRuntime<
     routerConfig: options.routerConfig,
   };
 
+  let generation = 0;
+
   let activeWeb:
     | {
         readonly handler: (request: Request) => Promise<Response>;
@@ -570,28 +581,62 @@ function fromRuntime<
       return initPromise;
     }
 
-    initPromise = (async () => {
-      const runtimeContext = await runtime.context();
-      const httpLayer = Layer.provideMerge(httpOnlyLayer, Layer.succeedContext(runtimeContext));
+    const myGeneration = generation;
 
-      const web = HttpRouter.toWebHandler(
-        httpLayer,
-        Predicate.isNotUndefined(options.middleware)
-          ? { ...webOptions, middleware: options.middleware }
-          : webOptions,
-      );
+    const pending = (async () => {
+      let web:
+        | {
+            readonly handler: (
+              request: Request,
+              context?: Context.Context<never>,
+            ) => Promise<Response>;
+            readonly ready: () => Promise<void>;
+            readonly dispose: () => Promise<void>;
+          }
+        | undefined;
 
       try {
+        const runtimeContext = await runtime.context();
+        const httpLayer = Layer.provideMerge(httpOnlyLayer, Layer.succeedContext(runtimeContext));
+
+        const builtWeb = HttpRouter.toWebHandler(
+          httpLayer,
+          Predicate.isNotUndefined(options.middleware)
+            ? { ...webOptions, middleware: options.middleware }
+            : webOptions,
+        );
+
+        web = {
+          handler: (request) => callWebHandler(builtWeb.handler, request, Context.empty()),
+          ready: () => builtWeb.ready(),
+          dispose: () => builtWeb.dispose(),
+        };
+
         await web.ready();
       } catch (error) {
-        initPromise = undefined;
-        await web.dispose();
+        if (generation === myGeneration) {
+          initPromise = undefined;
+        }
+
+        if (web !== undefined) {
+          await web.dispose();
+        }
+
         throw error;
       }
 
+      if (generation !== myGeneration) {
+        if (generation === myGeneration) {
+          initPromise = undefined;
+        }
+
+        await web.dispose();
+        throw new Error("HttpEdge runtime handler was disposed during initialization");
+      }
+
       const entry = {
-        handler: (request: Request) => callWebHandler(web.handler, request, Context.empty()),
-        dispose: () => web.dispose(),
+        handler: web.handler,
+        dispose: web.dispose,
       };
 
       activeWeb = entry;
@@ -599,7 +644,9 @@ function fromRuntime<
       return entry;
     })();
 
-    return initPromise;
+    initPromise = pending;
+
+    return pending;
   };
 
   return {
@@ -618,6 +665,7 @@ function fromRuntime<
       await getWeb();
     },
     dispose: async () => {
+      generation += 1;
       const current = activeWeb;
       activeWeb = undefined;
       initPromise = undefined;

@@ -12,6 +12,7 @@ import {
 } from "effect";
 import type { GuildId } from "effecord/model/guild";
 import type { UserId } from "effecord/model/user";
+import { scrubDriverErrorReason } from "#analytics/driver";
 import {
   AnalyticsIdentity,
   type AnalyticsEnvelope,
@@ -65,9 +66,7 @@ export const AnalyticsPrivacyMode = Data.taggedEnum<AnalyticsPrivacyMode>();
 
 export type AnalyticsFilter<FilterR = never> = (
   envelope: AnalyticsEnvelope,
-) =>
-  | Option.Option<AnalyticsEnvelope>
-  | Effect.Effect<Option.Option<AnalyticsEnvelope>, never, FilterR>;
+) => Effect.Effect<Option.Option<AnalyticsEnvelope>, never, FilterR>;
 
 export interface AnalyticsTrackOptions {
   readonly guildId?: Option.Option<GuildId>;
@@ -140,6 +139,8 @@ const ANALYTICS_REDACT_KEYS: HashSet.HashSet<string> = HashSet.union(
 
 const MAX_METADATA_KEYS = 32;
 const MAX_METADATA_VALUE_LENGTH = 512;
+const MAX_HMAC_KEY_CACHE_SIZE = 64;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 const clampPrimitive = (value: AnalyticsPrimitive): AnalyticsPrimitive =>
   Predicate.isString(value) && value.length > MAX_METADATA_VALUE_LENGTH
@@ -199,29 +200,37 @@ const toHex = (bytes: Uint8Array): string => {
   return out;
 };
 
-const hmacKeyCache = new WeakMap<Redacted.Redacted<string>, Promise<CryptoKey>>();
+const readRedactedSecret = Option.liftThrowable((secret: Redacted.Redacted<string>) =>
+  Redacted.value(secret),
+);
 
-const getOrImportHmacKey = (secret: Redacted.Redacted<string>): Promise<CryptoKey> => {
-  const cached = hmacKeyCache.get(secret);
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+
+const getOrImportHmacKey = (rawSecret: string): Promise<CryptoKey> => {
+  const cached = hmacKeyCache.get(rawSecret);
 
   if (cached !== undefined) {
     return cached;
   }
 
+  if (hmacKeyCache.size >= MAX_HMAC_KEY_CACHE_SIZE) {
+    const oldest = hmacKeyCache.keys().next();
+
+    if (oldest.done !== true) {
+      hmacKeyCache.delete(oldest.value);
+    }
+  }
+
   const keyPromise = globalThis.crypto.subtle
-    .importKey(
-      "raw",
-      textEncoder.encode(Redacted.value(secret)),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"],
-    )
+    .importKey("raw", textEncoder.encode(rawSecret), { name: "HMAC", hash: "SHA-256" }, false, [
+      "sign",
+    ])
     .catch((error) => {
-      hmacKeyCache.delete(secret);
+      hmacKeyCache.delete(rawSecret);
       throw error;
     });
 
-  hmacKeyCache.set(secret, keyPromise);
+  hmacKeyCache.set(rawSecret, keyPromise);
 
   return keyPromise;
 };
@@ -230,7 +239,15 @@ export const hmacSha256Hex = (
   secret: Redacted.Redacted<string>,
   value: string,
 ): Effect.Effect<Option.Option<string>> => {
-  const rawSecret = Redacted.value(secret);
+  const maybeRaw = readRedactedSecret(secret);
+
+  if (Option.isNone(maybeRaw)) {
+    return Effect.logWarning("Analytics HMAC secret has been wiped; omitting Hashed identity").pipe(
+      Effect.as(Option.none<string>()),
+    );
+  }
+
+  const rawSecret = maybeRaw.value;
 
   if (rawSecret.length === 0) {
     return Effect.logWarning("Analytics HMAC secret is empty; omitting Hashed identity").pipe(
@@ -240,16 +257,16 @@ export const hmacSha256Hex = (
 
   return Effect.tryPromise({
     try: async () => {
-      const key = await getOrImportHmacKey(secret);
+      const key = await getOrImportHmacKey(rawSecret);
       const sig = await globalThis.crypto.subtle.sign("HMAC", key, textEncoder.encode(value));
 
       return Option.some(toHex(new Uint8Array(sig)));
     },
-    catch: (error) => String(error),
+    catch: (error) => scrubDriverErrorReason(String(error)),
   }).pipe(
-    Effect.catch((error) =>
+    Effect.catch((reason) =>
       Effect.logWarning("Analytics HMAC signing failed; omitting Hashed identity").pipe(
-        Effect.annotateLogs({ reason: String(error) }),
+        Effect.annotateLogs({ reason }),
         Effect.as(Option.none<string>()),
       ),
     ),
@@ -263,25 +280,70 @@ const resolveKeyRingSecret = (
   readonly version: Option.Option<string>;
 }> => {
   const version = ring.activeVersion;
-  const candidate = Object.hasOwn(ring.keys, version) ? ring.keys[version] : undefined;
+  const candidate = EffectRecord.get(ring.keys, version);
 
-  if (candidate === undefined) {
+  if (Option.isNone(candidate)) {
     return Effect.logWarning(
       "Analytics HMAC keyRing activeVersion not found in keys; omitting Hashed identity",
     ).pipe(
       Effect.annotateLogs({ active_version: version }),
       Effect.as({
         secret: Option.none<Redacted.Redacted<string>>(),
-        version: Option.some(version),
+        version: Option.none<string>(),
       }),
     );
   }
 
   return Effect.succeed({
-    secret: Option.some(candidate),
+    secret: candidate,
     version: Option.some(version),
   });
 };
+
+export const resolvePurgeSubjectIds = (
+  mode: AnalyticsPrivacyMode,
+  distinctId: string,
+): Effect.Effect<ReadonlyArray<string>> =>
+  Effect.gen(function* () {
+    if (!AnalyticsPrivacyMode.$is("Hashed")(mode) || SHA256_HEX_RE.test(distinctId)) {
+      return [distinctId];
+    }
+
+    const keyRingOverride = yield* Effect.serviceOption(AnalyticsHmacKeyRing);
+    const secretOverride = yield* Effect.serviceOption(AnalyticsHmacSecret);
+
+    const secrets: Array<Redacted.Redacted<string>> = [];
+
+    if (Option.isSome(keyRingOverride)) {
+      for (const secret of EffectRecord.values(keyRingOverride.value.keys)) {
+        secrets.push(secret);
+      }
+    }
+
+    if (mode.keyRing !== undefined) {
+      for (const secret of EffectRecord.values(mode.keyRing.keys)) {
+        secrets.push(secret);
+      }
+    }
+
+    if (Option.isSome(secretOverride)) {
+      secrets.push(secretOverride.value);
+    }
+
+    secrets.push(mode.hmacSecret);
+
+    const targets = new Set<string>();
+
+    for (const secret of secrets) {
+      const hashed = yield* hmacSha256Hex(secret, distinctId);
+
+      if (Option.isSome(hashed)) {
+        targets.add(hashed.value);
+      }
+    }
+
+    return Array.from(targets);
+  });
 
 export const resolveAnalyticsIdentity = (
   mode: AnalyticsPrivacyMode,
@@ -309,10 +371,15 @@ export const resolveAnalyticsIdentity = (
           const resolved =
             activeRing !== undefined
               ? yield* resolveKeyRingSecret(activeRing)
-              : {
-                  secret: Option.some(Option.getOrElse(secretOverride, () => cfg.hmacSecret)),
-                  version: Option.fromUndefinedOr(cfg.keyVersion),
-                };
+              : Option.isSome(secretOverride)
+                ? {
+                    secret: secretOverride,
+                    version: Option.none<string>(),
+                  }
+                : {
+                    secret: Option.some(cfg.hmacSecret),
+                    version: Option.fromUndefinedOr(cfg.keyVersion),
+                  };
 
           const distinctHash =
             cfg.includeDistinctId && Option.isSome(userId) && Option.isSome(resolved.secret)
@@ -324,7 +391,9 @@ export const resolveAnalyticsIdentity = (
               ? yield* hmacSha256Hex(resolved.secret.value, String(guildId.value))
               : Option.none();
 
-          return Option.isSome(resolved.version)
+          const hasAnyHash = Option.isSome(distinctHash) || Option.isSome(guildHash);
+
+          return Option.isSome(resolved.version) && hasAnyHash
             ? AnalyticsIdentity.Hashed({
                 distinctHash,
                 guildHash,

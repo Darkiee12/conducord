@@ -102,21 +102,28 @@ function wrapProxy<Contract>(
   const dynamicBacking: BackingProxy | undefined = isBackingProxy(backing) ? backing : undefined;
   const children = new Map<string, EffectProxyCallable>();
 
-  const target: EffectProxyCallable = (params, callOptions) =>
-    Effect.promise((signal) => {
-      if (dynamicBacking === undefined) {
-        return Promise.resolve<RpcResult<never, never>>({
-          ok: false,
-          error: { kind: "RpcProtocolError", code: -32603, message: "Invalid RPC proxy target" },
-        });
-      }
+  const target: EffectProxyCallable = (params, callOptions) => {
+    if (dynamicBacking === undefined) {
+      return Effect.fail<RpcProtocolFailure>({
+        kind: "RpcProtocolError",
+        code: -32603,
+        message: "Invalid RPC proxy target",
+      });
+    }
 
-      return dynamicBacking(params, mergeSignal(signal, callOptions));
+    return Effect.tryPromise({
+      try: (signal) => dynamicBacking(params, mergeSignal(signal, callOptions)),
+      catch: (cause): RpcTransportFailure => ({
+        kind: "RpcTransportError",
+        status: 0,
+        message: Predicate.isError(cause) ? cause.message : String(cause),
+      }),
     }).pipe(
       Effect.flatMap((result) =>
         result.ok ? Effect.succeed(result.value) : Effect.fail(result.error),
       ),
     );
+  };
 
   const proxy = new Proxy(target, {
     get(_target, prop) {
@@ -146,15 +153,10 @@ function wrapProxy<Contract>(
     },
   });
 
-  return proxy;
-}
-
-const wrapRootProxy = <Contract>(backing: ClientProxy<Contract>): EffectClientProxy<Contract> => {
-  const proxy = wrapProxy(backing);
   effectClientBacking.set(proxy, backing);
 
   return proxy;
-};
+}
 
 function withOptions<Contract>(
   client: EffectClientProxy<Contract>,
@@ -172,21 +174,21 @@ function withOptions(
     );
   }
 
-  return wrapRootProxy(Client.withOptions(backing, callOptions));
+  return wrapProxy(Client.withOptions(backing, callOptions));
 }
 
 export const EffectClient = {
   make: <Contract>(options: ClientOptions): EffectClientProxy<Contract> =>
-    wrapRootProxy<Contract>(Client.make<Contract>(options)),
+    wrapProxy<Contract>(Client.make<Contract>(options)),
 
   fromRequest: <Contract>(
     request: Pick<Request, "headers"> & { readonly url?: string },
     options: ClientFromRequestOptions,
   ): EffectClientProxy<Contract> =>
-    wrapRootProxy<Contract>(Client.fromRequest<Contract>(request, options)),
+    wrapProxy<Contract>(Client.fromRequest<Contract>(request, options)),
 
   fromClient: <Contract>(client: ClientProxy<Contract>): EffectClientProxy<Contract> =>
-    wrapRootProxy<Contract>(client),
+    wrapProxy<Contract>(client),
 
   withOptions,
 } as const;

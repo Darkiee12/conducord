@@ -1,4 +1,14 @@
-import { Array as Arr, Effect, Match, Pipeable, Predicate, Result, Schema } from "effect";
+import {
+  Array as Arr,
+  Context,
+  Effect,
+  type Exit,
+  Match,
+  Pipeable,
+  Predicate,
+  Result,
+  Schema,
+} from "effect";
 import type { Invocation } from "#bot/invocation";
 import type { ConducordTypeError } from "#bot/metadata";
 import type { AllResponders } from "#bot/primitives";
@@ -896,3 +906,27 @@ export const Middleware = {
   concat: concatMiddlewareStack,
   runChain: runMiddlewareChain,
 } as const;
+
+export type PreAckRollbackHook = (exit: Exit.Exit<void, unknown>) => Effect.Effect<void>;
+
+export const PreAckRollbackHooks = Context.Reference<ReadonlyArray<PreAckRollbackHook>>(
+  "conducord/PreAckRollbackHooks",
+  { defaultValue: () => [] },
+);
+
+export const runPreAckRollbackHooks = (
+  context: Context.Context<never>,
+  exit: Exit.Exit<void, unknown>,
+): Effect.Effect<void> => {
+  const hooks = Context.get(context, PreAckRollbackHooks);
+
+  if (hooks.length === 0) {
+    return Effect.void;
+  }
+
+  return Effect.forEach(
+    hooks,
+    (hook) => Effect.suspend(() => hook(exit)).pipe(Effect.ignoreCause),
+    { discard: true },
+  );
+};

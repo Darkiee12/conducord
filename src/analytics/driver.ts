@@ -5,8 +5,10 @@ import {
   type DateTime,
   Effect,
   Layer,
+  Match,
   Option,
   Predicate,
+  Result,
   Schema,
   type Struct,
 } from "effect";
@@ -16,6 +18,8 @@ export const AnalyticsDriverOperation = Schema.Literals(["flush", "shutdown", "p
 
 export type AnalyticsDriverOperation = typeof AnalyticsDriverOperation.Type;
 
+const isAnalyticsDriverOperation = Schema.is(AnalyticsDriverOperation);
+
 export class AnalyticsDriverError extends Data.TaggedError("AnalyticsDriverError")<{
   readonly driver: string;
   readonly operation: AnalyticsDriverOperation;
@@ -23,6 +27,19 @@ export class AnalyticsDriverError extends Data.TaggedError("AnalyticsDriverError
   readonly statusCode: Option.Option<number>;
   readonly retryable: boolean;
 }> {}
+
+const isAnalyticsDriverError = (value: unknown): value is AnalyticsDriverError =>
+  Predicate.isTagged(value, "AnalyticsDriverError") &&
+  Predicate.hasProperty(value, "driver") &&
+  Predicate.isString(value.driver) &&
+  Predicate.hasProperty(value, "operation") &&
+  isAnalyticsDriverOperation(value.operation) &&
+  Predicate.hasProperty(value, "reason") &&
+  Predicate.isString(value.reason) &&
+  Predicate.hasProperty(value, "statusCode") &&
+  Option.isOption(value.statusCode) &&
+  Predicate.hasProperty(value, "retryable") &&
+  Predicate.isBoolean(value.retryable);
 
 export interface AnalyticsBatch {
   readonly events: ReadonlyArray<AnalyticsEnvelope>;
@@ -81,7 +98,7 @@ const causeToDriverError = <E>(
 ): AnalyticsDriverError => {
   const errOption = Cause.findErrorOption(cause);
 
-  if (Option.isSome(errOption) && errOption.value instanceof AnalyticsDriverError) {
+  if (Option.isSome(errOption) && isAnalyticsDriverError(errOption.value)) {
     const err = errOption.value;
 
     return new AnalyticsDriverError({
@@ -101,6 +118,16 @@ const causeToDriverError = <E>(
     retryable: false,
   });
 };
+
+const telemetryEventTag = Match.type<AnalyticsEnvelope["event"]>().pipe(
+  Match.tagsExhaustive({
+    InteractionCompleted: () => "InteractionCompleted",
+    CacheOperation: () => "CacheOperation",
+    RateLimitChecked: () => "RateLimitChecked",
+    TaskExecuted: () => "TaskExecuted",
+    Custom: () => "Custom",
+  }),
+);
 
 const matchesSubject = (envelope: AnalyticsEnvelope, distinctId: string): boolean => {
   const { identity } = envelope;
@@ -133,7 +160,7 @@ export const AnalyticsDrivers = {
             : JSON.stringify({
                 count: batch.events.length,
                 attempt: batch.attempt,
-                events: batch.events.map((ev) => ev.event._tag),
+                events: batch.events.map((ev) => telemetryEventTag(ev.event)),
               }),
         ),
     }),
@@ -316,23 +343,44 @@ export const AnalyticsDrivers = {
             { concurrency: "unbounded", discard: true },
           ),
           purgeSubject: (distinctId) =>
-            Effect.forEach(
-              resolvedDrivers,
-              (driver) =>
-                driver.purgeSubject !== undefined
-                  ? driver.purgeSubject(distinctId).pipe(
-                      Effect.catch((err) =>
-                        Effect.logWarning("Analytics fanOut driver purgeSubject failed").pipe(
-                          Effect.annotateLogs({
-                            driver: driver.name,
-                            reason: err.reason,
-                          }),
-                        ),
-                      ),
-                    )
-                  : Effect.void,
-              { concurrency: "unbounded", discard: true },
-            ),
+            Effect.gen(function* () {
+              const results = yield* Effect.forEach(
+                resolvedDrivers,
+                (driver) =>
+                  driver.purgeSubject !== undefined
+                    ? Effect.result(driver.purgeSubject(distinctId)).pipe(
+                        Effect.map((result) => ({ driver: driver.name, result })),
+                      )
+                    : Effect.succeed({
+                        driver: driver.name,
+                        result: Result.succeed<void>(undefined),
+                      }),
+                { concurrency: "unbounded" },
+              );
+
+              const failures: Array<{
+                readonly driver: string;
+                readonly error: AnalyticsDriverError;
+              }> = [];
+
+              for (const entry of results) {
+                if (Result.isFailure(entry.result)) {
+                  failures.push({ driver: entry.driver, error: entry.result.failure });
+                }
+              }
+
+              if (failures.length > 0) {
+                const reason = failures.map((f) => `${f.driver}: ${f.error.reason}`).join("; ");
+
+                return yield* new AnalyticsDriverError({
+                  driver: driverName,
+                  operation: "purgeSubject",
+                  reason: scrubDriverErrorReason(reason),
+                  statusCode: Option.none(),
+                  retryable: failures.some((f) => f.error.retryable),
+                });
+              }
+            }),
         };
       }),
     );

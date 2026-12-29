@@ -18,6 +18,7 @@ import {
 } from "effect";
 import {
   AnalyticsDriver,
+  scrubDriverErrorReason,
   type AnalyticsBatch,
   type AnalyticsDriverError,
   type AnalyticsDriverService,
@@ -32,6 +33,7 @@ import {
   AnalyticsDisabled,
   AnalyticsPrivacyMode,
   resolveAnalyticsIdentity,
+  resolvePurgeSubjectIds,
   sanitizeAnalyticsMetadata,
   type AnalyticsFilter,
   type AnalyticsService,
@@ -259,7 +261,18 @@ const makeDriverErrorReporter =
   ) =>
   (error: AnalyticsDriverError): Effect.Effect<void> =>
     onDriverError !== undefined
-      ? onDriverError(error).pipe(Effect.provide(errCtx))
+      ? Effect.suspend(() => onDriverError(error)).pipe(
+          Effect.provide(errCtx),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Analytics onDriverError callback failed").pipe(
+              Effect.annotateLogs({
+                driver: error.driver,
+                operation: error.operation,
+                reason: scrubDriverErrorReason(String(cause)),
+              }),
+            ),
+          ),
+        )
       : Effect.logWarning("Analytics driver operation failed").pipe(
           Effect.annotateLogs({
             driver: error.driver,
@@ -269,19 +282,25 @@ const makeDriverErrorReporter =
           }),
         );
 
-const makeEnvelopeFilter =
-  <FilterR>(filter: AnalyticsFilter<FilterR> | undefined, filterCtx: Context.Context<FilterR>) =>
-  (envelope: AnalyticsEnvelope): Effect.Effect<Option.Option<AnalyticsEnvelope>> => {
-    if (filter === undefined) {
-      return Effect.succeedSome(envelope);
-    }
+const makeEnvelopeFilter = <FilterR>(
+  filter: AnalyticsFilter<FilterR> | undefined,
+  filterCtx: Context.Context<FilterR>,
+): ((envelope: AnalyticsEnvelope) => Effect.Effect<Option.Option<AnalyticsEnvelope>>) => {
+  if (filter === undefined) {
+    return Effect.succeedSome;
+  }
 
-    const result = filter(envelope);
-
-    return Effect.isEffect(result)
-      ? result.pipe(Effect.provide(filterCtx))
-      : Effect.succeed(result);
-  };
+  return (envelope) =>
+    Effect.suspend(() => filter(envelope)).pipe(
+      Effect.provide(filterCtx),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Analytics filter failed; dropping event").pipe(
+          Effect.annotateLogs({ reason: scrubDriverErrorReason(String(cause)) }),
+          Effect.as(Option.none<AnalyticsEnvelope>()),
+        ),
+      ),
+    );
+};
 
 const flushBatchWithDriver = (
   driver: AnalyticsDriverService,
@@ -545,7 +564,12 @@ const makeAnalyticsService = (
         return;
       }
 
-      yield* driver.purgeSubject(distinctId).pipe(Effect.catch(runtime.reportError));
+      const purge = driver.purgeSubject;
+      const candidateIds = yield* resolvePurgeSubjectIds(runtime.config.privacyMode, distinctId);
+
+      for (const targetId of candidateIds) {
+        yield* purge(targetId).pipe(Effect.catch(runtime.reportError));
+      }
     }),
 });
 
