@@ -131,6 +131,9 @@ export interface ButtonActionHandlerContext<
   readonly interaction: MessageComponentInteraction;
   readonly invocation: ComponentInvocationValue;
   readonly params: InferActionParams<Params>;
+  readonly customId: (
+    params: InferActionParams<Params>,
+  ) => Effect.Effect<ButtonCustomId, CustomIdOverflowError | CustomIdDecodeError>;
 }
 
 export interface MenuItemActionHandlerContext<
@@ -139,6 +142,9 @@ export interface MenuItemActionHandlerContext<
   readonly interaction: MessageComponentInteraction;
   readonly invocation: ComponentInvocationValue;
   readonly params: InferActionParams<Params>;
+  readonly customId: (
+    params: InferActionParams<Params>,
+  ) => Effect.Effect<MenuItemCustomId, CustomIdOverflowError | CustomIdDecodeError>;
 }
 
 export interface SelectActionHandlerContext<
@@ -149,6 +155,9 @@ export interface SelectActionHandlerContext<
   readonly invocation: ComponentInvocationValue;
   readonly params: InferActionParams<Params>;
   readonly values: SelectValuesFor<Kind>;
+  readonly customId: (
+    params: InferActionParams<Params>,
+  ) => Effect.Effect<SelectCustomId<Kind>, CustomIdOverflowError | CustomIdDecodeError>;
 }
 
 export interface ModalActionHandlerContext<
@@ -160,6 +169,9 @@ export interface ModalActionHandlerContext<
   readonly params: InferActionParams<Params>;
   readonly modalFields: ModalFields;
   readonly fields: ModalFieldValues<Fields>;
+  readonly customId: (
+    params: InferActionParams<Params>,
+  ) => Effect.Effect<ModalCustomId, CustomIdOverflowError | CustomIdDecodeError>;
 }
 
 export interface ActionRouteDefinition<
@@ -367,7 +379,9 @@ export interface ButtonActionMakeOptions<
   R,
   ErrR = never,
 > extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
-  readonly handler: (context: ButtonActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
+  readonly handler: (
+    context: ButtonActionHandlerContext<NoInfer<Params>>,
+  ) => Effect.Effect<void, E, R>;
 }
 
 export interface MenuItemActionMakeOptions<
@@ -382,7 +396,9 @@ export interface MenuItemActionMakeOptions<
   R,
   ErrR = never,
 > extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
-  readonly handler: (context: MenuItemActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
+  readonly handler: (
+    context: MenuItemActionHandlerContext<NoInfer<Params>>,
+  ) => Effect.Effect<void, E, R>;
 }
 
 export interface SelectActionMakeOptions<
@@ -400,7 +416,7 @@ export interface SelectActionMakeOptions<
 > extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
   readonly kind: Kind;
   readonly handler: (
-    context: SelectActionHandlerContext<Kind, Params>,
+    context: SelectActionHandlerContext<NoInfer<Kind>, NoInfer<Params>>,
   ) => Effect.Effect<void, E, R>;
 }
 
@@ -419,7 +435,7 @@ export interface ModalActionMakeOptions<
 > extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
   readonly fields?: Fields;
   readonly handler: (
-    context: ModalActionHandlerContext<Params, Fields>,
+    context: ModalActionHandlerContext<NoInfer<Params>, NoInfer<Fields>>,
   ) => Effect.Effect<void, E, R>;
 }
 
@@ -641,6 +657,7 @@ function makeButtonAction<
         interaction: invocation.interaction,
         invocation,
         params: decoded,
+        customId,
       });
     });
 
@@ -797,6 +814,7 @@ function makeMenuItemAction<
         interaction: invocation.interaction,
         invocation,
         params: decoded,
+        customId,
       });
     });
 
@@ -956,6 +974,7 @@ function makeSelectAction<
         invocation,
         params: decoded,
         values,
+        customId,
       });
     });
 
@@ -1120,6 +1139,7 @@ function makeModalAction<
         params: decoded,
         modalFields,
         fields,
+        customId,
       });
     });
 

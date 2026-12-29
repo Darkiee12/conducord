@@ -123,7 +123,24 @@ export default Command.slash({
 });
 ```
 
-If an action references its own `ActionLinks.<self>` inside its handler, annotate the handler's return type (or shared UI helper's return type as `UiNode`) to avoid TypeScript circular inference.
+For self-referencing actions (such as pagination buttons or filterable select menus), destructure `customId` directly from the handler context instead of referencing the action binding or `ActionLinks.<self>`. This avoids TypeScript `TS7022` circular-initializer errors and works for both explicit `id` and auto-hashed `Action.bindPath` routes:
+
+```tsx
+export default Action.button({
+  params: [Schema.FiniteFromString] as const,
+  handler: ({ params: [page], customId }) =>
+    Effect.gen(function* () {
+      const nextId = yield* customId([page + 1]);
+      yield* DeferredResponder.editReplyUi(
+        <Message content={`Page ${String(page)}`}>
+          <ActionRow>
+            <Button label="Next" style="primary" customId={nextId} />
+          </ActionRow>
+        </Message>,
+      );
+    }),
+});
+```
 
 ### When to Omit vs Specify `id`
 
