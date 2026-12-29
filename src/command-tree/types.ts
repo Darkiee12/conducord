@@ -1006,12 +1006,7 @@ export interface UnboundCommandTreeLeaf<
   ): CommandTreeLeafNode<Name, Params, Policy, E, R, AckR, AutoR, Parent>;
 }
 
-export interface UnboundCommandTreeSubBranch<
-  E = never,
-  R = never,
-  AckR = never,
-  AutoR = never,
-> {
+export interface UnboundCommandTreeSubBranch<E = never, R = never, AckR = never, AutoR = never> {
   readonly kind: "UnboundCommandTreeSubBranch";
   bind<
     const Name extends string,
@@ -1066,11 +1061,7 @@ export interface CommandTreeDefineBranchConfig<
   readonly onParamError?: OnParamErrorHandler<ErrE, ErrR>;
 }
 
-export interface CommandTreeDefineSubBranchConfig<
-  MwE,
-  MwR,
-  Mw extends MiddlewareInput<MwE, MwR>,
-> {
+export interface CommandTreeDefineSubBranchConfig<MwE, MwR, Mw extends MiddlewareInput<MwE, MwR>> {
   readonly description: string;
   readonly middleware?: Mw & DisallowRespondersInMiddleware<NoInfer<Mw>>;
 }
@@ -1231,11 +1222,7 @@ export const createDefineBranch = (normalize: NormalizeMiddlewareList) => {
 };
 
 export const createDefineSubBranch = (normalize: NormalizeMiddlewareList) => {
-  return <
-    MwE = never,
-    MwR = never,
-    const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
-  >(
+  return <MwE = never, MwR = never, const Mw extends MiddlewareInput<MwE, MwR> = readonly []>(
     config: CommandTreeDefineSubBranchConfig<MwE, MwR, Mw>,
   ): UnboundCommandTreeSubBranch<
     MiddlewareInputError<NoInfer<Mw>>,

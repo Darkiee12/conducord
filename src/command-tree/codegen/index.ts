@@ -356,9 +356,9 @@ export const commandTreeCodegen = (): CodegenPlugin => ({
 
       if (scanned.leafCount === 0) {
         return yield* new CommandHierarchyError({
-            path: ctx.relPath,
-            reason: `Command-tree branch directory "${ctx.relPath}" must contain at least one leaf command file.`,
-          });
+          path: ctx.relPath,
+          reason: `Command-tree branch directory "${ctx.relPath}" must contain at least one leaf command file.`,
+        });
       }
 
       const payloadToken = {};
@@ -400,7 +400,9 @@ export const commandTreeCodegen = (): CodegenPlugin => ({
           : undefined;
 
         if (payload === undefined) {
-          return yield* Effect.die(`Missing internal command-tree claim payload for "${claimed.claimedRelPath}".`);
+          return yield* Effect.die(
+            `Missing internal command-tree claim payload for "${claimed.claimedRelPath}".`,
+          );
         }
 
         const imports: Array<CodegenImportSpec> = [];

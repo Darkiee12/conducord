@@ -1076,9 +1076,7 @@ const RESERVED_IDENTIFIERS = new Set<string>([
 ]);
 
 const isReservedIdentifier = (ident: string): boolean =>
-  RESERVED_IDENTIFIERS.has(ident) ||
-  /^botRoute\d+$/.test(ident) ||
-  /^botGroupMeta\d+$/.test(ident);
+  RESERVED_IDENTIFIERS.has(ident) || /^botRoute\d+$/.test(ident) || /^botGroupMeta\d+$/.test(ident);
 
 const contributionLookupKey = (
   rootSlug: string,
@@ -1108,7 +1106,10 @@ const renderSubgroupExpr = (
 
   const subItems = subgroup.subcommands.map((sub) => {
     if (sub.kind === "Leaf") {
-      return makeBindSubcommandItem(lookupIdentifier(routeByPath, sub.leaf.absolutePath), sub.leaf.slug);
+      return makeBindSubcommandItem(
+        lookupIdentifier(routeByPath, sub.leaf.absolutePath),
+        sub.leaf.slug,
+      );
     }
 
     const contrib = contributionByKey.get(
@@ -1301,7 +1302,10 @@ const bindNamedImports = (
   return Effect.void;
 };
 
-const formatPluginImportLine = (from: string, bucket: PluginImportBucket): Option.Option<string> => {
+const formatPluginImportLine = (
+  from: string,
+  bucket: PluginImportBucket,
+): Option.Option<string> => {
   const namedSorted = [...bucket.named].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const namedPart = namedSorted.length > 0 ? `{ ${namedSorted.join(", ")} }` : "";
   const fromLiteral = JSON.stringify(from);

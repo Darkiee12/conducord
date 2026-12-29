@@ -6,7 +6,11 @@ import { UserId } from "effecord/model/user";
 import type { UiNode } from "#ui/nodes";
 import type { FlattenedLeaf } from "#command-tree/compile/shared";
 import type { CommandTreeDraftRecord, DraftFieldPrimitive } from "#command-tree/draft/index";
-import type { AnyTreeParamDescriptor, EntityParamKind, TreeParamKind } from "#command-tree/params/index";
+import type {
+  AnyTreeParamDescriptor,
+  EntityParamKind,
+  TreeParamKind,
+} from "#command-tree/params/index";
 import { truncateSurrogateSafe } from "#command-tree/util";
 
 export type EntitySelectKind = Exclude<EntityParamKind, "mentionable">;

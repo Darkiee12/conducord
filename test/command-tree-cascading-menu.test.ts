@@ -49,7 +49,11 @@ const decodeUserId = Schema.decodeUnknownSync(UserId);
 const makeSubcommandSlash = (
   rootName: string,
   subName: string,
-  options: ReadonlyArray<{ readonly name: string; readonly type: number; readonly value: unknown }> = [],
+  options: ReadonlyArray<{
+    readonly name: string;
+    readonly type: number;
+    readonly value: unknown;
+  }> = [],
   userId = USER_ID,
 ): Interaction =>
   Schema.decodeUnknownSync(Interaction)({
@@ -375,7 +379,8 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
 
     const dailyLeaf = rewardsBranch.leaf({
       description: "Grant daily",
-      handler: () => Effect.flatMap(UpdateResponder, (r) => r.update({ content: "daily granted!" })),
+      handler: () =>
+        Effect.flatMap(UpdateResponder, (r) => r.update({ content: "daily granted!" })),
     });
 
     const compiled = compileCommandTreeBranch(
@@ -398,7 +403,11 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
     const app = await Effect.runPromise(
       Conducord.make({
         routes: [
-          CommandGroup.make({ name: "admin", description: "Admin", subcommands: [compiled.subcommand] }),
+          CommandGroup.make({
+            name: "admin",
+            description: "Admin",
+            subcommands: [compiled.subcommand],
+          }),
           ...compiled.actions,
         ],
         appLayer: Layer.empty,
@@ -454,7 +463,10 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
 
     expect(seasonResp.type).toBe(InteractionCallbackType.enums.UpdateMessage);
 
-    if (seasonResp.type !== InteractionCallbackType.enums.UpdateMessage || seasonResp.data === undefined) {
+    if (
+      seasonResp.type !== InteractionCallbackType.enums.UpdateMessage ||
+      seasonResp.data === undefined
+    ) {
       return;
     }
 
@@ -477,7 +489,10 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
 
     expect(vipResp.type).toBe(InteractionCallbackType.enums.UpdateMessage);
 
-    if (vipResp.type !== InteractionCallbackType.enums.UpdateMessage || vipResp.data === undefined) {
+    if (
+      vipResp.type !== InteractionCallbackType.enums.UpdateMessage ||
+      vipResp.data === undefined
+    ) {
       return;
     }
 
@@ -533,21 +548,22 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
       branch
         .leaf({
           description: `Item ${String(i)}`,
-          handler: () => Effect.flatMap(UpdateResponder, (r) => r.update({ content: `ran ${String(i)}` })),
+          handler: () =>
+            Effect.flatMap(UpdateResponder, (r) => r.update({ content: `ran ${String(i)}` })),
         })
         .bind(`item_${String(i).padStart(2, "0")}`),
     );
 
-    const compiled = compileCommandTreeBranch(
-      "big",
-      "menu",
-      branch.bind("menu", leaves),
-    );
+    const compiled = compileCommandTreeBranch("big", "menu", branch.bind("menu", leaves));
 
     const app = await Effect.runPromise(
       Conducord.make({
         routes: [
-          CommandGroup.make({ name: "big", description: "Big", subcommands: [compiled.subcommand] }),
+          CommandGroup.make({
+            name: "big",
+            description: "Big",
+            subcommands: [compiled.subcommand],
+          }),
           ...compiled.actions,
         ],
         appLayer: Layer.empty,
@@ -636,7 +652,11 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
     const app = await Effect.runPromise(
       Conducord.make({
         routes: [
-          CommandGroup.make({ name: "guard", description: "Guard", subcommands: [compiled.subcommand] }),
+          CommandGroup.make({
+            name: "guard",
+            description: "Guard",
+            subcommands: [compiled.subcommand],
+          }),
           ...compiled.actions,
         ],
         appLayer: Layer.empty,
@@ -666,9 +686,7 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
 
     const selectId = findAllCustomIds(rootResp)[0];
 
-    const restrictedOpt = findSelectOptions(rootResp).find((o) =>
-      o.label.includes("restricted"),
-    );
+    const restrictedOpt = findSelectOptions(rootResp).find((o) => o.label.includes("restricted"));
 
     expect(selectId).toBeDefined();
     expect(restrictedOpt).toBeDefined();
@@ -693,9 +711,7 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
     }
 
     expect(findTexts(emptyFolderResp).join(" ")).toContain("No actions are available");
-    expect(findButtons(emptyFolderResp).some((b) => b.label.includes("Back"))).toBe(
-      true,
-    );
+    expect(findButtons(emptyFolderResp).some((b) => b.label.includes("Back"))).toBe(true);
 
     const oobFolderResp = await Effect.runPromise(
       dispatcher.dispatch(makeComponentIx(selectId, 3, ["f:999"])),
@@ -758,17 +774,25 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
       description: "Single modal",
       params: [TreeParam.string("note", { description: "Note", required: true })],
       handler: ({ parent, params }) => {
-        const tagVal = Option.isOption(parent.tag) ? Option.getOrElse(parent.tag, () => "") : String(parent.tag);
+        const tagVal = Option.isOption(parent.tag)
+          ? Option.getOrElse(parent.tag, () => "")
+          : String(parent.tag);
+
         receivedModals.push({ tag: tagVal, note: params.note });
 
-        return Effect.flatMap(InitialResponder, (r) => r.reply({ content: `modal:${tagVal}:${params.note}` }));
+        return Effect.flatMap(InitialResponder, (r) =>
+          r.reply({ content: `modal:${tagVal}:${params.note}` }),
+        );
       },
     });
 
     const fastLeaf = branch.leaf({
       description: "Instant action",
       handler: ({ parent }) => {
-        const tagVal = Option.isOption(parent.tag) ? Option.getOrElse(parent.tag, () => "") : String(parent.tag);
+        const tagVal = Option.isOption(parent.tag)
+          ? Option.getOrElse(parent.tag, () => "")
+          : String(parent.tag);
+
         receivedFast.push(tagVal);
 
         return Effect.flatMap(InitialResponder, (r) => r.reply({ content: `fast:${tagVal}` }));
@@ -786,10 +810,15 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
         TreeParam.string("f6", { description: "F6", required: false }),
       ],
       handler: ({ parent, params }) => {
-        const tagVal = Option.isOption(parent.tag) ? Option.getOrElse(parent.tag, () => "") : String(parent.tag);
+        const tagVal = Option.isOption(parent.tag)
+          ? Option.getOrElse(parent.tag, () => "")
+          : String(parent.tag);
+
         receivedWizards.push({ tag: tagVal, f1: params.f1 });
 
-        return Effect.flatMap(InitialResponder, (r) => r.reply({ content: `wiz:${tagVal}:${params.f1}` }));
+        return Effect.flatMap(InitialResponder, (r) =>
+          r.reply({ content: `wiz:${tagVal}:${params.f1}` }),
+        );
       },
     });
 
@@ -806,7 +835,11 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
     const app = await Effect.runPromise(
       Conducord.make({
         routes: [
-          CommandGroup.make({ name: "drafts", description: "Drafts", subcommands: [compiled.subcommand] }),
+          CommandGroup.make({
+            name: "drafts",
+            description: "Drafts",
+            subcommands: [compiled.subcommand],
+          }),
           ...compiled.actions,
         ],
         appLayer: CommandTreeDraftStoreFromCacheLayer.pipe(Layer.provide(CacheDriver.memory())),
@@ -836,7 +869,11 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
 
         const menuResp = yield* dispatcher.dispatch(
           makeSubcommandSlash("drafts", "ops", [
-            { name: "tag", type: ApplicationCommandOptionType.enums.String, value: "beta-long-shared-value" },
+            {
+              name: "tag",
+              type: ApplicationCommandOptionType.enums.String,
+              value: "beta-long-shared-value",
+            },
           ]),
         );
 
@@ -980,8 +1017,17 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
         }),
     });
 
-    const compiledA = compileCommandTreeBranch("multi", "branch_a", branchA.bind("branch_a", [leafA.bind("run")]));
-    const compiledB = compileCommandTreeBranch("multi", "branch_b", branchB.bind("branch_b", [leafB.bind("run")]));
+    const compiledA = compileCommandTreeBranch(
+      "multi",
+      "branch_a",
+      branchA.bind("branch_a", [leafA.bind("run")]),
+    );
+
+    const compiledB = compileCommandTreeBranch(
+      "multi",
+      "branch_b",
+      branchB.bind("branch_b", [leafB.bind("run")]),
+    );
 
     const app = await Effect.runPromise(
       Conducord.make({
@@ -1108,12 +1154,20 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
         }),
     });
 
-    const compiled = compileCommandTreeBranch("atomic", "ops", branch.bind("ops", [editLeaf.bind("edit")]));
+    const compiled = compileCommandTreeBranch(
+      "atomic",
+      "ops",
+      branch.bind("ops", [editLeaf.bind("edit")]),
+    );
 
     const app = await Effect.runPromise(
       Conducord.make({
         routes: [
-          CommandGroup.make({ name: "atomic", description: "Atomic", subcommands: [compiled.subcommand] }),
+          CommandGroup.make({
+            name: "atomic",
+            description: "Atomic",
+            subcommands: [compiled.subcommand],
+          }),
           ...compiled.actions,
         ],
         appLayer: Layer.empty,
@@ -1214,9 +1268,7 @@ describe("command-tree cascading menus, pagination, fallbacks, and useDraftStore
           return;
         }
 
-        yield* rawDispatcher.dispatch(
-          makeModalSubmitIx(modalResp2.data.customId, { amount: "7" }),
-        );
+        yield* rawDispatcher.dispatch(makeModalSubmitIx(modalResp2.data.customId, { amount: "7" }));
 
         const draftKey2 = buildDraftKey(
           Option.some(decodeGuildId(GUILD_ID)),

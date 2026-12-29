@@ -1,9 +1,6 @@
 import type { ActionRouteDefinition } from "#bot/action";
 import { CommandGroup, SubcommandGroup } from "#bot/command";
-import type {
-  LeafCommandRouteDefinition,
-  SubcommandGroupDefinition,
-} from "#bot/command/types";
+import type { LeafCommandRouteDefinition, SubcommandGroupDefinition } from "#bot/command/types";
 import type { Invocation } from "#bot/invocation";
 import type { AnyMiddleware } from "#bot/middleware";
 import { Plugin } from "#bot/plugin";
@@ -45,14 +42,7 @@ export const extractGroupMetaMiddleware = <MwE, MwR>(meta: {
   ...meta.postAckMiddleware,
 ];
 
-export const compileCommandTreeBranch = <
-  E,
-  R,
-  AckR,
-  AutoR,
-  MetaE = never,
-  MetaR = never,
->(
+export const compileCommandTreeBranch = <E, R, AckR, AutoR, MetaE = never, MetaR = never>(
   rootName: string,
   branchPath: string,
   branch: AnyCommandTreeBranchNode<E, R, AckR, AutoR, never>,

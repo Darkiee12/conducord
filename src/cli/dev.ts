@@ -415,7 +415,12 @@ export const runDev = (
                 watcher = undefined;
               }
 
-              return { watcher, clearTimer: () => { if (timer !== undefined) clearTimeout(timer); } };
+              return {
+                watcher,
+                clearTimer: () => {
+                  if (timer !== undefined) clearTimeout(timer);
+                },
+              };
             }),
             ({ watcher, clearTimer }) =>
               Effect.sync(() => {

@@ -218,7 +218,10 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
     ownerId: UserId,
     sharedRaw: ReadonlyArray<string>,
   ): Effect.Effect<
-    Option.Option<{ readonly sharedValues: TreeValueRecord; readonly menuDraftId: Option.Option<WizardId> }>,
+    Option.Option<{
+      readonly sharedValues: TreeValueRecord;
+      readonly menuDraftId: Option.Option<WizardId>;
+    }>,
     ModalBranchError<E>,
     R | AllResponders
   > =>

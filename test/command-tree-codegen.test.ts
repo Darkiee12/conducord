@@ -46,7 +46,11 @@ const writeFiles = async (root: string, files: Record<string, string>): Promise<
 const makeSlashSubcommand = (
   rootName: string,
   subcommandName: string,
-  options: ReadonlyArray<{ readonly name: string; readonly type: number; readonly value: unknown }> = [],
+  options: ReadonlyArray<{
+    readonly name: string;
+    readonly type: number;
+    readonly value: unknown;
+  }> = [],
   groupName?: string,
 ): Interaction =>
   Schema.decodeUnknownSync(Interaction)({
@@ -158,7 +162,9 @@ const makeSelectIx = (customId: string, values: ReadonlyArray<string>): Interact
 const extractFailureReason = (cause: Cause.Cause<unknown>): string => {
   const err = Cause.squash(cause);
 
-  return Predicate.isObject(err) && Predicate.hasProperty(err, "reason") && Predicate.isString(err.reason)
+  return Predicate.isObject(err) &&
+    Predicate.hasProperty(err, "reason") &&
+    Predicate.isString(err.reason)
     ? err.reason
     : Cause.pretty(cause);
 };
@@ -243,7 +249,9 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
       const botGen = await readFile(first.botManifestPath, "utf8");
       expect(botGen).toContain("compileCommandTreeBranch");
       expect(botGen).toContain("extractGroupMetaMiddleware");
-      expect(botGen).toContain('import { CommandTree, compileCommandTreeBranch, extractGroupMetaMiddleware } from "conducord/command-tree";');
+      expect(botGen).toContain(
+        'import { CommandTree, compileCommandTreeBranch, extractGroupMetaMiddleware } from "conducord/command-tree";',
+      );
       expect(botGen).toContain('bind("daily")');
       expect(botGen).toContain('bind("bonus")');
       expect(botGen).toContain('bind("season", [');
@@ -290,7 +298,11 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
   });
 
   it("rejects invalid _branch.ts layouts: depth-1, _group+_branch collision, empty branch, reserved __menu__, >100-char leaf path, duplicate plugin names", async () => {
-    const cases: Array<{ readonly name: string; readonly files: Record<string, string>; readonly match: RegExp }> = [
+    const cases: Array<{
+      readonly name: string;
+      readonly files: Record<string, string>;
+      readonly match: RegExp;
+    }> = [
       {
         name: "depth-1 _branch.ts",
         files: {
@@ -398,17 +410,17 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
         claimDirectory: (ctx) =>
           ctx.depth === 2 && ctx.slug === "rewards"
             ? Effect.succeedSome({
-                  kind: "CommandSubtree",
-                  rootSlug: ctx.rootSlug,
-                  groupSlug: ctx.groupSlug,
-                  branchSlug: ctx.slug,
-                  claimedRelPath: ctx.relPath,
-                  claimedAbsoluteDir: ctx.absoluteDir,
-                  leafFiles: [],
-                  metaFiles: [],
-                  treeNode: { label: "rival", children: [] },
-                  payload: undefined,
-                })
+                kind: "CommandSubtree",
+                rootSlug: ctx.rootSlug,
+                groupSlug: ctx.groupSlug,
+                branchSlug: ctx.slug,
+                claimedRelPath: ctx.relPath,
+                claimedAbsoluteDir: ctx.absoluteDir,
+                leafFiles: [],
+                metaFiles: [],
+                treeNode: { label: "rival", children: [] },
+                payload: undefined,
+              })
             : Effect.succeedNone,
         emitBotContributions: () =>
           Effect.fail(
@@ -472,7 +484,11 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
       extractGroupMetaMiddleware(groupMeta),
     );
 
-    const adminGroup = CommandGroup.make({ name: "admin", meta: groupMeta, subcommands: [compiled.subcommand] });
+    const adminGroup = CommandGroup.make({
+      name: "admin",
+      meta: groupMeta,
+      subcommands: [compiled.subcommand],
+    });
 
     const app = await Effect.runPromise(
       Conducord.make({
@@ -489,7 +505,9 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
     );
 
     const slashResp = await Effect.runPromise(
-      dispatcher.dispatch(makeSlashSubcommand("admin", "rewards")).pipe(Effect.provide(runtimeLayer)),
+      dispatcher
+        .dispatch(makeSlashSubcommand("admin", "rewards"))
+        .pipe(Effect.provide(runtimeLayer)),
     );
 
     expect(slashResp.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
@@ -552,11 +570,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
     });
 
     expect(() =>
-      compileCommandTreeBranch(
-        "admin",
-        "ops",
-        overCapBranch.bind("ops", [bigLeaf.bind("big")]),
-      ),
+      compileCommandTreeBranch("admin", "ops", overCapBranch.bind("ops", [bigLeaf.bind("big")])),
     ).toThrow(/25/);
   });
 
@@ -576,7 +590,10 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
 
     const leafForA = branchA.leaf({
       description: "Uses guildTag",
-      handler: ({ parent }) => Effect.flatMap(InitialResponder, (r) => r.reply({ content: Option.getOrElse(parent.guild_tag, () => "") })),
+      handler: ({ parent }) =>
+        Effect.flatMap(InitialResponder, (r) =>
+          r.reply({ content: Option.getOrElse(parent.guild_tag, () => "") }),
+        ),
     });
 
     const subA = CommandTree.defineSubBranch({ description: "Sub A" });
@@ -664,7 +681,9 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
       expect(Exit.isFailure(missingExit)).toBe(true);
 
       if (Exit.isFailure(missingExit)) {
-        expect(extractFailureReason(missingExit.cause)).toMatch(/without emitting a matching BotRouteContribution/i);
+        expect(extractFailureReason(missingExit.cause)).toMatch(
+          /without emitting a matching BotRouteContribution/i,
+        );
       }
 
       const dupContribPlugin: CodegenPlugin = {
@@ -769,7 +788,9 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
       expect(Exit.isFailure(colExit)).toBe(true);
 
       if (Exit.isFailure(colExit)) {
-        expect(extractFailureReason(colExit.cause)).toMatch(/Conflicting import identifier "sharedAlias"/i);
+        expect(extractFailureReason(colExit.cause)).toMatch(
+          /Conflicting import identifier "sharedAlias"/i,
+        );
       }
     } finally {
       await rm(baseDir, { recursive: true, force: true });

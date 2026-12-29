@@ -142,7 +142,9 @@ export const loadProjectConfig = (
 
     const resolvedPath = maybePath.value;
     const baseHref = pathToFileURL(resolvedPath).href;
-    const specifier = options?.cacheBust === true ? `${baseHref}?t=${String(Date.now())}` : baseHref;
+
+    const specifier =
+      options?.cacheBust === true ? `${baseHref}?t=${String(Date.now())}` : baseHref;
 
     const imported: unknown = yield* Effect.tryPromise({
       try: () => import(specifier),

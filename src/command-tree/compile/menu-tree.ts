@@ -77,7 +77,10 @@ export const buildMenuTree = <E, R, AckR, AutoR>(
     });
 
     const folderChildren: Array<AnyCommandTreeBranchNode<E, R, AckR, AutoR>> = [];
-    const leafChildren: Array<Extract<AnyCommandTreeBranchChild<E, R, AckR, AutoR>, { readonly kind: "CommandTreeLeaf" }>> = [];
+
+    const leafChildren: Array<
+      Extract<AnyCommandTreeBranchChild<E, R, AckR, AutoR>, { readonly kind: "CommandTreeLeaf" }>
+    > = [];
 
     for (const child of children) {
       if (child.kind === "CommandTreeBranch") {

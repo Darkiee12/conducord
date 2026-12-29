@@ -147,7 +147,9 @@ describe("conducord.config.ts, init scaffolding, and CLI codegen", () => {
       expect(result.filesWritten).toContain("conducord.config.ts");
       const configContent = await readFile(join(target, "conducord.config.ts"), "utf8");
       expect(configContent).toContain('import { defineConfig } from "conducord/config";');
-      expect(configContent).toContain('import { commandTreeCodegen } from "conducord/command-tree";');
+      expect(configContent).toContain(
+        'import { commandTreeCodegen } from "conducord/command-tree";',
+      );
       expect(configContent).toContain("plugins: [commandTreeCodegen()]");
     } finally {
       await rm(dir, { recursive: true, force: true });
