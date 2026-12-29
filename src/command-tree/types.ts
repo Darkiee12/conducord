@@ -251,7 +251,7 @@ export type AnyCommandTreeRootNode<
   AutoR = unknown,
 > = CommandTreeRootNode<string, ReadonlyArray<AnyCommandTreeRootChild>, E, R, AckR, AutoR>;
 
-type ExtractNodeE<N> =
+export type ExtractNodeE<N> =
   N extends CommandTreeLeafNode<
     infer _Name,
     infer _Params,
@@ -295,7 +295,7 @@ type ExtractNodeE<N> =
             ? E
             : never;
 
-type ExtractNodeR<N> =
+export type ExtractNodeR<N> =
   N extends CommandTreeLeafNode<
     infer _Name,
     infer _Params,
@@ -339,7 +339,7 @@ type ExtractNodeR<N> =
             ? R
             : never;
 
-type ExtractNodeAckR<N> =
+export type ExtractNodeAckR<N> =
   N extends CommandTreeLeafNode<
     infer _Name,
     infer _Params,
@@ -383,7 +383,7 @@ type ExtractNodeAckR<N> =
             ? AckR
             : never;
 
-type ExtractNodeAutoR<N> =
+export type ExtractNodeAutoR<N> =
   N extends CommandTreeLeafNode<
     infer _Name,
     infer _Params,
@@ -695,9 +695,9 @@ export interface CommandTreeRootConfig<
 
 type NormalizeMiddlewareList = typeof resolveMiddlewareList;
 
-type PreserveChildren<T, Base> = [T] extends [infer U extends Base] ? U : never;
+export type PreserveChildren<T, Base> = [T] extends [infer U extends Base] ? U : never;
 
-type PreserveReturnType<T> = [T] extends [infer U] ? U : never;
+export type PreserveReturnType<T> = [T] extends [infer U] ? U : never;
 
 export const createLeafNode = (normalize: NormalizeMiddlewareList) => {
   function leafNode<

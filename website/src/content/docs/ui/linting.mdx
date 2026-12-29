@@ -12,9 +12,11 @@ Add `conducord/lint` and its recommended preset to `.oxlintrc.json`:
 ```json
 {
   "jsPlugins": ["conducord/lint"],
-  "extends": ["./node_modules/conducord/dist/lint/recommended.json"]
+  "extends": ["conducord/lint/recommended"]
 }
 ```
+
+If your `oxlint` version only accepts relative file paths in `extends`, use `"./node_modules/conducord/dist/lint/recommended.json"` (also exported as `"conducord/lint/recommended.json"`).
 
 Projects scaffolded with `bunx conducord init` include this configuration automatically.
 

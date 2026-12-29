@@ -645,4 +645,30 @@ void leaf;
     expect(testing.isErrorFormatterFallback(testing.ERROR_FORMATTER_FALLBACK)).toBe(true);
     expect(root.isErrorFormatterFallback({ content: "not fallback" })).toBe(false);
   });
+
+  it("emits valid dist/command-tree/index.d.ts under skipLibCheck: false", () => {
+    const dtsPath = resolve(REPO_ROOT, "dist/command-tree/index.d.ts");
+
+    const proc = Bun.spawnSync(
+      [
+        resolve(REPO_ROOT, "node_modules/.bin/tsc"),
+        "--ignoreConfig",
+        "--noEmit",
+        "--skipLibCheck",
+        "false",
+        "--module",
+        "ESNext",
+        "--moduleResolution",
+        "Bundler",
+        "--target",
+        "ES2022",
+        "--strict",
+        dtsPath,
+      ],
+      { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
+    );
+
+    const output = `${proc.stdout.toString()}${proc.stderr.toString()}`;
+    expect(proc.exitCode, output).toBe(0);
+  }, 30_000);
 });
