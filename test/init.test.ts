@@ -177,7 +177,7 @@ describe("conducord init", () => {
           readFile(join(projectDir, "package.json"), "utf8"),
         );
 
-        expect(packageJson).toContain('"conducord": "^0.7.0-rc.2"');
+        expect(packageJson).toContain('"conducord": "^0.7.0-rc.3"');
 
         const botManifest = yield* Effect.promise(() =>
           readFile(join(projectDir, "src/conducord.bot.gen.ts"), "utf8"),
