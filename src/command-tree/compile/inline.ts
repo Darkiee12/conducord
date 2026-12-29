@@ -37,30 +37,60 @@ import {
 } from "./shared.ts";
 import type { AnyCommandTreeBranchNode } from "#command-tree/types";
 
+interface PrecompiledActionEntry {
+  readonly pathLower: string;
+  readonly choice: ApplicationCommandOptionChoice;
+}
+
+interface PrecompiledChoiceEntry {
+  readonly nameLower: string;
+  readonly valueLower: string;
+  readonly choice: ApplicationCommandOptionChoice;
+}
+
+interface CompiledInlineParam {
+  readonly descriptor: AnyTreeParamDescriptor;
+  readonly slotName: string;
+  readonly expectedLabel: string;
+  readonly emptyChoices: ReadonlyArray<ApplicationCommandOptionChoice>;
+  readonly searchChoices: Option.Option<ReadonlyArray<PrecompiledChoiceEntry>>;
+}
+
+interface CompiledInlineLeaf<E, R, AckR, AutoR> {
+  readonly leaf: FlattenedLeaf<E, R, AckR, AutoR>;
+  readonly errorMode: "initial" | "deferred";
+  readonly unusedParamChoices: ReadonlyArray<ApplicationCommandOptionChoice>;
+  readonly params: ReadonlyArray<CompiledInlineParam>;
+}
+
+const SELECT_ACTION_FIRST_CHOICES: ReadonlyArray<ApplicationCommandOptionChoice> = [
+  truncateChoice("Select an action first", SENTINEL_HINT),
+];
+
+const SELECT_VALID_ACTION_FIRST_CHOICES: ReadonlyArray<ApplicationCommandOptionChoice> = [
+  truncateChoice("Select a valid action first", SENTINEL_HINT),
+];
+
+const BOOLEAN_AUTOCOMPLETE_CHOICES: ReadonlyArray<ApplicationCommandOptionChoice> = [
+  truncateChoice("true", "true"),
+  truncateChoice("false", "false"),
+];
+
 const isSentinel = (raw: string): boolean => raw === SENTINEL_HINT || raw === SENTINEL_UNUSED;
 
-const buildActionChoices = <E, R, AckR, AutoR>(
-  leaves: ReadonlyArray<FlattenedLeaf<E, R, AckR, AutoR>>,
-  focused: string,
-): ReadonlyArray<ApplicationCommandOptionChoice> => {
-  const query = focused.trim().toLowerCase();
-
-  return leaves
-    .filter((leaf) => query.length === 0 || leaf.path.toLowerCase().includes(query))
-    .slice(0, MAX_AUTOCOMPLETE_CHOICES)
-    .map((leaf) => truncateChoice(truncateTailPreserving(leaf.path, 100), leaf.path));
-};
-
-const buildEmptyParamAutocomplete = (
+const precompileEmptyParamAutocomplete = (
   param: AnyTreeParamDescriptor,
+  expectedLabel: string,
 ): ReadonlyArray<ApplicationCommandOptionChoice> => {
   switch (param.kind) {
     case "boolean":
-      return [truncateChoice("true", "true"), truncateChoice("false", "false")];
+      return BOOLEAN_AUTOCOMPLETE_CHOICES;
+
     case "choices":
       return param.choices
         .slice(0, MAX_AUTOCOMPLETE_CHOICES)
         .map((c) => truncateChoice(c.name, c.value));
+
     case "string":
     case "integer":
     case "number":
@@ -72,66 +102,115 @@ const buildEmptyParamAutocomplete = (
     case "color":
     case "multiChoice": {
       const reqLabel = param.required ? "required" : "optional";
-      const expected = expectedLabelForParam(param);
 
-      return [truncateChoice(`${param.name} (${reqLabel}, ${expected})`, SENTINEL_HINT)];
+      return [truncateChoice(`${param.name} (${reqLabel}, ${expectedLabel})`, SENTINEL_HINT)];
     }
   }
 };
 
+const precompileChoiceSearchEntries = (
+  param: AnyTreeParamDescriptor,
+): Option.Option<ReadonlyArray<PrecompiledChoiceEntry>> => {
+  switch (param.kind) {
+    case "choices":
+      return Option.some(
+        param.choices.map((c) => ({
+          nameLower: c.name.toLowerCase(),
+          valueLower: c.value.toLowerCase(),
+          choice: truncateChoice(c.name, c.value),
+        })),
+      );
+
+    case "boolean":
+    case "string":
+    case "integer":
+    case "number":
+    case "user":
+    case "role":
+    case "channel":
+    case "mentionable":
+    case "attachment":
+    case "color":
+    case "multiChoice":
+      return Option.none();
+  }
+};
+
+const precompileInlineLeaf = <E, R, AckR, AutoR>(
+  leaf: FlattenedLeaf<E, R, AckR, AutoR>,
+): CompiledInlineLeaf<E, R, AckR, AutoR> => ({
+  leaf,
+  errorMode:
+    leaf.node.ackPolicy === "Defer" || leaf.node.ackPolicy === "DeferEphemeral"
+      ? "deferred"
+      : "initial",
+  unusedParamChoices: [truncateChoice(`(${leaf.path} takes no more parameters)`, SENTINEL_UNUSED)],
+  params: leaf.node.params.map((descriptor, i) => {
+    const expectedLabel = expectedLabelForParam(descriptor);
+
+    return {
+      descriptor,
+      slotName: `param${String(i + 1)}`,
+      expectedLabel,
+      emptyChoices: precompileEmptyParamAutocomplete(descriptor, expectedLabel),
+      searchChoices: precompileChoiceSearchEntries(descriptor),
+    };
+  }),
+});
+
+const filterActionChoices = (
+  entries: ReadonlyArray<PrecompiledActionEntry>,
+  defaultChoices: ReadonlyArray<ApplicationCommandOptionChoice>,
+  focused: string,
+): ReadonlyArray<ApplicationCommandOptionChoice> => {
+  const query = focused.trim().toLowerCase();
+
+  if (query.length === 0) {
+    return defaultChoices;
+  }
+
+  return entries
+    .filter((entry) => entry.pathLower.includes(query))
+    .slice(0, MAX_AUTOCOMPLETE_CHOICES)
+    .map((entry) => entry.choice);
+};
+
 const buildTypedParamAutocomplete = (
   leafPath: string,
-  param: AnyTreeParamDescriptor,
+  compiledParam: CompiledInlineParam,
   focusedValue: string,
   trimmed: string,
 ): Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>> =>
   Effect.gen(function* () {
-    switch (param.kind) {
-      case "choices": {
-        const lower = trimmed.toLowerCase();
+    if (Option.isSome(compiledParam.searchChoices)) {
+      const lower = trimmed.toLowerCase();
 
-        const matched = param.choices
-          .filter(
-            (c) => c.name.toLowerCase().includes(lower) || c.value.toLowerCase().includes(lower),
-          )
-          .slice(0, MAX_AUTOCOMPLETE_CHOICES)
-          .map((c) => truncateChoice(c.name, c.value));
+      const matched = compiledParam.searchChoices.value
+        .filter((entry) => entry.nameLower.includes(lower) || entry.valueLower.includes(lower))
+        .slice(0, MAX_AUTOCOMPLETE_CHOICES)
+        .map((entry) => entry.choice);
 
-        if (matched.length > 0) {
-          return matched;
-        }
-
-        break;
+      if (matched.length > 0) {
+        return matched;
       }
-
-      case "boolean":
-      case "string":
-      case "integer":
-      case "number":
-      case "user":
-      case "role":
-      case "channel":
-      case "mentionable":
-      case "attachment":
-      case "color":
-      case "multiChoice":
-        break;
     }
 
-    const decoded = yield* Effect.result(decodeInlineParamValue(leafPath, param, focusedValue));
+    const decoded = yield* Effect.result(
+      decodeInlineParamValue(leafPath, compiledParam.descriptor, focusedValue),
+    );
 
     if (Result.isSuccess(decoded)) {
-      return [truncateChoice(`${param.name}: ${focusedValue}`, focusedValue)];
+      return [truncateChoice(`${compiledParam.descriptor.name}: ${focusedValue}`, focusedValue)];
     }
 
     const reason = formatTreeParamErrorMessage(decoded.failure);
 
-    return [truncateChoice(`Invalid — ${param.name}: ${reason}`, focusedValue)];
+    return [truncateChoice(`Invalid — ${compiledParam.descriptor.name}: ${reason}`, focusedValue)];
   });
 
 const buildParamAutocomplete = <E, R, AckR, AutoR>(
   paramIndex: number,
-  leafByPath: HashMap.HashMap<string, FlattenedLeaf<E, R, AckR, AutoR>>,
+  leafByPath: HashMap.HashMap<string, CompiledInlineLeaf<E, R, AckR, AutoR>>,
   focusedValue: string,
   selectedAction: Option.Option<string>,
 ): Effect.Effect<ReadonlyArray<ApplicationCommandOptionChoice>> => {
@@ -140,32 +219,30 @@ const buildParamAutocomplete = <E, R, AckR, AutoR>(
   );
 
   if (Option.isNone(trimmedAction)) {
-    return Effect.succeed([truncateChoice("Select an action first", SENTINEL_HINT)]);
+    return Effect.succeed(SELECT_ACTION_FIRST_CHOICES);
   }
 
-  const leafOpt = HashMap.get(leafByPath, trimmedAction.value);
+  const compiledLeafOpt = HashMap.get(leafByPath, trimmedAction.value);
 
-  if (Option.isNone(leafOpt)) {
-    return Effect.succeed([truncateChoice("Select a valid action first", SENTINEL_HINT)]);
+  if (Option.isNone(compiledLeafOpt)) {
+    return Effect.succeed(SELECT_VALID_ACTION_FIRST_CHOICES);
   }
 
-  const leaf = leafOpt.value;
-  const paramOpt = Arr.get(leaf.node.params, paramIndex);
+  const compiledLeaf = compiledLeafOpt.value;
+  const compiledParamOpt = Arr.get(compiledLeaf.params, paramIndex);
 
-  if (Option.isNone(paramOpt)) {
-    return Effect.succeed([
-      truncateChoice(`(${leaf.path} takes no more parameters)`, SENTINEL_UNUSED),
-    ]);
+  if (Option.isNone(compiledParamOpt)) {
+    return Effect.succeed(compiledLeaf.unusedParamChoices);
   }
 
-  const param = paramOpt.value;
+  const compiledParam = compiledParamOpt.value;
   const trimmed = focusedValue.trim();
 
   if (trimmed.length === 0) {
-    return Effect.succeed(buildEmptyParamAutocomplete(param));
+    return Effect.succeed(compiledParam.emptyChoices);
   }
 
-  return buildTypedParamAutocomplete(leaf.path, param, focusedValue, trimmed);
+  return buildTypedParamAutocomplete(compiledLeaf.leaf.path, compiledParam, focusedValue, trimmed);
 };
 
 const readOptionalString = (
@@ -195,7 +272,21 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
     }
   }
 
-  const leafByPath = HashMap.fromIterable(leaves.map((leaf) => [leaf.path, leaf] as const));
+  const compiledLeaves = leaves.map(precompileInlineLeaf);
+  const validActionPaths = leaves.map((leaf) => leaf.path);
+
+  const precompiledActionEntries: ReadonlyArray<PrecompiledActionEntry> = leaves.map((leaf) => ({
+    pathLower: leaf.path.toLowerCase(),
+    choice: truncateChoice(truncateTailPreserving(leaf.path, 100), leaf.path),
+  }));
+
+  const defaultActionChoices = precompiledActionEntries
+    .slice(0, MAX_AUTOCOMPLETE_CHOICES)
+    .map((entry) => entry.choice);
+
+  const leafByPath = HashMap.fromIterable(
+    compiledLeaves.map((compiled) => [compiled.leaf.path, compiled] as const),
+  );
 
   const maxParams = leaves.reduce((max, leaf) => Math.max(max, leaf.node.params.length), 0);
 
@@ -224,9 +315,9 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
     : CommandOption.string({
         description: "Action to run",
         required: true,
-        choices: leaves.map((leaf) => ({
-          name: truncateTailPreserving(leaf.path, 100),
-          value: leaf.path,
+        choices: precompiledActionEntries.map((entry) => ({
+          name: entry.choice.name,
+          value: String(entry.choice.value),
         })),
       });
 
@@ -257,7 +348,9 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
 
   if (useActionAutocomplete) {
     autocompleteHandlers["action"] = ({ focused }) =>
-      Effect.succeed(buildActionChoices(leaves, String(focused)));
+      Effect.succeed(
+        filterActionChoices(precompiledActionEntries, defaultActionChoices, String(focused)),
+      );
   }
 
   if (mode === "autocomplete") {
@@ -279,10 +372,10 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
       const rawAction = HashMap.get(invocation.options, "action");
 
       if (Option.isSome(rawAction) && Predicate.isTagged(rawAction.value, "String")) {
-        const leafOpt = HashMap.get(leafByPath, rawAction.value.value.trim());
+        const compiledOpt = HashMap.get(leafByPath, rawAction.value.value.trim());
 
-        if (Option.isSome(leafOpt)) {
-          return Effect.succeed(leafOpt.value.node.ackPolicy);
+        if (Option.isSome(compiledOpt)) {
+          return Effect.succeed(compiledOpt.value.leaf.node.ackPolicy);
         }
       }
     }
@@ -310,30 +403,27 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
           () => "",
         ).trim();
 
-        const leafOpt = HashMap.get(leafByPath, actionInput);
+        const compiledOpt = HashMap.get(leafByPath, actionInput);
 
-        if (Option.isNone(leafOpt)) {
+        if (Option.isNone(compiledOpt)) {
           return yield* dispatchParamError(
             TreeParamError.UnknownAction({
               input: actionInput,
-              validActions: leaves.map((l) => l.path),
+              validActions: validActionPaths,
             }),
             branch.onParamError,
             "initial",
           );
         }
 
-        const leaf = leafOpt.value;
-
-        const errorMode =
-          leaf.node.ackPolicy === "Defer" || leaf.node.ackPolicy === "DeferEphemeral"
-            ? "deferred"
-            : "initial";
-
+        const compiled = compiledOpt.value;
+        const { leaf, errorMode } = compiled;
         const decodedParams: Record<string, DraftFieldValue> = {};
 
-        for (const [i, descriptor] of leaf.node.params.entries()) {
-          const rawOpt = readOptionalString(options[`param${String(i + 1)}`]).pipe(
+        for (const compiledParam of compiled.params) {
+          const { descriptor, slotName, expectedLabel } = compiledParam;
+
+          const rawOpt = readOptionalString(options[slotName]).pipe(
             Option.filter((raw) => raw.trim().length > 0 && !isSentinel(raw)),
           );
 
@@ -343,7 +433,7 @@ export const compileInlineBranch = <E, R, AckR, AutoR>(
                 TreeParamError.MissingRequired({
                   action: leaf.path,
                   param: descriptor.name,
-                  expected: expectedLabelForParam(descriptor),
+                  expected: expectedLabel,
                 }),
                 branch.onParamError,
                 errorMode,

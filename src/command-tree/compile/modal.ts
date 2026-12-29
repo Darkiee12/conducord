@@ -1,4 +1,4 @@
-import { Effect, HashMap, Option, Predicate } from "effect";
+import { Array as Arr, Data, Effect, HashMap, Option, Predicate } from "effect";
 import type { ApplicationCommandOptionChoice } from "effecord/model/interaction";
 import type { UserId } from "effecord/model/user";
 import { Action, type ActionRouteDefinition } from "#bot/action";
@@ -46,7 +46,15 @@ import {
   isParamSatisfied,
 } from "#command-tree/draft/index";
 import { ActionPathSchema, ModalExtract } from "#command-tree/extract/index";
-import { buildParamModalUi, buildWizardCardUi } from "#command-tree/modal-ui/index";
+import {
+  type PrecompiledStaticModal,
+  type PrecompiledWizardPage,
+  buildWizardCardUi,
+  compileStaticParamModal,
+  compileWizardPages,
+  instantiateStaticParamModal,
+  instantiateWizardPageModal,
+} from "#command-tree/modal-ui/index";
 import {
   LeafIndex,
   MENU_DRAFT_LEAF_PATH,
@@ -93,7 +101,7 @@ import {
   truncateTailPreserving,
 } from "./shared.ts";
 import type { AnyCommandTreeBranchNode, TreeValueRecord } from "#command-tree/types";
-import { MODAL_FIELD_LIMIT, modalPageCount, sliceModalPage } from "#command-tree/util";
+import { MODAL_FIELD_LIMIT, modalPageCount } from "#command-tree/util";
 
 export type ModalBranchError<E> =
   | E
@@ -101,6 +109,58 @@ export type ModalBranchError<E> =
   | AckPolicyViolationError
   | UiValidationError
   | CustomIdOverflowError;
+
+type CompiledLeafModal = Data.TaggedEnum<{
+  readonly None: {};
+  readonly Static: {
+    readonly modal: PrecompiledStaticModal;
+  };
+  readonly Wizard: {
+    readonly pages: ReadonlyArray<PrecompiledWizardPage>;
+  };
+}>;
+
+const CompiledLeafModal = Data.taggedEnum<CompiledLeafModal>();
+
+const compileLeafModal = <E, R, AckR, AutoR>(
+  leaf: FlattenedLeaf<E, R, AckR, AutoR>,
+): CompiledLeafModal => {
+  if (leaf.node.params.length === 0) {
+    return CompiledLeafModal.None();
+  }
+
+  if (leaf.node.params.length <= MODAL_FIELD_LIMIT) {
+    return CompiledLeafModal.Static({
+      modal: compileStaticParamModal(leaf.path, leaf.node.params),
+    });
+  }
+
+  return CompiledLeafModal.Wizard({
+    pages: compileWizardPages(leaf.path, leaf.node.params),
+  });
+};
+
+const menuEntryKey = (entry: MenuChildEntry): string =>
+  MenuChildEntry.$match(entry, {
+    Folder: ({ nodeIdx }) => `f:${String(nodeIdx)}`,
+    Leaf: ({ leafIdx }) => `l:${String(leafIdx)}`,
+  });
+
+const compileMenuEntryOption = (entry: MenuChildEntry): UiNode =>
+  MenuChildEntry.$match(entry, {
+    Folder: ({ nodeIdx, name, description }) =>
+      SelectOption({
+        label: truncateSurrogateSafe(`📁 ${name}`, 100),
+        value: encodeMenuSelection(MenuSelection.Folder({ nodeIdx })),
+        description: truncateSurrogateSafe(description, 100),
+      }),
+    Leaf: ({ leafIdx, name, description }) =>
+      SelectOption({
+        label: truncateSurrogateSafe(name, 100),
+        value: encodeMenuSelection(MenuSelection.Leaf({ leafIdx })),
+        description: truncateSurrogateSafe(description, 100),
+      }),
+  });
 
 export interface CompiledModalBranch<E, R, AckR, AutoR> {
   readonly subcommand: LeafCommandRouteDefinition<
@@ -171,6 +231,28 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
   );
 
   const menuTree = buildMenuTree(rootName, branchPath, branch, leafIdxByPath);
+
+  const compiledModalByLeafIdx = HashMap.fromIterable(
+    leaves.map((leaf) => [leaf.nodeIdx, compileLeafModal(leaf)] as const),
+  );
+
+  const folderPlaceholderByNodeIdx = HashMap.fromIterable(
+    menuTree.nodes.map(
+      (node) => [node.nodeIdx, truncateSurrogateSafe(`Select a ${node.name} action`, 150)] as const,
+    ),
+  );
+
+  const menuEntryOptionByKey = HashMap.fromIterable(
+    menuTree.nodes.flatMap((node) =>
+      node.children.map((entry) => [menuEntryKey(entry), compileMenuEntryOption(entry)] as const),
+    ),
+  );
+
+  const fastPathActionEntries = slashLeaves.map((leaf) => ({
+    leaf,
+    pathLower: leaf.path.toLowerCase(),
+    choice: truncateChoice(truncateTailPreserving(leaf.path, 100), leaf.path),
+  }));
 
   const validActionPaths = leaves.map((l) => l.path);
   const hasWizardLeaf = leaves.some((l) => l.node.params.length > MODAL_FIELD_LIMIT);
@@ -603,7 +685,23 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
           }
 
           const draft = maybeDraft.value;
-          const slice = sliceModalPage(leaf.node.params, page);
+          const compiledLeaf = HashMap.get(compiledModalByLeafIdx, leaf.nodeIdx);
+
+          const compiledPage =
+            Option.isSome(compiledLeaf) && CompiledLeafModal.$is("Wizard")(compiledLeaf.value)
+              ? Arr.get(compiledLeaf.value.pages, page)
+              : Option.none<PrecompiledWizardPage>();
+
+          if (Option.isNone(compiledPage)) {
+            return yield* dispatchParamError(
+              TreeParamError.UnknownAction({
+                input: String(page),
+                validActions: validActionPaths,
+              }),
+              branch.onParamError,
+              responseMode,
+            );
+          }
 
           const extracted = yield* ModalExtract.batch(
             {
@@ -612,7 +710,7 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
               modalFields,
               existingAttachments: draft.attachments,
             },
-            slice,
+            compiledPage.value.params,
           );
 
           const updatedDraft: CommandTreeDraftRecord = {
@@ -821,7 +919,14 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
 
             Open: ({ page }) =>
               Effect.gen(function* () {
-                if (page >= modalPageCount(leaf.node.params.length)) {
+                const compiledLeaf = HashMap.get(compiledModalByLeafIdx, leaf.nodeIdx);
+
+                const compiledPage =
+                  Option.isSome(compiledLeaf) && CompiledLeafModal.$is("Wizard")(compiledLeaf.value)
+                    ? Arr.get(compiledLeaf.value.pages, page)
+                    : Option.none<PrecompiledWizardPage>();
+
+                if (Option.isNone(compiledPage)) {
                   return yield* dispatchParamError(
                     TreeParamError.UnknownAction({
                       input: String(page),
@@ -843,7 +948,6 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
                 }
 
                 const draft = maybeDraft.value;
-                const slice = sliceModalPage(leaf.node.params, page);
                 const modalRouteKey = yield* wizardSectionModalRouteKey;
 
                 const customId = yield* encodeModalWireFrame(
@@ -856,10 +960,9 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
                   }),
                 );
 
-                const modalUi = buildParamModalUi(
+                const modalUi = instantiateWizardPageModal(
                   customId,
-                  `${leaf.path} (${String(page + 1)} of ${String(modalPageCount(leaf.node.params.length))})`,
-                  slice,
+                  compiledPage.value,
                   draft.fields,
                   draft.attachments,
                 );
@@ -915,7 +1018,14 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         }
 
         const modalId = yield* makeModalCustomId(leaf, ownerId, parentRecord, effectiveMenuDraftId);
-        const modalUi = buildParamModalUi(modalId, leaf.path, leaf.node.params);
+        const compiledLeaf = HashMap.get(compiledModalByLeafIdx, leaf.nodeIdx);
+
+        const staticModal =
+          Option.isSome(compiledLeaf) && CompiledLeafModal.$is("Static")(compiledLeaf.value)
+            ? compiledLeaf.value.modal
+            : compileStaticParamModal(leaf.path, leaf.node.params);
+
+        const modalUi = instantiateStaticParamModal(modalId, staticModal);
 
         return yield* executeLeafPreAckMiddleware<ModalBranchError<E>, R | AllResponders>(
           invocation,
@@ -1098,26 +1208,20 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         }),
       );
 
+      const placeholder = Option.getOrElse(
+        HashMap.get(folderPlaceholderByNodeIdx, folder.nodeIdx),
+        () => truncateSurrogateSafe(`Select a ${folder.name} action`, 150),
+      );
+
       const selectUi = ActionRow({
         children: [
           StringSelect({
             customId: CustomId.unsafeSelect<"string">(selectCustomId),
-            placeholder: truncateSurrogateSafe(`Select a ${folder.name} action`, 150),
+            placeholder,
             children: pageEntries.map((entry) =>
-              MenuChildEntry.$match(entry, {
-                Folder: ({ nodeIdx, name, description }) =>
-                  SelectOption({
-                    label: truncateSurrogateSafe(`📁 ${name}`, 100),
-                    value: encodeMenuSelection(MenuSelection.Folder({ nodeIdx })),
-                    description: truncateSurrogateSafe(description, 100),
-                  }),
-                Leaf: ({ leafIdx, name, description }) =>
-                  SelectOption({
-                    label: truncateSurrogateSafe(name, 100),
-                    value: encodeMenuSelection(MenuSelection.Leaf({ leafIdx })),
-                    description: truncateSurrogateSafe(description, 100),
-                  }),
-              }),
+              Option.getOrElse(HashMap.get(menuEntryOptionByKey, menuEntryKey(entry)), () =>
+                compileMenuEntryOption(entry),
+              ),
             ),
           }),
         ],
@@ -1437,19 +1541,19 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         const query = String(focused).trim().toLowerCase();
         const choices: Array<ApplicationCommandOptionChoice> = [];
 
-        for (const leaf of slashLeaves) {
-          if (query.length > 0 && !leaf.path.toLowerCase().includes(query)) {
+        for (const entry of fastPathActionEntries) {
+          if (query.length > 0 && !entry.pathLower.includes(query)) {
             continue;
           }
 
           const visible = yield* evaluateFilterableVisibility(
             invocation,
-            leaf.middleware,
-            leaf.node.visibilityGuard,
+            entry.leaf.middleware,
+            entry.leaf.node.visibilityGuard,
           );
 
           if (visible) {
-            choices.push(truncateChoice(truncateTailPreserving(leaf.path, 100), leaf.path));
+            choices.push(entry.choice);
           }
 
           if (choices.length >= MAX_AUTOCOMPLETE_CHOICES) {

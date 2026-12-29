@@ -208,6 +208,95 @@ const renderModalControl = (model: ModalControlModel): SubNode =>
       }),
   });
 
+export interface PrecompiledStaticModal {
+  readonly title: string;
+  readonly children: ReadonlyArray<UiNode>;
+}
+
+export interface PrecompiledWizardField {
+  readonly param: AnyTreeParamDescriptor;
+  readonly label: string;
+  readonly description: string;
+}
+
+export interface PrecompiledWizardPage {
+  readonly title: string;
+  readonly params: ReadonlyArray<AnyTreeParamDescriptor>;
+  readonly fields: ReadonlyArray<PrecompiledWizardField>;
+}
+
+export const compileStaticParamModal = (
+  title: string,
+  params: ReadonlyArray<AnyTreeParamDescriptor>,
+): PrecompiledStaticModal => ({
+  title: truncateSurrogateSafe(title, 45),
+  children: params.slice(0, MODAL_FIELD_LIMIT).map((param) =>
+    Label({
+      label: truncateSurrogateSafe(param.name, 45),
+      description: truncateSurrogateSafe(param.description, 100),
+      children: renderModalControl(toModalControlModel(param, Option.none(), false)),
+    }),
+  ),
+});
+
+export const instantiateStaticParamModal = (
+  customId: string,
+  compiled: PrecompiledStaticModal,
+): UiNode =>
+  Modal({
+    customId: CustomId.unsafeModal(customId),
+    title: compiled.title,
+    children: compiled.children,
+  });
+
+export const compileWizardPages = (
+  leafPath: string,
+  params: ReadonlyArray<AnyTreeParamDescriptor>,
+): ReadonlyArray<PrecompiledWizardPage> => {
+  const pageCount = modalPageCount(params.length);
+
+  return Arr.makeBy(pageCount, (page) => {
+    const slice = sliceModalPage(params, page);
+
+    return {
+      title: truncateSurrogateSafe(`${leafPath} (${String(page + 1)} of ${String(pageCount)})`, 45),
+      params: slice,
+      fields: slice.map((param) => ({
+        param,
+        label: truncateSurrogateSafe(param.name, 45),
+        description: truncateSurrogateSafe(param.description, 100),
+      })),
+    };
+  });
+};
+
+export const instantiateWizardPageModal = (
+  customId: string,
+  page: PrecompiledWizardPage,
+  savedFields: TreeValueRecord,
+  savedAttachments: DraftAttachmentRecord,
+): UiNode =>
+  Modal({
+    customId: CustomId.unsafeModal(customId),
+    title: page.title,
+    children: page.fields.map((field) =>
+      Label({
+        label: field.label,
+        description: field.description,
+        children: renderModalControl(
+          toModalControlModel(
+            field.param,
+            readDraftPrimitive(savedFields, field.param.name),
+            Option.match(Rec.get(savedAttachments, field.param.name), {
+              onNone: () => false,
+              onSome: (items) => items.length > 0,
+            }),
+          ),
+        ),
+      }),
+    ),
+  });
+
 export const buildParamModalUi = (
   customId: string,
   title: string,
