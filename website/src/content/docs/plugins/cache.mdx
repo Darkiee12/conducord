@@ -68,7 +68,7 @@ const GuildFlagsSchema = Schema.Struct({
 
 export const guildFlagsCache = Cache.read({
   name: "guild-flags",
-  version: "v1",
+  version: "1",
   key: (guildId: string) => guildId,
   schema: GuildFlagsSchema,
   ttl: (flags) => {

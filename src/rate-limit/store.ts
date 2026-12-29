@@ -30,10 +30,24 @@ const DEFAULT_MAX_CAPACITY = 10_000;
 const DEFAULT_REDIS_KEY_PREFIX = "conducord:rl";
 
 const REDIS_SCAN_COUNT = 200;
+const MAX_REDIS_SCAN_ITERATIONS = 10_000;
 const REDIS_DELETE_BATCH_SIZE = 100;
 const REDIS_DELETE_CONCURRENCY = 8;
 
 const REDIS_FIXED_WINDOW_CONSUME_LUA =
+  "local keyType = redis.call('TYPE', KEYS[1]).ok\n" +
+  "if keyType ~= 'none' and keyType ~= 'string' then\n" +
+  "  if keyType == 'hash' then\n" +
+  "    local prev = tonumber(redis.call('HGET', KEYS[1], 'c') or '0')\n" +
+  "    local prevTtl = redis.call('PTTL', KEYS[1])\n" +
+  "    redis.call('DEL', KEYS[1])\n" +
+  "    if prev > 0 and prevTtl > 0 then\n" +
+  "      redis.call('SET', KEYS[1], tostring(prev), 'PX', prevTtl)\n" +
+  "    end\n" +
+  "  else\n" +
+  "    redis.call('DEL', KEYS[1])\n" +
+  "  end\n" +
+  "end\n" +
   "local count = redis.call('INCR', KEYS[1])\n" +
   "if count == 1 then\n" +
   "  redis.call('PEXPIRE', KEYS[1], ARGV[1])\n" +
@@ -47,6 +61,20 @@ const REDIS_FIXED_WINDOW_CONSUME_LUA =
   "return {count, ttl}";
 
 const REDIS_HASH_CONSUME_LUA =
+  "local keyType = redis.call('TYPE', KEYS[1]).ok\n" +
+  "if keyType ~= 'none' and keyType ~= 'hash' then\n" +
+  "  if keyType == 'string' then\n" +
+  "    local prev = tonumber(redis.call('GET', KEYS[1]) or '0')\n" +
+  "    local prevTtl = redis.call('PTTL', KEYS[1])\n" +
+  "    redis.call('DEL', KEYS[1])\n" +
+  "    if prev > 0 and prevTtl > 0 then\n" +
+  "      redis.call('HSET', KEYS[1], 'c', tostring(prev))\n" +
+  "      redis.call('PEXPIRE', KEYS[1], prevTtl)\n" +
+  "    end\n" +
+  "  else\n" +
+  "    redis.call('DEL', KEYS[1])\n" +
+  "  end\n" +
+  "end\n" +
   "local limit = tonumber(ARGV[2])\n" +
   "local count = tonumber(redis.call('HGET', KEYS[1], 'c') or '0')\n" +
   "local ttl = redis.call('PTTL', KEYS[1])\n" +
@@ -595,14 +623,16 @@ const buildRedisStore = (
         const matchPattern = `${escapeRedisGlob(fullPrefix)}*`;
 
         let cursor = "0";
+        let deletedTotal = 0;
+        let iterations = 0;
         const seenCursors = new Set<string>();
-        const uniqueKeySet = new Set<string>();
 
-        while (true) {
+        while (iterations < MAX_REDIS_SCAN_ITERATIONS) {
+          iterations += 1;
           const currentCursor = cursor;
 
           const rawScan = yield* runRedis("purgePrefix", prefix, () =>
-            scanFn.call(client, currentCursor, matchPattern, REDIS_SCAN_COUNT),
+            scanFn.call(client, currentCursor, "MATCH", matchPattern, "COUNT", REDIS_SCAN_COUNT),
           );
 
           const parsedScan = decodeScanReply(rawScan);
@@ -617,12 +647,24 @@ const buildRedisStore = (
 
           const [nextCursor, keys] = parsedScan.value;
 
-          for (let i = 0; i < keys.length; i += 1) {
-            const k = keys[i];
+          if (keys.length > 0) {
+            const batchKeys = Array.from(new Set(keys));
 
-            if (k !== undefined) {
-              uniqueKeySet.add(k);
+            if (Option.isSome(unlinkFnOption)) {
+              const unlinkFn = unlinkFnOption.value;
+
+              for (const batch of Arr.chunksOf(batchKeys, REDIS_DELETE_BATCH_SIZE)) {
+                yield* runRedis("purgePrefix", prefix, () => unlinkFn.call(client, ...batch));
+              }
+            } else {
+              yield* Effect.forEach(
+                batchKeys,
+                (k) => runRedis("purgePrefix", prefix, () => client.del(k)),
+                { concurrency: REDIS_DELETE_CONCURRENCY, discard: true },
+              );
             }
+
+            deletedTotal += batchKeys.length;
           }
 
           if (nextCursor === "0" || seenCursors.has(nextCursor)) {
@@ -633,27 +675,7 @@ const buildRedisStore = (
           cursor = nextCursor;
         }
 
-        if (uniqueKeySet.size === 0) {
-          return 0;
-        }
-
-        const uniqueKeys = Array.from(uniqueKeySet);
-
-        if (Option.isSome(unlinkFnOption)) {
-          const unlinkFn = unlinkFnOption.value;
-
-          for (const batch of Arr.chunksOf(uniqueKeys, REDIS_DELETE_BATCH_SIZE)) {
-            yield* runRedis("purgePrefix", prefix, () => unlinkFn.call(client, ...batch));
-          }
-        } else {
-          yield* Effect.forEach(
-            uniqueKeys,
-            (k) => runRedis("purgePrefix", prefix, () => client.del(k)),
-            { concurrency: REDIS_DELETE_CONCURRENCY, discard: true },
-          );
-        }
-
-        return uniqueKeys.length;
+        return deletedTotal;
       });
 
     return {

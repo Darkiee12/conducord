@@ -15,8 +15,10 @@ export interface RedisRateLimitClient {
   ) => Promise<unknown>;
   readonly scan?: (
     cursor: string,
+    matchToken: "MATCH",
     match: string,
-    count?: number,
-  ) => Promise<readonly [nextCursor: string, keys: ReadonlyArray<string>]>;
+    countToken: "COUNT",
+    count: number,
+  ) => Promise<unknown>;
   readonly unlink?: (...keys: ReadonlyArray<string>) => Promise<RedisRateLimitReply>;
 }

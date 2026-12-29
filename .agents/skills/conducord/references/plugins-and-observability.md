@@ -14,7 +14,7 @@ const cachePlugin = CachePlugin.make({
 
 export const guildConfigCache = Cache.readWrite({
   name: "guild-config",
-  version: "v1",
+  version: "1",
   key: (guildId: string) => guildId,
   schema: Schema.Struct({ guildId: Schema.String, prefix: Schema.String }),
   ttl: "5 minutes",
@@ -30,7 +30,7 @@ const updated = yield* guildConfigCache.mutate({ guildId, prefix: "?" });
 yield* guildConfigCache.invalidate(guildId);
 yield* Cache.invalidateTag(`guild:${guildId}`);
 ```
-- `failOpen: true` (default) falls back to `read` on store/decode errors; set `failOpen: false` (or use `Cache.readStrict` / `Cache.readWriteStrict`) to surface `CacheStoreError` / `CacheCodecError`.
+- `Cache.read` / `Cache.readWrite` fail open by default (falling back to `read` on store/decode errors); use `Cache.readStrict` / `Cache.readWriteStrict` (and `onDecodeError: "fail"`) to surface `CacheStoreError` / `CacheCodecError`.
 - **Direct `ioredis` Support**: `RedisCacheClient.eval` accepts `Promise<unknown>` (decoded internally via `Schema`) and preserves `this`-binding on optional methods, so `ioredis` instances can be passed directly to `CacheDriver.redis(redis, { keyPrefix })` with zero wrapper boilerplate.
 - **Rich Read Primitives & Dynamic TTL**: Every `ReadCache` exposes `get(k)`, `getWithMeta(k)` (`{ value, source: "hit" | "stale-hit" | "miss", stale, fromCache }`), `peek(k)` (read-only, never invokes `read`), `refresh(k)` (bypasses cache read, cancels in-flight write-backs, fetches live, writes through), and `invalidate(k)`. `ttl` accepts either `Duration.Input` or `(value: A) => Duration.Input` for per-value/jittered TTLs.
 - **Concurrency Fencing**: Set `fenceWrites: true` for tag-epoch read fencing (captures tag epochs before `read` and silently drops racing stale write-backs via atomic Redis Lua `EVAL`), and/or `compareVersion: (value: A) => number` for atomic `setIfNewer` monotonic version checks.
@@ -69,7 +69,7 @@ const httpLimit = RateLimit.httpMiddleware({
   // trustedProxyHops: 1, // used when trustProxy === "x-forwarded-for"
 });
 ```
-- **Fixed-Window Semantics & Direct `ioredis` Support**: `RateLimitStore.memory` and `RateLimitStore.redis` use fixed-window counters (`PEXPIRE` on first hit — multi-hit buckets can observe up to 2× burst across window boundaries). `RedisRateLimitClient.eval` accepts `Promise<unknown>` (decoded internally via `Schema`), so `ioredis` instances plug in directly.
+- **Fixed-Window Semantics & Direct `ioredis` Support**: `RateLimitStore.memory` and `RateLimitStore.redis` use fixed-window counters (`PEXPIRE` on first hit — multi-hit buckets can observe up to 2× burst across window boundaries). `RedisRateLimitClient.eval` and `scan(cursor, "MATCH", match, "COUNT", count)` match `ioredis` directly (decoded internally via `Schema`), so `ioredis` instances plug in without wrapper boilerplate.
 - **Per-Bucket `mode: "counter" | "refundable"` on a Shared Store**: One shared `RateLimitStore` serves both fast plain `INCR` counters (`mode: "counter"`, default for `RateLimit.httpMiddleware`, `RateLimit.check`, and non-refund guards) and Cluster-safe single-Hash lease-token buckets (`mode: "refundable"`, automatically requested by `RateLimit.guard({ refundOn })` / `RateLimit.middleware({ refundOn })`, or explicitly via `RateLimit.check(key, { window, limit, mode: "refundable" })`).
 - **Ergonomic Namespace Helpers**: `RateLimit.check(key, { window, limit?, keyPrefix?, mode? })`, `RateLimit.peek(key, limit, { mode? })`, `RateLimit.reset(key)`, `RateLimit.refund(key, leaseToken)` (idempotent; fails with `RateLimitStoreError` if unsupported), `RateLimit.purgePrefix(prefix)` (DSAR erasure; fails with `RateLimitStoreError` if unsupported or empty prefix), `RateLimit.headers(result)`, and `extractHttpClientKey(request, { trustProxy?, trustedProxyHops? })` (`"none"` default uses `request.remoteAddress` only).
 - **Dynamic `resolvePolicy` & Two-Phase `refundOn`**: `RateLimit.guard` accepts either a static policy or `resolvePolicy: (inv) => Effect<RateLimitDecision, E, R>`. Pass `refundOn: (exit) => boolean` on `RateLimitPlugin.make`, `RateLimit.middleware`, or `RateLimit.guard` to refund leases on matching exits across both `Immediate` and `Defer*` two-phase lifecycles.
@@ -166,15 +166,21 @@ export const prefixPlugin = PrefixPlugin.make({
 ## `conducord/observability`
 
 ```ts
-import { Observability } from "conducord/observability";
+import { Effect, Option } from "effect";
+import { Observability, currentTraceId, withCorrelation } from "conducord/observability";
 
 const obsLayer = Observability.layer({
   mode: "prod", // "dev" (pretty console) | "prod" (structured JSON)
   service: "my-bot",
   minLevel: "Info",
 });
+
+const tracedEffect = Effect.gen(function* () {
+  const traceId = yield* currentTraceId; // Option.Option<string>
+  yield* Effect.logInfo(`trace=${Option.getOrElse(traceId, () => "none")}`);
+}).pipe(withCorrelation({ feature: "raid" }));
 ```
-- Also exports the decoupled telemetry port (`TelemetrySink`, `TelemetryEvent` [`InteractionCompleted`, `CacheOperation`, `RateLimitChecked`, `TaskExecuted`, `Custom`], `TelemetryRunHandle`, `CurrentTelemetryRun`, `Observability.emitTelemetry`) plus `DEFAULT_REDACT_KEYS` and `redactValue` for custom redaction.
+- Also exports the decoupled telemetry port (`TelemetrySink`, `TelemetryEvent` [`InteractionCompleted`, `CacheOperation`, `RateLimitChecked`, `TaskExecuted`, `Custom`], `TelemetryRunHandle`, `CurrentTelemetryRun`, `Observability.emitTelemetry`) plus `DEFAULT_REDACT_KEYS` and recursive `redactValue` for custom redaction. Full guide: `website/src/content/docs/operations/observability.mdx`.
 
 ## Custom Plugins, `conducord/http` & `conducord/client`
 
@@ -229,7 +235,7 @@ yield* Analytics.withNoAnalytics(Analytics.track(lfgPosted, { roomId: "r-2", slo
 ```
 - Place `AnalyticsPlugin.make(...)` first in `Conducord.make({ plugins })` so later plugins see `TelemetrySink`.
 - `AnalyticsFlushStrategy.Auto()` activates `Buffered` mode via a `BotRunner` boot daemon (draining queued events on shutdown) and stays in `PerRequest` mode on `WorkerHandler` (flushing via `result.followup` / `waitUntil` and `scheduled()`).
-- For `Hashed` privacy on Cloudflare Workers, override the HMAC secret per request via `AnalyticsHmacSecret`, or rotate versioned keys via `keyRing` / `keyVersion` on `AnalyticsPrivacyMode.Hashed` and the `AnalyticsHmacKeyRing` service (emitting `keyVersion` on `AnalyticsIdentity.Hashed`).
+- For `Hashed` privacy on Cloudflare Workers, override the HMAC secret per request via `AnalyticsHmacSecret`, or rotate versioned keys via `keyRing: { activeVersion, keys: Record<string, Redacted.Redacted<string>> }` (alongside `hmacSecret`) on `AnalyticsPrivacyMode.Hashed` and the `AnalyticsHmacKeyRing` service (emitting `keyVersion` on `AnalyticsIdentity.Hashed`).
 - `AnalyticsPlugin.make({ filter })` takes an Effect-only `AnalyticsFilter<FilterR>` (`(envelope: AnalyticsEnvelope) => Effect.Effect<Option.Option<AnalyticsEnvelope>, never, FilterR>`, capturing `FilterR` in `layerR`; return `Effect.succeedSome(envelope)` or `Effect.succeedNone`).
 - **Subject Erasure (DSAR)**: Call `Analytics.purgeSubject(distinctId)` to purge matching envelopes across drivers implementing `purgeSubject` (`AnalyticsDrivers.memory()`, `AnalyticsDrivers.callback({ onPurgeSubject })`, and `AnalyticsDrivers.fanOut`).
 - In custom `AnalyticsDrivers.callback` handlers, decode custom events safely with `AnalyticsEvent.decodeOption(lfgPosted, envelope)`.

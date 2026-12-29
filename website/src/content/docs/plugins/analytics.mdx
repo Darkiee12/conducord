@@ -92,11 +92,13 @@ const postgresDriver = AnalyticsDrivers.callback({
       batch.events,
       (envelope) =>
         Match.value(envelope.event).pipe(
-          Match.tag("InteractionCompleted", (ev) =>
-            Effect.logDebug(
-              `Command ${Option.getOrElse(ev.commandLabel, () => ev.routeKey)}: ${ev.outcome} (${String(ev.durationMs)}ms)`,
-            ),
-          ),
+          Match.tag("InteractionCompleted", (ev) => {
+            const label = Option.getOrElse(ev.commandLabel, () =>
+              Option.getOrElse(ev.routeKey, () => "unknown"),
+            );
+
+            return Effect.logDebug(`Command ${label}: ${ev.outcome} (${String(ev.durationMs)}ms)`);
+          }),
           Match.tag("CacheOperation", (ev) =>
             Effect.logDebug(`Cache ${ev.cacheName} ${ev.operation}: ${ev.outcome}`),
           ),
@@ -114,7 +116,8 @@ const postgresDriver = AnalyticsDrivers.callback({
   onPurgeSubject: (distinctId) => deleteUserAnalyticsRows(distinctId),
 });
 
-// Trigger DSAR erasure across all configured analytics drivers:
+// Trigger DSAR erasure across all configured analytics drivers
+// (drivers without purgeSubject, such as console/noop, log a warning and skip):
 const eraseUserAnalytics = (distinctId: string) => Analytics.purgeSubject(distinctId);
 ```
 

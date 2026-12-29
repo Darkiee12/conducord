@@ -186,8 +186,10 @@ class IoredisLikeRateLimitClient {
 
   async scan(
     _cursor: string,
+    _matchToken: "MATCH",
     match: string,
-    _count?: number,
+    _countToken: "COUNT",
+    _count: number,
   ): Promise<readonly [string, ReadonlyArray<string>]> {
     const prefix = match.endsWith("*") ? match.slice(0, -1) : match;
     const matched = new Set<string>();
@@ -235,7 +237,7 @@ class IoredisLikeRateLimitClient {
       return 1;
     }
 
-    if (script.includes("keyType")) {
+    if (script.includes("local raw = nil")) {
       this.evalLog.push("hash-peek");
       const hashEntry = this.hashes.get(key);
 

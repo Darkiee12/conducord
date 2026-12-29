@@ -327,14 +327,12 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
                 ),
               ),
             AllowProbe: ({ probeEpoch }) =>
-              notifyTransition(prev, next, nowMs).pipe(
-                Effect.andThen(
-                  effect.pipe(
-                    Effect.onExit((exit) =>
-                      Effect.flatMap(Clock.currentTimeMillis, (finishedAt) =>
-                        commitUpdate(finishedAt, (current) =>
-                          settleProbe(current, probeEpoch, classifyExit(exit), finishedAt),
-                        ),
+              Effect.uninterruptibleMask((restore) =>
+                restore(notifyTransition(prev, next, nowMs).pipe(Effect.andThen(effect))).pipe(
+                  Effect.onExit((exit) =>
+                    Effect.flatMap(Clock.currentTimeMillis, (finishedAt) =>
+                      commitUpdate(finishedAt, (current) =>
+                        settleProbe(current, probeEpoch, classifyExit(exit), finishedAt),
                       ),
                     ),
                   ),

@@ -472,6 +472,7 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
         : Option.none<number>();
 
     const startedRef = yield* Ref.make(false);
+    const liveContextRef = yield* Ref.make(options.taskContext);
 
     const resolveRetryForTask = (task: AnyTaskDefinition<TaskR>): Option.Option<TaskRetryPolicy> =>
       Option.orElse(task.retry, () => options.defaultRetry);
@@ -634,6 +635,7 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
           return;
         }
 
+        yield* Ref.set(liveContextRef, Option.some(ctx));
         yield* syncStaticTasks;
 
         const runner: TaskExecutionHandler = (execution) =>
@@ -806,6 +808,8 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
           }
         }
 
+        const activeTaskContext = yield* Ref.get(liveContextRef);
+
         return yield* Effect.forEach(
           matchingTasks,
           (task) => {
@@ -820,7 +824,7 @@ const buildTaskRuntime = <TaskR, ErrR>(options: {
                   scheduledAt,
                   attempt,
                 },
-                options.taskContext,
+                activeTaskContext,
                 "cron",
               ),
             ).pipe(

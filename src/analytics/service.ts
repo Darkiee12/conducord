@@ -139,7 +139,6 @@ const ANALYTICS_REDACT_KEYS: HashSet.HashSet<string> = HashSet.union(
 
 const MAX_METADATA_KEYS = 32;
 const MAX_METADATA_VALUE_LENGTH = 512;
-const MAX_HMAC_KEY_CACHE_SIZE = 64;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 const clampPrimitive = (value: AnalyticsPrimitive): AnalyticsPrimitive =>
@@ -204,21 +203,16 @@ const readRedactedSecret = Option.liftThrowable((secret: Redacted.Redacted<strin
   Redacted.value(secret),
 );
 
-const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+const hmacKeyCache = new WeakMap<Redacted.Redacted<string>, Promise<CryptoKey>>();
 
-const getOrImportHmacKey = (rawSecret: string): Promise<CryptoKey> => {
-  const cached = hmacKeyCache.get(rawSecret);
+const getOrImportHmacKey = (
+  secret: Redacted.Redacted<string>,
+  rawSecret: string,
+): Promise<CryptoKey> => {
+  const cached = hmacKeyCache.get(secret);
 
   if (cached !== undefined) {
     return cached;
-  }
-
-  if (hmacKeyCache.size >= MAX_HMAC_KEY_CACHE_SIZE) {
-    const oldest = hmacKeyCache.keys().next();
-
-    if (oldest.done !== true) {
-      hmacKeyCache.delete(oldest.value);
-    }
   }
 
   const keyPromise = globalThis.crypto.subtle
@@ -226,11 +220,11 @@ const getOrImportHmacKey = (rawSecret: string): Promise<CryptoKey> => {
       "sign",
     ])
     .catch((error) => {
-      hmacKeyCache.delete(rawSecret);
+      hmacKeyCache.delete(secret);
       throw error;
     });
 
-  hmacKeyCache.set(rawSecret, keyPromise);
+  hmacKeyCache.set(secret, keyPromise);
 
   return keyPromise;
 };
@@ -242,6 +236,8 @@ export const hmacSha256Hex = (
   const maybeRaw = readRedactedSecret(secret);
 
   if (Option.isNone(maybeRaw)) {
+    hmacKeyCache.delete(secret);
+
     return Effect.logWarning("Analytics HMAC secret has been wiped; omitting Hashed identity").pipe(
       Effect.as(Option.none<string>()),
     );
@@ -257,7 +253,7 @@ export const hmacSha256Hex = (
 
   return Effect.tryPromise({
     try: async () => {
-      const key = await getOrImportHmacKey(rawSecret);
+      const key = await getOrImportHmacKey(secret, rawSecret);
       const sig = await globalThis.crypto.subtle.sign("HMAC", key, textEncoder.encode(value));
 
       return Option.some(toHex(new Uint8Array(sig)));

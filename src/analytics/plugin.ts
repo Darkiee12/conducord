@@ -561,6 +561,10 @@ const makeAnalyticsService = (
       const driver = yield* resolveActiveDriver(runtime.baseDriver);
 
       if (driver.purgeSubject === undefined) {
+        yield* Effect.logWarning(
+          "Analytics driver does not implement purgeSubject; erasure skipped",
+        );
+
         return;
       }
 

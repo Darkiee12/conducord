@@ -177,12 +177,14 @@ const buildMemoryDriver: Effect.Effect<TaskDriverService> = Effect.gen(function*
     ).pipe(
       Effect.asVoid,
       Effect.catchCause((cause) =>
-        Effect.logError("MemoryTaskDriver job execution failed", Cause.pretty(cause)).pipe(
-          Effect.annotateLogs({
-            task: job.taskName,
-            job_id: job.jobId,
-          }),
-        ),
+        Cause.hasDies(cause)
+          ? Effect.logError("MemoryTaskDriver job execution defect", Cause.pretty(cause)).pipe(
+              Effect.annotateLogs({
+                task: job.taskName,
+                job_id: job.jobId,
+              }),
+            )
+          : Effect.void,
       ),
     );
 
@@ -228,6 +230,16 @@ const buildMemoryDriver: Effect.Effect<TaskDriverService> = Effect.gen(function*
           const cron = parsedCron.value;
 
           if (immediate === true) {
+            const immediateState = yield* Ref.get(stateRef);
+            const immediateActive = HashMap.get(immediateState.entries, entry.job.jobId);
+
+            if (
+              Option.isNone(immediateActive) ||
+              immediateActive.value.generation !== entry.generation
+            ) {
+              return;
+            }
+
             const immediateAt = yield* Clock.currentTimeMillis;
             yield* executeWithRetries(entry.job, handler, immediateAt);
           }

@@ -51,7 +51,13 @@ export const buildCacheKeyPrefix = (name: string, version: Option.Option<string>
 
   return Option.match(version, {
     onNone: () => `${encodedName}:`,
-    onSome: (v) => (v.length > 0 ? `${encodedName}:v${encodeURIComponent(v)}:` : `${encodedName}:`),
+    onSome: (v) => {
+      const normalized = v.startsWith("v") || v.startsWith("V") ? v.slice(1) : v;
+
+      return normalized.length > 0
+        ? `${encodedName}:v${encodeURIComponent(normalized)}:`
+        : `${encodedName}:`;
+    },
   });
 };
 

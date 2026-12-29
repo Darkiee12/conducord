@@ -54,6 +54,7 @@ export default Command.slash({
   description: "Greet a user",
   registration: "guild", // discriminated union: "guild" rejects integrationTypes: ["user"] / UserInstall
   options: {
+    // Discord option keys must be lowercase (enforced at compile time via ConducordTypeError)
     target: CommandOption.user({ description: "User to greet", required: false }),
     tone: CommandOption.string({
       description: "Greeting tone",

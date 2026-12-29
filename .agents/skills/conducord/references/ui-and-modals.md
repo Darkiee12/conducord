@@ -46,7 +46,7 @@ const ItemList = ({ items, limit = 10 }: { readonly items: ReadonlyArray<string>
 
 - `<ActionRow>`: max **5** `<Button>`/`<OverflowMenu>` components combined OR **1** select menu; never mix buttons/overflow menus with selects.
 - `<Button>` (discriminated union):
-  - Interactive: `customId` (`ButtonCustomId`) + (`label` and/or `emoji`), optional `style?: "primary" | "secondary" | "success" | "danger"`, `disabled?`.
+  - Interactive: `customId` (`ButtonCustomId` (imported from `"conducord"`)) + (`label` and/or `emoji`), optional `style?: "primary" | "secondary" | "success" | "danger"`, `disabled?`.
   - Link: `url` + (`label` and/or `emoji`), optional `style?: "link"`, `disabled?`.
   - Premium: `style="premium"` + `skuId` (forbids `customId`, `url`, `label`, `emoji`).
 - Selects (require matching branded `SelectCustomId<Kind>`):

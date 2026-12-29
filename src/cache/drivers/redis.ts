@@ -40,7 +40,9 @@ const REDIS_SET_IF_NEWER_SCRIPT = [
   "    if tonumber(ARGV[3]) <= decoded.ver then return 0 end",
   "  end",
   "end",
-  "if ARGV[2] ~= '' then",
+  "if ARGV[2] == '0' then",
+  "  redis.call('DEL', KEYS[1])",
+  "elseif ARGV[2] ~= '' then",
   "  redis.call('SET', KEYS[1], ARGV[1], 'PX', tonumber(ARGV[2]))",
   "else",
   "  redis.call('SET', KEYS[1], ARGV[1])",
@@ -278,12 +280,6 @@ export const makeRedisCacheStore = (
 
           const fullKey = formatEntryKey(keyPrefix, key);
 
-          if (Option.isSome(setOptions.ttlMs) && setOptions.ttlMs.value <= 0) {
-            yield* runRedis("setIfNewer", Option.some(key), () => client.del(fullKey));
-
-            return true;
-          }
-
           const expectedEntries =
             setOptions.expectedTagEpochs !== undefined
               ? EffectRecord.toEntries(setOptions.expectedTagEpochs)
@@ -310,7 +306,9 @@ export const makeRedisCacheStore = (
           );
 
           const ttlStr = Option.isSome(setOptions.ttlMs)
-            ? String(Math.ceil(setOptions.ttlMs.value))
+            ? setOptions.ttlMs.value <= 0
+              ? "0"
+              : String(Math.ceil(setOptions.ttlMs.value))
             : "";
 
           const tagKeys = expectedEntries.map(([tag]) => formatTagKey(keyPrefix, tag));

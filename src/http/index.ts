@@ -180,6 +180,8 @@ const normalizeBasePath = (basePath: string | undefined): Option.Option<string> 
   return withoutTrailing.length === 0 ? Option.none() : Option.some(withoutTrailing);
 };
 
+const ENCODED_TRAVERSAL_RE = /%2e|%2f|%5c|\\/i;
+
 const stripBasePath = (
   request: Request,
   normalizedBasePath: Option.Option<string>,
@@ -196,11 +198,15 @@ const stripBasePath = (
     return new Response("Not Found", { status: 404 });
   }
 
+  if (ENCODED_TRAVERSAL_RE.test(pathname)) {
+    return new Response("Bad Request", { status: 400 });
+  }
+
   if (request.bodyUsed) {
     return new Response("Request body already consumed", { status: 400 });
   }
 
-  const stripped = pathname.slice(basePath.length);
+  const stripped = pathname.slice(basePath.length).replace(/^\/+/, "/");
   url.pathname = stripped.length === 0 ? "/" : stripped;
 
   return new Request(url.toString(), request);
@@ -541,10 +547,10 @@ function fromRuntime<
   RouteR = never,
   AppR = never,
   AppE = never,
-  HttpR = never,
-  HttpE = never,
-  RuntimeR extends HttpR = HttpR,
+  RuntimeR = never,
   RuntimeE = never,
+  HttpR extends RuntimeR = never,
+  HttpE = never,
   HE = never,
 >(
   app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
@@ -626,10 +632,6 @@ function fromRuntime<
       }
 
       if (generation !== myGeneration) {
-        if (generation === myGeneration) {
-          initPromise = undefined;
-        }
-
         await web.dispose();
         throw new Error("HttpEdge runtime handler was disposed during initialization");
       }
@@ -667,11 +669,17 @@ function fromRuntime<
     dispose: async () => {
       generation += 1;
       const current = activeWeb;
+      const pending = initPromise;
       activeWeb = undefined;
       initPromise = undefined;
 
       if (current !== undefined) {
         await current.dispose();
+      } else if (pending !== undefined) {
+        await pending.then(
+          () => undefined,
+          () => undefined,
+        );
       }
     },
   };

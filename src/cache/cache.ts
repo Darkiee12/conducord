@@ -320,9 +320,42 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
     ? decodeErrorPolicy
     : undefined;
 
+  interface TrackedWriteEntry {
+    readonly tags: ReadonlyArray<string>;
+    readonly cancellation: CancellationFlag;
+  }
+
   const inFlight = new Map<string, InFlightEntry<A, ReadE>>();
   const revalidating = new Map<string, RevalidatingEntry>();
+  const activeWrites = new Map<string, Set<TrackedWriteEntry>>();
   let warnedInvalidSwr = false;
+
+  const registerActiveWrite = (storageKey: string, tags: ReadonlyArray<string>) => {
+    const entry: TrackedWriteEntry = { tags, cancellation: { cancelled: false } };
+    let bucket = activeWrites.get(storageKey);
+
+    if (bucket === undefined) {
+      bucket = new Set();
+      activeWrites.set(storageKey, bucket);
+    }
+
+    bucket.add(entry);
+
+    return {
+      entry,
+      release: () => {
+        const currentBucket = activeWrites.get(storageKey);
+
+        if (currentBucket !== undefined) {
+          currentBucket.delete(entry);
+
+          if (currentBucket.size === 0) {
+            activeWrites.delete(storageKey);
+          }
+        }
+      },
+    };
+  };
 
   const cancelByKey = (storageKey: string): void => {
     const activeFlight = inFlight.get(storageKey);
@@ -338,10 +371,23 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
       activeReval.cancelled = true;
       revalidating.delete(storageKey);
     }
+
+    const activeBucket = activeWrites.get(storageKey);
+
+    if (activeBucket !== undefined) {
+      for (const entry of activeBucket) {
+        entry.cancellation.cancelled = true;
+      }
+
+      activeWrites.delete(storageKey);
+    }
   };
 
   const cancelByTags = (tags: ReadonlyArray<string>): void => {
-    if (tags.length === 0 || (inFlight.size === 0 && revalidating.size === 0)) {
+    if (
+      tags.length === 0 ||
+      (inFlight.size === 0 && revalidating.size === 0 && activeWrites.size === 0)
+    ) {
       return;
     }
 
@@ -358,6 +404,19 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
       if (hasTagIntersection(entry.tags, tagSet)) {
         entry.cancelled = true;
         revalidating.delete(key);
+      }
+    }
+
+    for (const [key, bucket] of activeWrites) {
+      for (const entry of bucket) {
+        if (hasTagIntersection(entry.tags, tagSet)) {
+          entry.cancellation.cancelled = true;
+          bucket.delete(entry);
+        }
+      }
+
+      if (bucket.size === 0) {
+        activeWrites.delete(key);
       }
     }
   };
@@ -932,7 +991,13 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
 
       const flightEffect = coalesce
         ? runCoalesced(storageKey, tags, readAndWrite)
-        : readAndWrite(() => false);
+        : Effect.suspend(() => {
+            const tracked = registerActiveWrite(storageKey, tags);
+
+            return readAndWrite(() => tracked.entry.cancellation.cancelled).pipe(
+              Effect.ensuring(Effect.sync(tracked.release)),
+            );
+          });
 
       const lookupResult = yield* flightEffect.pipe(
         Effect.map((value): CacheLookupResult<A> => ({
@@ -1062,30 +1127,37 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
 
       cancelByKey(storageKey);
 
-      const fenceState = yield* captureFenceBeforeRead(store, storageKey, tags, strict);
-      const freshValue = yield* definition.read(input);
+      const tracked = registerActiveWrite(storageKey, tags);
+      const isCancelled = () => tracked.entry.cancellation.cancelled;
 
-      if (strict) {
-        yield* writeBackStrict(
-          store,
-          storageKey,
-          tags,
-          freshValue,
-          startedAtNanos,
-          () => false,
-          fenceState,
-        );
-      } else {
-        yield* writeBackNonStrict(
-          store,
-          storageKey,
-          tags,
-          freshValue,
-          telemetryState,
-          () => false,
-          fenceState,
-        );
-      }
+      const freshValue = yield* Effect.gen(function* () {
+        const fenceState = yield* captureFenceBeforeRead(store, storageKey, tags, strict);
+        const value = yield* definition.read(input);
+
+        if (strict) {
+          yield* writeBackStrict(
+            store,
+            storageKey,
+            tags,
+            value,
+            startedAtNanos,
+            isCancelled,
+            fenceState,
+          );
+        } else {
+          yield* writeBackNonStrict(
+            store,
+            storageKey,
+            tags,
+            value,
+            telemetryState,
+            isCancelled,
+            fenceState,
+          );
+        }
+
+        return value;
+      }).pipe(Effect.ensuring(Effect.sync(tracked.release)));
 
       yield* emitCacheTelemetry(definition.name, "get", telemetryState.outcome, startedAtNanos);
 

@@ -68,7 +68,7 @@ const app = Conducord.make({
 
 ## Redis Store (`RateLimitStore.redis`) & `ioredis` Support
 
-For multi-instance or edge deployments, pass any Redis client matching `RedisRateLimitClient` (`incr`, `pexpire`, `pttl`, `get`, `del`, and optional `eval`, `scan`, `unlink`). Because `RedisRateLimitClient.eval` accepts `Promise<unknown>` (decoded internally via Effect `Schema`), `ioredis` works directly without runtime narrowing boilerplate:
+For multi-instance or edge deployments, pass any Redis client matching `RedisRateLimitClient` (`incr`, `pexpire`, `pttl`, `get`, `del`, and optional `eval`, `scan(cursor, "MATCH", match, "COUNT", count)`, `unlink`). Because `eval` and `scan` match `ioredis` directly (decoded internally via Effect `Schema`), `ioredis` works without runtime narrowing boilerplate:
 
 ```ts
 import Redis from "ioredis";

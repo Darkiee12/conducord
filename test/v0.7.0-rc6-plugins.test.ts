@@ -485,8 +485,8 @@ describe("v0.7.0-rc.6 conducord/rate-limit upgrades", () => {
 
         return count;
       },
-      scan: async (_cursor, ...args) => {
-        const rawPattern = String(args[0]);
+      scan: async (_cursor, _matchToken, match, _countToken, _count) => {
+        const rawPattern = String(match);
         const prefix = rawPattern.endsWith("*") ? rawPattern.slice(0, -1) : rawPattern;
         const matched = [...hashes.keys()].filter((k) => k.startsWith(prefix));
 
