@@ -1,20 +1,21 @@
-import { Clock, Data, Duration, Effect, Exit, Layer, Option, Ref, Schema } from "effect";
-import { CacheStore, type CacheStoreService } from "#cache/store";
+import { Clock, Data, Duration, Effect, Exit, Layer, Option, Ref } from "effect";
+import {
+  CacheCircuitState,
+  CacheStore,
+  type CacheCircuitOpenState,
+  type CacheStoreService,
+} from "#cache/store";
 import { CacheStoreError, type CacheStoreOperation } from "#cache/errors";
 
-export const CacheCircuitBreakerState = Schema.Literals(["closed", "open", "half-open"]);
-
-export type CacheCircuitBreakerState = typeof CacheCircuitBreakerState.Type;
-
 export interface CacheCircuitBreakerStateChangeEvent {
-  readonly from: CacheCircuitBreakerState;
-  readonly to: CacheCircuitBreakerState;
+  readonly from: CacheCircuitState;
+  readonly to: CacheCircuitState;
 }
 
 export interface CacheCircuitBreakerFastFailEvent {
   readonly operation: CacheStoreOperation;
   readonly key: Option.Option<string>;
-  readonly state: CacheCircuitBreakerState;
+  readonly state: CacheCircuitOpenState;
 }
 
 export interface CacheCircuitBreakerOptions {
@@ -56,7 +57,7 @@ type AdmitDecision = Data.TaggedEnum<{
     readonly probeEpoch: number;
   };
   readonly Reject: {
-    readonly state: CacheCircuitBreakerState;
+    readonly state: CacheCircuitOpenState;
   };
 }>;
 
@@ -70,19 +71,12 @@ interface CircuitBreaker {
     key: Option.Option<string>,
     effect: Effect.Effect<A, CacheStoreError>,
   ) => Effect.Effect<A, CacheStoreError>;
-  readonly isCircuitOpen: Effect.Effect<boolean>;
+  readonly circuitState: Effect.Effect<CacheCircuitState>;
 }
 
 type MutableCacheStoreService = {
   -readonly [K in keyof CacheStoreService]: CacheStoreService[K];
 };
-
-const breakerStateName = (state: BreakerState): CacheCircuitBreakerState =>
-  BreakerState.$match(state, {
-    Closed: (): CacheCircuitBreakerState => "closed",
-    Open: (): CacheCircuitBreakerState => "open",
-    HalfOpen: (): CacheCircuitBreakerState => "half-open",
-  });
 
 const normalizeBreakerConfig = (options: CacheCircuitBreakerOptions): BreakerConfig => {
   const failureThreshold =
@@ -113,8 +107,38 @@ const classifyExit = <A>(exit: Exit.Exit<A, CacheStoreError>): BreakerOutcome =>
   return Option.isSome(Exit.findErrorOption(exit)) ? "failure" : "ignored";
 };
 
-const isOpenAt = (state: BreakerState, config: BreakerConfig, nowMs: number): boolean =>
-  BreakerState.$is("Open")(state) && nowMs - state.openedAtMs < config.cooldownMs;
+const projectCircuitState = (
+  state: BreakerState,
+  config: BreakerConfig,
+  nowMs: number,
+): CacheCircuitState =>
+  BreakerState.$match(state, {
+    Closed: (): CacheCircuitState => CacheCircuitState.Closed(),
+    Open: (openState): CacheCircuitState => {
+      const remainingMs = config.cooldownMs - (nowMs - openState.openedAtMs);
+
+      return remainingMs > 0
+        ? CacheCircuitState.Open({ retryAfterMs: remainingMs })
+        : CacheCircuitState.HalfOpen({ inFlightProbes: 0 });
+    },
+    HalfOpen: (halfOpenState): CacheCircuitState =>
+      CacheCircuitState.HalfOpen({ inFlightProbes: halfOpenState.inFlightProbes }),
+  });
+
+const snapshotTransitionState = (
+  state: BreakerState,
+  config: BreakerConfig,
+  nowMs: number,
+): CacheCircuitState =>
+  BreakerState.$match(state, {
+    Closed: (): CacheCircuitState => CacheCircuitState.Closed(),
+    Open: (openState): CacheCircuitState =>
+      CacheCircuitState.Open({
+        retryAfterMs: Math.max(0, config.cooldownMs - (nowMs - openState.openedAtMs)),
+      }),
+    HalfOpen: (halfOpenState): CacheCircuitState =>
+      CacheCircuitState.HalfOpen({ inFlightProbes: halfOpenState.inFlightProbes }),
+  });
 
 const admitRequest = (
   state: BreakerState,
@@ -127,8 +151,15 @@ const admitRequest = (
       state,
     ],
     Open: (openState): readonly [AdmitDecision, BreakerState] => {
-      if (nowMs - openState.openedAtMs < config.cooldownMs) {
-        return [AdmitDecision.Reject({ state: "open" }), state];
+      const remainingMs = config.cooldownMs - (nowMs - openState.openedAtMs);
+
+      if (remainingMs > 0) {
+        return [
+          AdmitDecision.Reject({
+            state: CacheCircuitState.Open({ retryAfterMs: remainingMs }),
+          }),
+          state,
+        ];
       }
 
       const probeEpoch = openState.epoch + 1;
@@ -140,7 +171,12 @@ const admitRequest = (
     },
     HalfOpen: (halfOpenState): readonly [AdmitDecision, BreakerState] => {
       if (halfOpenState.inFlightProbes >= config.halfOpenMaxProbes) {
-        return [AdmitDecision.Reject({ state: "half-open" }), state];
+        return [
+          AdmitDecision.Reject({
+            state: CacheCircuitState.HalfOpen({ inFlightProbes: halfOpenState.inFlightProbes }),
+          }),
+          state,
+        ];
       }
 
       return [
@@ -212,14 +248,19 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
     BreakerState.Closed({ consecutiveFailures: 0, epoch: 0 }),
   );
 
-  const notifyTransition = (prev: BreakerState, next: BreakerState): Effect.Effect<void> => {
-    const from = breakerStateName(prev);
-    const to = breakerStateName(next);
+  const notifyTransition = (
+    prev: BreakerState,
+    next: BreakerState,
+    nowMs: number,
+  ): Effect.Effect<void> => {
     const onStateChange = options.onStateChange;
 
-    if (from === to || onStateChange === undefined) {
+    if (prev._tag === next._tag || onStateChange === undefined) {
       return Effect.void;
     }
+
+    const from = snapshotTransitionState(prev, config, nowMs);
+    const to = snapshotTransitionState(next, config, nowMs);
 
     return Effect.suspend(() => onStateChange({ from, to })).pipe(Effect.ignoreCause);
   };
@@ -227,7 +268,7 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
   const failFast = (
     operation: CacheStoreOperation,
     key: Option.Option<string>,
-    currentState: CacheCircuitBreakerState,
+    currentState: CacheCircuitOpenState,
   ): Effect.Effect<never, CacheStoreError> => {
     const onFastFail = options.onFastFail;
 
@@ -251,11 +292,14 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
     );
   };
 
-  const commitUpdate = (update: (current: BreakerState) => BreakerState): Effect.Effect<void> =>
+  const commitUpdate = (
+    nowMs: number,
+    update: (current: BreakerState) => BreakerState,
+  ): Effect.Effect<void> =>
     Ref.modify(stateRef, (prev) => {
       const next = update(prev);
 
-      return [notifyTransition(prev, next), next] as const;
+      return [notifyTransition(prev, next, nowMs), next] as const;
     }).pipe(Effect.flatten);
 
   const guard = <A>(
@@ -276,19 +320,19 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
               effect.pipe(
                 Effect.onExit((exit) =>
                   Effect.flatMap(Clock.currentTimeMillis, (finishedAt) =>
-                    commitUpdate((current) =>
+                    commitUpdate(finishedAt, (current) =>
                       settleClosed(current, epoch, classifyExit(exit), config, finishedAt),
                     ),
                   ),
                 ),
               ),
             AllowProbe: ({ probeEpoch }) =>
-              notifyTransition(prev, next).pipe(
+              notifyTransition(prev, next, nowMs).pipe(
                 Effect.andThen(
                   effect.pipe(
                     Effect.onExit((exit) =>
                       Effect.flatMap(Clock.currentTimeMillis, (finishedAt) =>
-                        commitUpdate((current) =>
+                        commitUpdate(finishedAt, (current) =>
                           settleProbe(current, probeEpoch, classifyExit(exit), finishedAt),
                         ),
                       ),
@@ -301,13 +345,13 @@ const makeCircuitBreaker = (options: CacheCircuitBreakerOptions): CircuitBreaker
       ),
     );
 
-  const isCircuitOpen: Effect.Effect<boolean> = Effect.zipWith(
+  const circuitState: Effect.Effect<CacheCircuitState> = Effect.zipWith(
     Clock.currentTimeMillis,
     Ref.get(stateRef),
-    (nowMs, state) => isOpenAt(state, config, nowMs),
+    (nowMs, state) => projectCircuitState(state, config, nowMs),
   );
 
-  return { guard, isCircuitOpen };
+  return { guard, circuitState };
 };
 
 const applyCircuitBreaker = (
@@ -324,7 +368,7 @@ const applyCircuitBreaker = (
     delete: (key) => breaker.guard("delete", Option.some(key), inner.delete(key)),
     invalidateTag: (tag) =>
       breaker.guard("invalidateTag", Option.some(tag), inner.invalidateTag(tag)),
-    isCircuitOpen: breaker.isCircuitOpen,
+    circuitState: breaker.circuitState,
   };
 
   if (innerCaptureFence !== undefined) {

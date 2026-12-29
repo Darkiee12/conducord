@@ -15,6 +15,7 @@ import {
 import { TestClock } from "effect/testing";
 import {
   Cache,
+  CacheCircuitState,
   CacheDriver,
   CacheStore,
   CacheStoreError,
@@ -444,24 +445,36 @@ describe("v0.7.0-rc.7 neutral cache primitives (Tier 1 + Tier 2)", () => {
     expect(Exit.isFailure(exit)).toBe(true);
   });
 
-  it("circuit breaker exposes Cache.isCircuitOpen, onStateChange, and onFastFail hooks", async () => {
+  it("circuit breaker exposes Cache.circuitState ADT, Cache.isCircuitOpen (covering half-open), onStateChange, and onFastFail hooks", async () => {
     const transitions: Array<CacheCircuitBreakerStateChangeEvent> = [];
     const fastFails: Array<CacheCircuitBreakerFastFailEvent> = [];
     const shouldFail = Ref.makeUnsafe(true);
+    const probeStarted = Deferred.makeUnsafe<void>();
+    const releaseProbe = Deferred.makeUnsafe<void>();
+    const holdProbe = Ref.makeUnsafe(false);
 
     const flakyLayer = Layer.succeed(CacheStore, {
       get: (key) =>
-        Effect.flatMap(Ref.get(shouldFail), (fail) =>
-          fail
-            ? Effect.fail(
-                new CacheStoreError({
-                  operation: "get",
-                  key: Option.some(key),
-                  reason: "redis-down",
-                }),
-              )
-            : Effect.succeedNone,
-        ),
+        Effect.gen(function* () {
+          const fail = yield* Ref.get(shouldFail);
+
+          if (fail) {
+            return yield* new CacheStoreError({
+              operation: "get",
+              key: Option.some(key),
+              reason: "redis-down",
+            });
+          }
+
+          const shouldHold = yield* Ref.get(holdProbe);
+
+          if (shouldHold) {
+            yield* Deferred.succeed(probeStarted, undefined);
+            yield* Deferred.await(releaseProbe);
+          }
+
+          return Option.none<string>();
+        }),
       set: () => Effect.void,
       delete: () => Effect.void,
       invalidateTag: () => Effect.void,
@@ -483,29 +496,62 @@ describe("v0.7.0-rc.7 neutral cache primitives (Tier 1 + Tier 2)", () => {
     const program = Effect.gen(function* () {
       const store = yield* CacheStore;
 
+      expect(yield* Cache.circuitState).toEqual(CacheCircuitState.Closed());
       expect(yield* Cache.isCircuitOpen).toBe(false);
 
       yield* Effect.exit(store.get("k1"));
+      expect(yield* Cache.circuitState).toEqual(CacheCircuitState.Open({ retryAfterMs: 10_000 }));
       expect(yield* Cache.isCircuitOpen).toBe(true);
 
       yield* Effect.exit(store.get("k2"));
       expect(fastFails.length).toBe(1);
-      expect(fastFails[0]?.state).toBe("open");
+      expect(fastFails[0]?.state).toEqual(CacheCircuitState.Open({ retryAfterMs: 10_000 }));
 
       yield* Ref.set(shouldFail, false);
+      yield* Ref.set(holdProbe, true);
       yield* TestClock.adjust(Duration.seconds(11));
 
-      expect(yield* Cache.isCircuitOpen).toBe(false);
-      yield* store.get("k3");
+      expect(yield* Cache.circuitState).toEqual(CacheCircuitState.HalfOpen({ inFlightProbes: 0 }));
+      expect(yield* Cache.isCircuitOpen).toBe(true);
+
+      const probeFiber = yield* Effect.forkChild(store.get("k3"));
+      yield* Deferred.await(probeStarted);
+
+      expect(yield* Cache.circuitState).toEqual(CacheCircuitState.HalfOpen({ inFlightProbes: 1 }));
+      expect(yield* Cache.isCircuitOpen).toBe(true);
+
+      yield* Effect.exit(store.get("k4"));
+      expect(fastFails.length).toBe(2);
+      expect(fastFails[1]?.state).toEqual(CacheCircuitState.HalfOpen({ inFlightProbes: 1 }));
+
+      yield* Deferred.succeed(releaseProbe, undefined);
+      yield* Fiber.await(probeFiber);
+
+      expect(yield* Cache.circuitState).toEqual(CacheCircuitState.Closed());
       expect(yield* Cache.isCircuitOpen).toBe(false);
     }).pipe(Effect.provide(Layer.merge(cbLayer, TestClock.layer())));
 
     await Effect.runPromise(program);
 
+    const plainState = await Effect.runPromise(
+      Cache.circuitState.pipe(Effect.provide(CacheDriver.memory())),
+    );
+
+    expect(plainState).toEqual(CacheCircuitState.Closed());
+
     expect(transitions).toEqual([
-      { from: "closed", to: "open" },
-      { from: "open", to: "half-open" },
-      { from: "half-open", to: "closed" },
+      {
+        from: CacheCircuitState.Closed(),
+        to: CacheCircuitState.Open({ retryAfterMs: 10_000 }),
+      },
+      {
+        from: CacheCircuitState.Open({ retryAfterMs: 0 }),
+        to: CacheCircuitState.HalfOpen({ inFlightProbes: 1 }),
+      },
+      {
+        from: CacheCircuitState.HalfOpen({ inFlightProbes: 1 }),
+        to: CacheCircuitState.Closed(),
+      },
     ]);
   });
 });

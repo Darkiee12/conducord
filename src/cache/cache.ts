@@ -21,6 +21,7 @@ import {
 import { CacheCodecError, CacheStoreError } from "./errors.ts";
 import {
   buildCacheKeyPrefix,
+  CacheCircuitState,
   type CacheSetOptions,
   CacheStore,
   type CacheStoreService,
@@ -172,9 +173,14 @@ interface InternalReadCacheHandle<K, A, ReadE, ReadR, ReadCacheE, InvalidateE> {
   readonly cancelByTags: (tags: ReadonlyArray<string>) => void;
 }
 
-const isCircuitOpen: Effect.Effect<boolean, never, CacheStore> = Effect.flatMap(
+const circuitState: Effect.Effect<CacheCircuitState, never, CacheStore> = Effect.flatMap(
   CacheStore,
-  (store) => store.isCircuitOpen ?? Effect.succeed(false),
+  (store) => store.circuitState ?? Effect.succeed(CacheCircuitState.Closed()),
+);
+
+const isCircuitOpen: Effect.Effect<boolean, never, CacheStore> = Effect.map(
+  circuitState,
+  (state) => !CacheCircuitState.$is("Closed")(state),
 );
 
 const invalidateTag = (tag: string): Effect.Effect<void, CacheStoreError, CacheStore> =>
@@ -1285,5 +1291,6 @@ export const Cache = {
   readWriteStrict: makeStrictReadWriteCache,
   invalidateTag,
   invalidateTags,
+  circuitState,
   isCircuitOpen,
 } as const;

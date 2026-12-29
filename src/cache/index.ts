@@ -15,11 +15,10 @@ export {
   type ReadWriteCacheDefinition,
 } from "./cache.ts";
 
-export {
-  type CacheCircuitBreakerFastFailEvent,
-  type CacheCircuitBreakerOptions,
-  CacheCircuitBreakerState,
-  type CacheCircuitBreakerStateChangeEvent,
+export type {
+  CacheCircuitBreakerFastFailEvent,
+  CacheCircuitBreakerOptions,
+  CacheCircuitBreakerStateChangeEvent,
 } from "./drivers/circuit-breaker.ts";
 
 export type { MemoryCacheDriverOptions } from "./drivers/memory.ts";
@@ -40,7 +39,9 @@ export {
 export { CachePlugin, type CachePluginDefinition, type CachePluginOptions } from "./plugin.ts";
 
 export {
+  CacheCircuitState,
   CacheStore,
+  type CacheCircuitOpenState,
   type CacheSetOptions,
   type CacheStoreService,
   type CacheTagFence,

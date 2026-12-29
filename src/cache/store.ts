@@ -1,5 +1,15 @@
-import { Context, Duration, type Effect, Option } from "effect";
+import { Context, Data, Duration, type Effect, Option } from "effect";
 import type { CacheStoreError } from "./errors.ts";
+
+export type CacheCircuitState = Data.TaggedEnum<{
+  readonly Closed: {};
+  readonly Open: { readonly retryAfterMs: number };
+  readonly HalfOpen: { readonly inFlightProbes: number };
+}>;
+
+export const CacheCircuitState = Data.taggedEnum<CacheCircuitState>();
+
+export type CacheCircuitOpenState = Exclude<CacheCircuitState, { readonly _tag: "Closed" }>;
 
 export interface CacheTagFence {
   readonly tagEpochs: Readonly<Record<string, string>>;
@@ -29,7 +39,7 @@ export interface CacheStoreService {
     version: number,
     options: CacheSetOptions,
   ) => Effect.Effect<boolean, CacheStoreError>;
-  readonly isCircuitOpen?: Effect.Effect<boolean>;
+  readonly circuitState?: Effect.Effect<CacheCircuitState>;
 }
 
 export class CacheStore extends Context.Service<CacheStore, CacheStoreService>()(
