@@ -20,6 +20,7 @@ export const CommandTree = {
 export {
   CommandTreePlugin,
   compileCommandTreeBranch,
+  extractGroupMetaErrorFormatters,
   extractGroupMetaMiddleware,
   type CommandTreePluginConfig,
   type CompiledBranchResult,
@@ -49,6 +50,7 @@ export {
   encodeCompactSharedValue,
   encodeZigzagBase62,
   expectedLabelForParam,
+  formatTreeParamErrorMessage,
   type AnyTreeParamDescriptor,
   type AnyTreeSharedDescriptor,
   type CompactSharedKind,

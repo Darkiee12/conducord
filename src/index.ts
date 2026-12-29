@@ -112,9 +112,12 @@ export {
 
 export {
   ConducordMetrics,
+  ERROR_FORMATTER_FALLBACK,
+  ErrorFormatterFallbackSymbol,
   IngressDecision,
   IngressDenyResponse,
   InteractionDispatcher,
+  isErrorFormatterFallback,
   type DispatcherOptions,
   type ErrorFormatter,
   type ErrorFormatterContext,

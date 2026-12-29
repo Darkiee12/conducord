@@ -123,6 +123,12 @@ import {
 } from "#observability";
 import type { RouteRegistry } from "#registry";
 
+export {
+  ERROR_FORMATTER_FALLBACK,
+  ErrorFormatterFallbackSymbol,
+  isErrorFormatterFallback,
+} from "#bot/error-formatter";
+
 export type {
   ErrorFormatter,
   ErrorFormatterContext,

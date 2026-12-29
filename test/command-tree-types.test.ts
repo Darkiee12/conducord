@@ -352,9 +352,265 @@ CommandTree.branch("dup", {
 });
 `,
       ],
+      [
+        "positive-heterogeneous-and-responders.ts",
+        `
+import { Context, Data, Effect, Layer } from "effect";
+import {
+  type AckPolicyViolationError,
+  Conducord,
+  DeferredResponder,
+  InitialResponder,
+  type ResponderError,
+} from "${SRC_INDEX}";
+import {
+  CommandTree,
+  CommandTreePlugin,
+  compileCommandTreeBranch,
+  type RootErrorOf,
+  type RootRequirementsOf,
+} from "${SRC_COMMAND_TREE}";
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const assertTrue = <T extends true>(_v: T): void => {};
+
+class ServiceA extends Context.Service<ServiceA, { readonly a: Effect.Effect<void> }>()(
+  "test/ServiceA",
+) {}
+class ServiceB extends Context.Service<ServiceB, { readonly b: Effect.Effect<void> }>()(
+  "test/ServiceB",
+) {}
+class ServiceC extends Context.Service<ServiceC, { readonly c: Effect.Effect<void> }>()(
+  "test/ServiceC",
+) {}
+
+class ErrorA extends Data.TaggedError("ErrorA")<{}> {}
+class ErrorB extends Data.TaggedError("ErrorB")<{}> {}
+class ErrorC extends Data.TaggedError("ErrorC")<{}> {}
+
+const branchHandle = CommandTree.defineBranch({
+  description: "Platform tools",
+  paramMode: "autocomplete",
+});
+
+const subHandle = CommandTree.defineSubBranch({
+  description: "Nested ops",
+});
+
+const deferredLeaf = branchHandle.leaf({
+  description: "Deferred leaf requiring ServiceA and DeferredResponder",
+  ackPolicy: "DeferEphemeral",
+  handler: () =>
+    Effect.gen(function* () {
+      const svc = yield* ServiceA;
+      yield* svc.a;
+      const responder = yield* DeferredResponder;
+      yield* responder.editReply({ content: "done" });
+      return yield* new ErrorA();
+    }),
+});
+
+const immediateLeaf = branchHandle.leaf({
+  description: "Immediate leaf requiring ServiceB and InitialResponder",
+  ackPolicy: "Immediate",
+  handler: () =>
+    Effect.gen(function* () {
+      const svc = yield* ServiceB;
+      yield* svc.b;
+      const responder = yield* InitialResponder;
+      yield* responder.reply({ content: "ok" });
+      return yield* new ErrorB();
+    }),
+});
+
+const subLeaf = branchHandle.leaf({
+  description: "Sub-branch leaf requiring ServiceC and DeferredResponder",
+  ackPolicy: "Defer",
+  handler: () =>
+    Effect.gen(function* () {
+      const svc = yield* ServiceC;
+      yield* svc.c;
+      const responder = yield* DeferredResponder;
+      yield* responder.editReply({ content: "sub" });
+      return yield* new ErrorC();
+    }),
+});
+
+const boundLeafA = deferredLeaf.bind("alpha");
+assertTrue<Equal<RootRequirementsOf<typeof boundLeafA>, ServiceA>>(true);
+assertTrue<Equal<RootErrorOf<typeof boundLeafA>, ErrorA | ResponderError>>(true);
+
+const boundSub = subHandle.bind("nested", [subLeaf.bind("gamma")]);
+const boundBranch = branchHandle.bind("platform", [
+  boundLeafA,
+  immediateLeaf.bind("beta"),
+  boundSub,
+]);
+
+assertTrue<Equal<RootRequirementsOf<typeof boundBranch>, ServiceA | ServiceB | ServiceC>>(true);
+assertTrue<
+  Equal<
+    RootErrorOf<typeof boundBranch>,
+    ErrorA | ErrorB | ErrorC | ResponderError | AckPolicyViolationError
+  >
+>(true);
+
+const compiled = compileCommandTreeBranch("genesis", "platform", boundBranch);
+const directLeafA = CommandTree.leaf("a", {
+  description: "A",
+  ackPolicy: "DeferEphemeral",
+  handler: () =>
+    Effect.gen(function* () {
+      const svc = yield* ServiceA;
+      yield* svc.a;
+      const responder = yield* DeferredResponder;
+      yield* responder.editReply({ content: "a" });
+      return yield* new ErrorA();
+    }),
+});
+const directLeafB = CommandTree.leaf("b", {
+  description: "B",
+  ackPolicy: "Immediate",
+  handler: () =>
+    Effect.gen(function* () {
+      const svc = yield* ServiceB;
+      yield* svc.b;
+      const responder = yield* InitialResponder;
+      yield* responder.reply({ content: "b" });
+      return yield* new ErrorB();
+    }),
+});
+
+const directRoot = CommandTree.root("genesis", {
+  description: "Genesis",
+  children: [
+    CommandTree.group("ops", {
+      description: "Ops",
+      children: [
+        CommandTree.branch("direct", {
+          description: "Direct",
+          paramMode: "autocomplete",
+          children: [directLeafA, directLeafB],
+        }),
+      ],
+    }),
+  ],
+});
+
+assertTrue<Equal<RootRequirementsOf<typeof directRoot>, ServiceA | ServiceB>>(true);
+assertTrue<
+  Equal<RootErrorOf<typeof directRoot>, ErrorA | ErrorB | ResponderError | AckPolicyViolationError>
+>(true);
+
+const appLayer = Layer.mergeAll(
+  Layer.succeed(ServiceA, { a: Effect.void }),
+  Layer.succeed(ServiceB, { b: Effect.void }),
+  Layer.succeed(ServiceC, { c: Effect.void }),
+);
+
+const app = Conducord.make({
+  routes: [compiled.subcommand, ...compiled.actions],
+  plugins: [CommandTreePlugin.make({ trees: [directRoot] })],
+  appLayer,
+});
+
+void app;
+`,
+      ],
+      [
+        "positive-literal-choices.ts",
+        `
+import { Effect, Option } from "effect";
+import { CommandTree, TreeParam, TreeShared } from "${SRC_COMMAND_TREE}";
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const assertTrue = <T extends true>(_v: T): void => {};
+
+const PRECOMPILED_CHOICES = [
+  { name: "Alpha", value: "alpha" },
+  { name: "Beta", value: "beta" },
+] as const;
+
+const branch = CommandTree.defineBranch({
+  description: "Choice narrowing",
+  paramMode: "modal",
+  sharedOptions: [
+    TreeShared.choices("env", {
+      description: "Environment",
+      required: true,
+      choices: [
+        { name: "Prod", value: "prod" },
+        { name: "Staging", value: "staging" },
+      ],
+    }),
+    TreeShared.choices("region", {
+      description: "Region",
+      choices: PRECOMPILED_CHOICES,
+    }),
+  ],
+});
+
+const leaf = branch.leaf({
+  description: "Test choices",
+  params: [
+    TreeParam.choices("inlineReq", {
+      description: "Inline required",
+      required: true,
+      choices: [
+        { name: "A", value: "a" },
+        { name: "B", value: "b" },
+      ],
+    }),
+    TreeParam.choices("inlineOpt", {
+      description: "Inline optional",
+      choices: [
+        { name: "A", value: "a" },
+        { name: "B", value: "b" },
+      ],
+    }),
+    TreeParam.choices("constDef", {
+      description: "Const with default",
+      defaultValue: "alpha",
+      choices: PRECOMPILED_CHOICES,
+    }),
+    TreeParam.multiChoice("multiInline", {
+      description: "Multi inline",
+      required: true,
+      choices: [
+        { name: "X", value: "x" },
+        { name: "Y", value: "y" },
+      ],
+    }),
+    TreeParam.multiChoice("multiConst", {
+      description: "Multi const optional",
+      choices: PRECOMPILED_CHOICES,
+    }),
+  ],
+  handler: ({ parent, params }) => {
+    assertTrue<Equal<typeof parent.env, "prod" | "staging">>(true);
+    assertTrue<Equal<typeof parent.region, Option.Option<"alpha" | "beta">>>(true);
+    assertTrue<Equal<typeof params.inlineReq, "a" | "b">>(true);
+    assertTrue<Equal<typeof params.inlineOpt, Option.Option<"a" | "b">>>(true);
+    assertTrue<Equal<typeof params.constDef, "alpha" | "beta">>(true);
+    assertTrue<Equal<typeof params.multiInline, ReadonlyArray<"x" | "y">>>(true);
+    assertTrue<Equal<typeof params.multiConst, Option.Option<ReadonlyArray<"alpha" | "beta">>>>(
+      true,
+    );
+
+    return Effect.void;
+  },
+});
+
+void leaf;
+`,
+      ],
     ]);
 
     expect(diagnostics.get("positive-modal-and-inline.ts")).toBe("");
+    expect(diagnostics.get("positive-heterogeneous-and-responders.ts")).toBe("");
+    expect(diagnostics.get("positive-literal-choices.ts")).toBe("");
     expect(diagnostics.get("neg-attachment-in-inline.ts")).toContain("modal");
     expect(diagnostics.get("neg-color-in-positional.ts")).toContain("modal");
     expect(diagnostics.get("neg-multichoice-in-inline.ts")).toContain("modal");
@@ -366,4 +622,27 @@ CommandTree.branch("dup", {
     expect(diagnostics.get("neg-branch-inside-branch.ts")).not.toBe("");
     expect(diagnostics.get("neg-duplicate-sibling-names.ts")).toContain("Duplicate");
   }, 30_000);
+
+  it("exports formatTreeParamErrorMessage and ErrorFormatterFallback sentinel/guard publicly", async () => {
+    const ct = await import("../src/command-tree/index.ts");
+    const root = await import("../src/index.ts");
+    const testing = await import("../src/testing/index.ts");
+
+    const msg = ct.formatTreeParamErrorMessage(
+      ct.TreeParamError.MissingRequired({
+        action: "platform/sync",
+        param: "env",
+        expected: "choices",
+      }),
+    );
+
+    expect(msg).toContain("env");
+    expect(msg).toContain("platform/sync");
+
+    expect(root.ERROR_FORMATTER_FALLBACK).toBe(testing.ERROR_FORMATTER_FALLBACK);
+    expect(root.ErrorFormatterFallbackSymbol).toBe(testing.ErrorFormatterFallbackSymbol);
+    expect(root.isErrorFormatterFallback(root.ERROR_FORMATTER_FALLBACK)).toBe(true);
+    expect(testing.isErrorFormatterFallback(testing.ERROR_FORMATTER_FALLBACK)).toBe(true);
+    expect(root.isErrorFormatterFallback({ content: "not fallback" })).toBe(false);
+  });
 });

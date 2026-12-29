@@ -43,3 +43,10 @@ export {
   type TestMiddlewareResult,
   type TestMiddlewareWithResult,
 } from "#testing/middleware";
+
+export {
+  ERROR_FORMATTER_FALLBACK,
+  ErrorFormatterFallbackSymbol,
+  isErrorFormatterFallback,
+  type ErrorFormatterFallback,
+} from "#bot/error-formatter";

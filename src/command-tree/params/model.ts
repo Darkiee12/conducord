@@ -285,6 +285,8 @@ interface BooleanParamConfig<Required extends boolean = false> extends BaseParam
   readonly checkbox?: boolean;
 }
 
+type NonEmptyTreeChoices = readonly [TreeChoiceOption, ...ReadonlyArray<TreeChoiceOption>];
+
 interface ChoicesParamConfig<
   Choices extends ReadonlyArray<TreeChoiceOption>,
   Required extends boolean = false,
@@ -415,13 +417,16 @@ export const TreeParam = {
 
   choices: <
     const Name extends string,
-    const Choices extends readonly [TreeChoiceOption, ...ReadonlyArray<TreeChoiceOption>],
-    const Config extends ChoicesParamConfig<Choices, boolean>,
+    const Config extends ChoicesParamConfig<NonEmptyTreeChoices, boolean>,
   >(
     name: Name,
-    config: ExactConfig<ChoicesParamConfig<Choices, boolean>, Config>,
+    config: ExactConfig<ChoicesParamConfig<NonEmptyTreeChoices, boolean>, Config>,
   ) =>
-    makeParamDescriptor<Name, "choices", Choices[number]["value"], Config>("choices", name, config),
+    makeParamDescriptor<Name, "choices", Config["choices"][number]["value"], Config>(
+      "choices",
+      name,
+      config,
+    ),
 
   user: <
     const Name extends string,
@@ -488,17 +493,17 @@ export const TreeParam = {
 
   multiChoice: <
     const Name extends string,
-    const Choices extends readonly [TreeChoiceOption, ...ReadonlyArray<TreeChoiceOption>],
-    const Config extends MultiChoiceParamConfig<Choices, boolean>,
+    const Config extends MultiChoiceParamConfig<NonEmptyTreeChoices, boolean>,
   >(
     name: Name,
-    config: ExactConfig<MultiChoiceParamConfig<Choices, boolean>, Config>,
+    config: ExactConfig<MultiChoiceParamConfig<NonEmptyTreeChoices, boolean>, Config>,
   ) =>
-    makeParamDescriptor<Name, "multiChoice", ReadonlyArray<Choices[number]["value"]>, Config>(
+    makeParamDescriptor<
+      Name,
       "multiChoice",
-      name,
-      config,
-    ),
+      ReadonlyArray<Config["choices"][number]["value"]>,
+      Config
+    >("multiChoice", name, config),
 } as const;
 
 export const TreeShared = {
@@ -536,13 +541,12 @@ export const TreeShared = {
 
   choices: <
     const Name extends string,
-    const Choices extends readonly [TreeChoiceOption, ...ReadonlyArray<TreeChoiceOption>],
-    const Config extends ChoicesParamConfig<Choices, boolean>,
+    const Config extends ChoicesParamConfig<NonEmptyTreeChoices, boolean>,
   >(
     name: Name,
-    config: ExactConfig<ChoicesParamConfig<Choices, boolean>, Config>,
+    config: ExactConfig<ChoicesParamConfig<NonEmptyTreeChoices, boolean>, Config>,
   ) =>
-    makeSharedDescriptor<Name, "choices", Choices[number]["value"], Config>(
+    makeSharedDescriptor<Name, "choices", Config["choices"][number]["value"], Config>(
       "choices",
       name,
       config,

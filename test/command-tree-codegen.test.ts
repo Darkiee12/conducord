@@ -254,7 +254,7 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
       expect(botGen).toContain("compileCommandTreeBranch");
       expect(botGen).toContain("extractGroupMetaMiddleware");
       expect(botGen).toContain(
-        'import { CommandTree, compileCommandTreeBranch, extractGroupMetaMiddleware } from "conducord/command-tree";',
+        'import { CommandTree, compileCommandTreeBranch, extractGroupMetaErrorFormatters, extractGroupMetaMiddleware } from "conducord/command-tree";',
       );
       expect(botGen).toContain('bind("daily")');
       expect(botGen).toContain('bind("bonus")');
@@ -823,6 +823,119 @@ describe("commandTreeCodegen & CodegenPlugin pipeline", () => {
       expect(res.botManifestContent).not.toContain("empty_sub");
     } finally {
       await rm(emptySubDir, { recursive: true, force: true });
+    }
+  });
+
+  it("forwards enclosing _group.ts onError chain to compiled modal action routes", async () => {
+    const {
+      CommandGroup,
+      Conducord,
+      ERROR_FORMATTER_FALLBACK,
+      InteractionDispatcher,
+      isErrorFormatterFallback,
+    } = await import("../src/index.ts");
+
+    const {
+      CommandTree,
+      compileCommandTreeBranch,
+      extractGroupMetaErrorFormatters,
+      extractGroupMetaMiddleware,
+    } = await import("../src/command-tree/index.ts");
+
+    const { Cause, Data, Option } = await import("effect");
+
+    class ModalActionBoom extends Data.TaggedError("ModalActionBoom")<{
+      readonly detail: string;
+    }> {}
+
+    const groupMeta = CommandGroup.meta({
+      description: "Admin tools",
+      onError: ({ cause, fallback }) => {
+        const failure = Cause.findErrorOption(cause);
+
+        if (Option.isSome(failure) && failure.value instanceof ModalActionBoom) {
+          return { content: "handled-by-group-onError" };
+        }
+
+        const fb = fallback();
+        expect(isErrorFormatterFallback(fb)).toBe(true);
+        expect(fb).toBe(ERROR_FORMATTER_FALLBACK);
+
+        return fb;
+      },
+    });
+
+    const branch = CommandTree.defineBranch({
+      description: "Modal branch",
+      paramMode: "modal",
+    });
+
+    const explodeLeaf = branch.leaf({
+      description: "Explodes on select",
+      handler: () => Effect.fail(new ModalActionBoom({ detail: "boom" })),
+    });
+
+    const compiled = compileCommandTreeBranch(
+      "admin",
+      "ops",
+      branch.bind("ops", [explodeLeaf.bind("explode")]),
+      [...extractGroupMetaMiddleware(groupMeta)],
+      [...extractGroupMetaErrorFormatters(groupMeta)],
+    );
+
+    expect(compiled.actions.length).toBeGreaterThan(0);
+
+    for (const action of compiled.actions) {
+      expect(action.onErrorChain.length).toBe(1);
+    }
+
+    const selectAction = compiled.actions[0];
+    expect(selectAction).toBeDefined();
+
+    const app = await Effect.runPromise(
+      Conducord.make({
+        routes: [
+          CommandGroup.make({
+            name: "admin",
+            meta: groupMeta,
+            subcommands: [compiled.subcommand],
+          }),
+          ...compiled.actions,
+        ],
+        appLayer: Layer.empty,
+      }),
+    );
+
+    const dispatcher = InteractionDispatcher.make(app.registry);
+
+    const runtimeLayer = Layer.mergeAll(
+      CommandTreeDraftStoreFromCacheLayer.pipe(Layer.provide(CacheDriver.memory())),
+      makeMockRestLayer(),
+    );
+
+    const menuReply = await Effect.runPromise(
+      dispatcher.dispatch(makeSlashSubcommand("admin", "ops")).pipe(Effect.provide(runtimeLayer)),
+    );
+
+    expect(menuReply.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+    const selectId =
+      menuReply.type === InteractionCallbackType.enums.ChannelMessageWithSource
+        ? findCustomIds(menuReply)[0]
+        : undefined;
+
+    expect(selectId).toBeDefined();
+
+    if (selectId !== undefined) {
+      const actionReply = await Effect.runPromise(
+        dispatcher.dispatch(makeSelectIx(selectId, ["l:0"])).pipe(Effect.provide(runtimeLayer)),
+      );
+
+      expect(actionReply.type).toBe(InteractionCallbackType.enums.ChannelMessageWithSource);
+
+      if (actionReply.type === InteractionCallbackType.enums.ChannelMessageWithSource) {
+        expect(actionReply.data.content).toBe("handled-by-group-onError");
+      }
     }
   });
 });

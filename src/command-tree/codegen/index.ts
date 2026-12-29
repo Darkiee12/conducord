@@ -465,6 +465,7 @@ export const commandTreeCodegen = (): CodegenPlugin =>
 
           const metaIdents = ctx.getGroupMetaIdents(claimed.rootSlug, claimed.groupSlug);
           const mwSpreads: Array<string> = [];
+          const errSpreads: Array<string> = [];
 
           if (Option.isSome(metaIdents.rootMetaIdent)) {
             namedFromCommandTree.add("extractGroupMetaMiddleware");
@@ -473,7 +474,18 @@ export const commandTreeCodegen = (): CodegenPlugin =>
 
           if (Option.isSome(metaIdents.subgroupMetaIdent)) {
             namedFromCommandTree.add("extractGroupMetaMiddleware");
+            namedFromCommandTree.add("extractGroupMetaErrorFormatters");
             mwSpreads.push(`...extractGroupMetaMiddleware(${metaIdents.subgroupMetaIdent.value})`);
+            errSpreads.push(
+              `...extractGroupMetaErrorFormatters(${metaIdents.subgroupMetaIdent.value})`,
+            );
+          }
+
+          if (Option.isSome(metaIdents.rootMetaIdent)) {
+            namedFromCommandTree.add("extractGroupMetaErrorFormatters");
+            errSpreads.push(
+              `...extractGroupMetaErrorFormatters(${metaIdents.rootMetaIdent.value})`,
+            );
           }
 
           const branchPath = Option.isSome(claimed.groupSlug)
@@ -481,7 +493,11 @@ export const commandTreeCodegen = (): CodegenPlugin =>
             : claimed.branchSlug;
 
           const compiledIdent = ctx.allocIdent("ctCompiled");
-          const mwArg = mwSpreads.length > 0 ? `,\n  [${mwSpreads.join(", ")}]` : "";
+
+          const mwArg =
+            mwSpreads.length > 0 || errSpreads.length > 0 ? `,\n  [${mwSpreads.join(", ")}]` : "";
+
+          const errArg = errSpreads.length > 0 ? `,\n  [${errSpreads.join(", ")}]` : "";
 
           const declaration = [
             `const ${compiledIdent} = compileCommandTreeBranch(`,
@@ -489,7 +505,7 @@ export const commandTreeCodegen = (): CodegenPlugin =>
             `  ${JSON.stringify(branchPath)},`,
             `  ${branchIdent}.bind(${JSON.stringify(claimed.branchSlug)}, [`,
             renderedChildren,
-            `  ])${mwArg}`,
+            `  ])${mwArg}${errArg}`,
             `);`,
           ].join("\n");
 

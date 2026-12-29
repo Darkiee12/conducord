@@ -1,14 +1,22 @@
 import type { ActionRouteDefinition } from "#bot/action";
 import { CommandGroup, SubcommandGroup } from "#bot/command";
 import type { LeafCommandRouteDefinition, SubcommandGroupDefinition } from "#bot/command/types";
+import type { StoredErrorFormatter } from "#bot/error-formatter";
 import type { Invocation } from "#bot/invocation";
 import type { AnyMiddleware } from "#bot/middleware";
-import { Plugin } from "#bot/plugin";
+import { Plugin, type PluginDefinition } from "#bot/plugin";
 import type { AllResponders, AnyBotRoute } from "#bot/primitives";
 import { compileInlineBranch } from "./compile/inline.ts";
 import { compileModalBranch, type ModalBranchError } from "./compile/modal.ts";
 import { toCommandDescription, toSlashCommandName } from "./compile/shared.ts";
-import type { AnyCommandTreeBranchNode, AnyCommandTreeRootNode } from "./types.ts";
+import type {
+  AnyCommandTreeBranchNode,
+  AnyCommandTreeRootNode,
+  RootAckRequirementsOf,
+  RootAutoRequirementsOf,
+  RootErrorOf,
+  RootRequirementsOf,
+} from "./types.ts";
 
 export interface CommandTreePluginConfig<
   TreeE = never,
@@ -22,7 +30,7 @@ export interface CommandTreePluginConfig<
   readonly trees: Trees;
 }
 
-export interface CompiledBranchResult<E, R, AckR, AutoR> {
+export interface CompiledBranchResult<E, R, AckR, AutoR, ErrR = never> {
   readonly subcommand: LeafCommandRouteDefinition<
     ModalBranchError<E>,
     Exclude<R, AllResponders>,
@@ -30,7 +38,7 @@ export interface CompiledBranchResult<E, R, AckR, AutoR> {
     AutoR | R
   >;
   readonly actions: ReadonlyArray<
-    ActionRouteDefinition<ModalBranchError<E>, Exclude<R, AllResponders>, never, AckR>
+    ActionRouteDefinition<ModalBranchError<E>, Exclude<R, AllResponders> | ErrR, never, AckR>
   >;
 }
 
@@ -42,17 +50,36 @@ export const extractGroupMetaMiddleware = <MwE, MwR>(meta: {
   ...meta.postAckMiddleware,
 ];
 
-export const compileCommandTreeBranch = <E, R, AckR, AutoR, MetaE = never, MetaR = never>(
+export const extractGroupMetaErrorFormatters = <ErrR>(meta: {
+  readonly onErrorChain: ReadonlyArray<StoredErrorFormatter<ErrR>>;
+}): ReadonlyArray<StoredErrorFormatter<ErrR>> => meta.onErrorChain;
+
+export const compileCommandTreeBranch = <
+  E,
+  R,
+  AckR,
+  AutoR,
+  MetaE = never,
+  MetaR = never,
+  ErrR = never,
+>(
   rootName: string,
   branchPath: string,
   branch: AnyCommandTreeBranchNode<E, R, AckR, AutoR, never>,
   actionInheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MetaE, MetaR>> = [],
-): CompiledBranchResult<E | MetaE, R | MetaR, AckR, AutoR> => {
+  actionInheritedOnErrorChain: ReadonlyArray<StoredErrorFormatter<ErrR>> = [],
+): CompiledBranchResult<E | MetaE, R | MetaR, AckR, AutoR, ErrR> => {
   if (branch.paramMode === "modal") {
-    return compileModalBranch<E | MetaE, R | MetaR, AckR, AutoR>(rootName, branchPath, branch, {
-      slashInheritedMiddleware: [],
-      actionInheritedMiddleware,
-    });
+    return compileModalBranch<E | MetaE, R | MetaR, AckR, AutoR, ErrR>(
+      rootName,
+      branchPath,
+      branch,
+      {
+        slashInheritedMiddleware: [],
+        actionInheritedMiddleware,
+        actionInheritedOnErrorChain,
+      },
+    );
   }
 
   return {
@@ -156,27 +183,68 @@ const compileRootTree = <E, R, AckR, AutoR>(
   return [groupRoute, ...actions];
 };
 
+function makeCommandTreePlugin<
+  const Trees extends ReadonlyArray<AnyCommandTreeRootNode<unknown, unknown, unknown, unknown>>,
+>(config: {
+  readonly name?: string;
+  readonly trees: Trees;
+}): PluginDefinition<
+  string,
+  {
+    readonly routeE: ModalBranchError<RootErrorOf<Trees[number]>>;
+    readonly routeR: Exclude<RootRequirementsOf<Trees[number]>, AllResponders>;
+    readonly routeAckR: RootAckRequirementsOf<Trees[number]>;
+    readonly routeAutoR: RootAutoRequirementsOf<Trees[number]> | RootRequirementsOf<Trees[number]>;
+    readonly layerE: never;
+    readonly layerR: never;
+    readonly mwE: never;
+    readonly mwR: never;
+    readonly mwProvides: never;
+    readonly preMwProvides: never;
+    readonly autoMwProvides: never;
+    readonly httpE: never;
+    readonly httpR: never;
+    readonly daemonE: never;
+    readonly daemonR: never;
+    readonly ingressR: never;
+  }
+>;
+function makeCommandTreePlugin(config: {
+  readonly name?: string;
+  readonly trees: ReadonlyArray<AnyCommandTreeRootNode<unknown, unknown, unknown, unknown>>;
+}): PluginDefinition<
+  string,
+  {
+    readonly routeE: unknown;
+    readonly routeR: unknown;
+    readonly routeAckR: unknown;
+    readonly routeAutoR: unknown;
+    readonly layerE: never;
+    readonly layerR: never;
+    readonly mwE: never;
+    readonly mwR: never;
+    readonly mwProvides: never;
+    readonly preMwProvides: never;
+    readonly autoMwProvides: never;
+    readonly httpE: never;
+    readonly httpR: never;
+    readonly daemonE: never;
+    readonly daemonR: never;
+    readonly ingressR: never;
+  }
+> {
+  const routes: Array<AnyBotRoute<unknown, unknown, unknown, unknown>> = [];
+
+  for (const tree of config.trees) {
+    routes.push(...compileRootTree(tree));
+  }
+
+  return Plugin.make({
+    name: config.name ?? "conducord/command-tree",
+    routes,
+  });
+}
+
 export const CommandTreePlugin = {
-  make: <TreeE, TreeR, TreeAckR, TreeAutoR>(config: {
-    readonly name?: string;
-    readonly trees: ReadonlyArray<AnyCommandTreeRootNode<TreeE, TreeR, TreeAckR, TreeAutoR>>;
-  }) => {
-    const routes: Array<
-      AnyBotRoute<
-        ModalBranchError<TreeE>,
-        Exclude<TreeR, AllResponders>,
-        TreeAckR,
-        TreeAutoR | TreeR
-      >
-    > = [];
-
-    for (const tree of config.trees) {
-      routes.push(...compileRootTree(tree));
-    }
-
-    return Plugin.make({
-      name: config.name ?? "conducord/command-tree",
-      routes,
-    });
-  },
+  make: makeCommandTreePlugin,
 } as const;

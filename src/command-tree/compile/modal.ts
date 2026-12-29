@@ -2,6 +2,7 @@ import { Array as Arr, Data, Effect, HashMap, Option, Predicate } from "effect";
 import type { ApplicationCommandOptionChoice } from "effecord/model/interaction";
 import type { UserId } from "effecord/model/user";
 import { Action, type ActionRouteDefinition } from "#bot/action";
+import type { StoredErrorFormatter } from "#bot/error-formatter";
 import { buildDynamicSubcommandRoute } from "#bot/command/leaf";
 import type { LeafCommandRouteDefinition } from "#bot/command/types";
 import { Invocation } from "#bot/invocation";
@@ -162,7 +163,7 @@ const compileMenuEntryOption = (entry: MenuChildEntry): UiNode =>
       }),
   });
 
-export interface CompiledModalBranch<E, R, AckR, AutoR> {
+export interface CompiledModalBranch<E, R, AckR, AutoR, ErrR = never> {
   readonly subcommand: LeafCommandRouteDefinition<
     ModalBranchError<E>,
     Exclude<R, AllResponders>,
@@ -170,7 +171,7 @@ export interface CompiledModalBranch<E, R, AckR, AutoR> {
     AutoR | R
   >;
   readonly actions: ReadonlyArray<
-    ActionRouteDefinition<ModalBranchError<E>, Exclude<R, AllResponders>, never, AckR>
+    ActionRouteDefinition<ModalBranchError<E>, Exclude<R, AllResponders> | ErrR, never, AckR>
   >;
 }
 
@@ -191,20 +192,32 @@ const readFastActionOption = (
   return Predicate.isString(rawAction.value) ? rawAction.value.trim() : undefined;
 };
 
-export interface ModalInheritedMiddleware<E, R> {
+export interface ModalInheritedMiddleware<E, R, ErrR = never> {
   readonly slashInheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly actionInheritedMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
+  readonly actionInheritedOnErrorChain?: ReadonlyArray<StoredErrorFormatter<ErrR>>;
 }
 
-export const compileModalBranch = <E, R, AckR, AutoR>(
+const attachActionOnErrorChain = <E, R, ErrR, AckR>(
+  action: ActionRouteDefinition<E, R, never, AckR>,
+  inheritedChain: ReadonlyArray<StoredErrorFormatter<ErrR>>,
+): ActionRouteDefinition<E, R | ErrR, never, AckR> =>
+  inheritedChain.length === 0
+    ? action
+    : {
+        ...action,
+        onErrorChain: [...action.onErrorChain, ...inheritedChain],
+      };
+
+export const compileModalBranch = <E, R, AckR, AutoR, ErrR = never>(
   rootName: string,
   branchPath: string,
   branch: AnyCommandTreeBranchNode<E, R, AckR, AutoR>,
-  inheritedMiddleware: ModalInheritedMiddleware<E, R> = {
+  inheritedMiddleware: ModalInheritedMiddleware<E, R, ErrR> = {
     slashInheritedMiddleware: [],
     actionInheritedMiddleware: [],
   },
-): CompiledModalBranch<E, R, AckR, AutoR> => {
+): CompiledModalBranch<E, R, AckR, AutoR, ErrR> => {
   const slashLeaves = flattenBranchLeaves(branch, inheritedMiddleware.slashInheritedMiddleware);
   const leaves = flattenBranchLeaves(branch, inheritedMiddleware.actionInheritedMiddleware);
 
@@ -1651,8 +1664,15 @@ export const compileModalBranch = <E, R, AckR, AutoR>(
         },
   );
 
+  const inheritedOnErrorChain: ReadonlyArray<StoredErrorFormatter<ErrR>> =
+    inheritedMiddleware.actionInheritedOnErrorChain ?? [];
+
+  const allActions = [selectAction, menuNavAction, modalSubmitAction, ...wizardActions].map(
+    (action) => attachActionOnErrorChain(action, inheritedOnErrorChain),
+  );
+
   return {
     subcommand: slashSubcommand,
-    actions: [selectAction, menuNavAction, modalSubmitAction, ...wizardActions],
+    actions: allActions,
   };
 };

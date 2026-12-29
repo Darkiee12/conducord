@@ -632,13 +632,9 @@ export interface CommandTreeLeafConfig<
 export interface CommandTreeBranchConfig<
   Mode extends ParamMode | undefined,
   Shared extends ReadonlyArray<AnyTreeSharedDescriptor>,
-  ChildE,
-  ChildR,
-  ChildAckR,
-  ChildAutoR,
   ChildParent extends object,
   Children extends ReadonlyArray<
-    AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR, ChildParent>
+    AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, ChildParent>
   >,
   MwE,
   MwR,
@@ -652,7 +648,6 @@ export interface CommandTreeBranchConfig<
   readonly paramMode?: Mode;
   readonly sharedOptions?: Shared;
   readonly children: Children &
-    ReadonlyArray<AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR, ChildParent>> &
     ValidateBranchChildren<
       NoInfer<Mode>,
       Shared,
@@ -669,40 +664,32 @@ export interface CommandTreeBranchConfig<
 }
 
 export interface CommandTreeGroupConfig<
-  ChildE,
-  ChildR,
-  ChildAckR,
-  ChildAutoR,
-  Children extends ReadonlyArray<AnyCommandTreeGroupChild<ChildE, ChildR, ChildAckR, ChildAutoR>>,
+  Children extends ReadonlyArray<AnyCommandTreeGroupChild<unknown, unknown, unknown, unknown>>,
   MwE,
   MwR,
   Mw extends MiddlewareInput<MwE, MwR>,
 > {
   readonly description: string;
-  readonly children: Children &
-    ReadonlyArray<AnyCommandTreeGroupChild<ChildE, ChildR, ChildAckR, ChildAutoR>> &
-    ValidateGroupChildren<NoInfer<Children>>;
+  readonly children: Children & ValidateGroupChildren<NoInfer<Children>>;
   readonly middleware?: Mw & DisallowRespondersInMiddleware<NoInfer<Mw>>;
 }
 
 export interface CommandTreeRootConfig<
-  ChildE,
-  ChildR,
-  ChildAckR,
-  ChildAutoR,
-  Children extends ReadonlyArray<AnyCommandTreeRootChild<ChildE, ChildR, ChildAckR, ChildAutoR>>,
+  Children extends ReadonlyArray<AnyCommandTreeRootChild<unknown, unknown, unknown, unknown>>,
   MwE,
   MwR,
   Mw extends MiddlewareInput<MwE, MwR>,
 > {
   readonly description: string;
-  readonly children: Children &
-    ReadonlyArray<AnyCommandTreeRootChild<ChildE, ChildR, ChildAckR, ChildAutoR>> &
-    ValidateRootChildren<NoInfer<Children>>;
+  readonly children: Children & ValidateRootChildren<NoInfer<Children>>;
   readonly middleware?: Mw & DisallowRespondersInMiddleware<NoInfer<Mw>>;
 }
 
 type NormalizeMiddlewareList = typeof resolveMiddlewareList;
+
+type PreserveChildren<T, Base> = [T] extends [infer U extends Base] ? U : never;
+
+type PreserveReturnType<T> = [T] extends [infer U] ? U : never;
 
 export const createLeafNode = (normalize: NormalizeMiddlewareList) => {
   function leafNode<
@@ -735,17 +722,14 @@ export const createLeafNode = (normalize: NormalizeMiddlewareList) => {
     Name,
     Params,
     Policy,
-    NoInfer<HandlerE> | MiddlewareInputError<NoInfer<Mw>> | NoInfer<VisE>,
-    | Exclude<NoInfer<HandlerR>, ResponderRequirementsFor<NoInfer<Policy>>>
-    | MiddlewareInputRequirements<NoInfer<Mw>>
-    | NoInfer<VisR>
-    | LeafDraftStoreRequirement<NoInfer<Params>>,
-    | Exclude<
-        MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
-        MiddlewareInputPreAckProvides<NoInfer<Mw>>
-      >
-    | NoInfer<VisR>,
-    MiddlewareInputAutoRequirements<NoInfer<Mw>> | NoInfer<VisR>,
+    HandlerE | MiddlewareInputError<Mw> | PreserveReturnType<VisE>,
+    | Exclude<HandlerR, ResponderRequirementsFor<Policy>>
+    | MiddlewareInputRequirements<Mw>
+    | PreserveReturnType<VisR>
+    | LeafDraftStoreRequirement<Params>,
+    | Exclude<MiddlewareInputPreAckRequirements<Mw>, MiddlewareInputPreAckProvides<Mw>>
+    | PreserveReturnType<VisR>,
+    MiddlewareInputAutoRequirements<Mw> | PreserveReturnType<VisR>,
     Parent
   >;
   function leafNode<
@@ -777,17 +761,10 @@ export const createLeafNode = (normalize: NormalizeMiddlewareList) => {
     Name,
     Params,
     Policy,
-    NoInfer<HandlerE> | MiddlewareInputError<NoInfer<Mw>> | NoInfer<VisE>,
-    | NoInfer<HandlerR>
-    | MiddlewareInputRequirements<NoInfer<Mw>>
-    | NoInfer<VisR>
-    | LeafDraftStoreRequirement<NoInfer<Params>>,
-    | Exclude<
-        MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
-        MiddlewareInputPreAckProvides<NoInfer<Mw>>
-      >
-    | NoInfer<VisR>,
-    MiddlewareInputAutoRequirements<NoInfer<Mw>> | NoInfer<VisR>,
+    HandlerE | MiddlewareInputError<Mw> | VisE,
+    HandlerR | MiddlewareInputRequirements<Mw> | VisR | LeafDraftStoreRequirement<Params>,
+    Exclude<MiddlewareInputPreAckRequirements<Mw>, MiddlewareInputPreAckProvides<Mw>> | VisR,
+    MiddlewareInputAutoRequirements<Mw> | VisR,
     TreeValueRecord
   > {
     const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
@@ -820,18 +797,12 @@ export const createLeafNode = (normalize: NormalizeMiddlewareList) => {
 };
 
 export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
-  return <
+  function branchNode<
     const Name extends string,
-    ChildE,
-    ChildR,
-    ChildAckR,
-    ChildAutoR,
     ChildParent extends object = TreeValueRecord,
     const Children extends ReadonlyArray<
-      AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR, ChildParent>
-    > = ReadonlyArray<
-      AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR, ChildParent>
-    >,
+      AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, ChildParent>
+    > = ReadonlyArray<AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, ChildParent>>,
     const Mode extends ParamMode | undefined = undefined,
     const Shared extends ReadonlyArray<AnyTreeSharedDescriptor> = readonly [],
     MwE = never,
@@ -846,10 +817,50 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
     config: CommandTreeBranchConfig<
       Mode,
       Shared,
-      ChildE,
-      ChildR,
-      ChildAckR,
-      ChildAutoR,
+      ChildParent,
+      Children,
+      MwE,
+      MwR,
+      Mw,
+      FastPath,
+      UseDraftStore,
+      ErrE,
+      ErrR
+    >,
+  ): CommandTreeBranchNode<
+    Name,
+    Mode,
+    Shared,
+    PreserveChildren<Children, ReadonlyArray<AnyCommandTreeBranchChild>>,
+    ExtractNodeE<Children[number]> | MiddlewareInputError<Mw> | PreserveReturnType<ErrE>,
+    | ExtractNodeR<Children[number]>
+    | MiddlewareInputRequirements<Mw>
+    | PreserveReturnType<ErrR>
+    | (UseDraftStore extends true ? CommandTreeDraftStore : never),
+    ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
+    ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>,
+    PreserveChildren<ChildParent, object>
+  >;
+  function branchNode<
+    const Name extends string,
+    ChildParent extends object = TreeValueRecord,
+    const Children extends ReadonlyArray<
+      AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, ChildParent>
+    > = ReadonlyArray<AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, ChildParent>>,
+    const Mode extends ParamMode | undefined = undefined,
+    const Shared extends ReadonlyArray<AnyTreeSharedDescriptor> = readonly [],
+    MwE = never,
+    MwR = never,
+    const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
+    const FastPath extends boolean = true,
+    const UseDraftStore extends boolean = false,
+    ErrE = never,
+    ErrR = never,
+  >(
+    name: Name,
+    config: CommandTreeBranchConfig<
+      Mode,
+      Shared,
       ChildParent,
       Children,
       MwE,
@@ -865,15 +876,12 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
     Mode,
     Shared,
     Children,
-    ChildE | MiddlewareInputError<NoInfer<Mw>> | NoInfer<ErrE>,
-    | ChildR
-    | MiddlewareInputRequirements<NoInfer<Mw>>
-    | NoInfer<ErrR>
-    | (NoInfer<UseDraftStore> extends true ? CommandTreeDraftStore : never),
-    ChildAckR | MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
-    ChildAutoR | MiddlewareInputAutoRequirements<NoInfer<Mw>>,
+    unknown,
+    unknown,
+    unknown,
+    unknown,
     NoInfer<ChildParent>
-  > => {
+  > {
     const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
 
     const base = {
@@ -902,33 +910,43 @@ export const createBranchNode = (normalize: NormalizeMiddlewareList) => {
     }
 
     return base;
-  };
+  }
+
+  return branchNode;
 };
 
 export const createGroupNode = (normalize: NormalizeMiddlewareList) => {
-  return <
+  function groupNode<
     const Name extends string,
-    ChildE,
-    ChildR,
-    ChildAckR,
-    ChildAutoR,
     const Children extends ReadonlyArray<
-      AnyCommandTreeGroupChild<ChildE, ChildR, ChildAckR, ChildAutoR>
+      AnyCommandTreeGroupChild<unknown, unknown, unknown, unknown>
     >,
     MwE = never,
     MwR = never,
     const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
   >(
     name: Name,
-    config: CommandTreeGroupConfig<ChildE, ChildR, ChildAckR, ChildAutoR, Children, MwE, MwR, Mw>,
+    config: CommandTreeGroupConfig<Children, MwE, MwR, Mw>,
   ): CommandTreeGroupNode<
     Name,
-    Children,
-    ChildE | MiddlewareInputError<NoInfer<Mw>>,
-    ChildR | MiddlewareInputRequirements<NoInfer<Mw>>,
-    ChildAckR | MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
-    ChildAutoR | MiddlewareInputAutoRequirements<NoInfer<Mw>>
-  > => {
+    PreserveChildren<Children, ReadonlyArray<AnyCommandTreeGroupChild>>,
+    ExtractNodeE<Children[number]> | MiddlewareInputError<Mw>,
+    ExtractNodeR<Children[number]> | MiddlewareInputRequirements<Mw>,
+    ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
+    ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>
+  >;
+  function groupNode<
+    const Name extends string,
+    const Children extends ReadonlyArray<
+      AnyCommandTreeGroupChild<unknown, unknown, unknown, unknown>
+    >,
+    MwE = never,
+    MwR = never,
+    const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
+  >(
+    name: Name,
+    config: CommandTreeGroupConfig<Children, MwE, MwR, Mw>,
+  ): CommandTreeGroupNode<Name, Children, unknown, unknown, unknown, unknown> {
     const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
 
     return {
@@ -938,33 +956,43 @@ export const createGroupNode = (normalize: NormalizeMiddlewareList) => {
       children: config.children,
       middleware,
     };
-  };
+  }
+
+  return groupNode;
 };
 
 export const createRootNode = (normalize: NormalizeMiddlewareList) => {
-  return <
+  function rootNode<
     const Name extends string,
-    ChildE,
-    ChildR,
-    ChildAckR,
-    ChildAutoR,
     const Children extends ReadonlyArray<
-      AnyCommandTreeRootChild<ChildE, ChildR, ChildAckR, ChildAutoR>
+      AnyCommandTreeRootChild<unknown, unknown, unknown, unknown>
     >,
     MwE = never,
     MwR = never,
     const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
   >(
     name: Name,
-    config: CommandTreeRootConfig<ChildE, ChildR, ChildAckR, ChildAutoR, Children, MwE, MwR, Mw>,
+    config: CommandTreeRootConfig<Children, MwE, MwR, Mw>,
   ): CommandTreeRootNode<
     Name,
-    Children,
-    ChildE | MiddlewareInputError<NoInfer<Mw>>,
-    ChildR | MiddlewareInputRequirements<NoInfer<Mw>>,
-    ChildAckR | MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
-    ChildAutoR | MiddlewareInputAutoRequirements<NoInfer<Mw>>
-  > => {
+    PreserveChildren<Children, ReadonlyArray<AnyCommandTreeRootChild>>,
+    ExtractNodeE<Children[number]> | MiddlewareInputError<Mw>,
+    ExtractNodeR<Children[number]> | MiddlewareInputRequirements<Mw>,
+    ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
+    ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>
+  >;
+  function rootNode<
+    const Name extends string,
+    const Children extends ReadonlyArray<
+      AnyCommandTreeRootChild<unknown, unknown, unknown, unknown>
+    >,
+    MwE = never,
+    MwR = never,
+    const Mw extends MiddlewareInput<MwE, MwR> = readonly [],
+  >(
+    name: Name,
+    config: CommandTreeRootConfig<Children, MwE, MwR, Mw>,
+  ): CommandTreeRootNode<Name, Children, unknown, unknown, unknown, unknown> {
     const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
 
     return {
@@ -974,7 +1002,9 @@ export const createRootNode = (normalize: NormalizeMiddlewareList) => {
       children: config.children,
       middleware,
     };
-  };
+  }
+
+  return rootNode;
 };
 
 export type InferBranchSharedRecord<B> =
@@ -1010,28 +1040,23 @@ export interface UnboundCommandTreeSubBranch<E = never, R = never, AckR = never,
   readonly kind: "UnboundCommandTreeSubBranch";
   bind<
     const Name extends string,
-    ChildE,
-    ChildR,
-    ChildAckR,
-    ChildAutoR,
     Parent extends object = TreeValueRecord,
     const Children extends ReadonlyArray<
-      AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR, Parent>
-    > = ReadonlyArray<AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR, Parent>>,
+      AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, Parent>
+    > = ReadonlyArray<AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, Parent>>,
   >(
     name: Name,
     children: Children &
-      ReadonlyArray<AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR, Parent>> &
       ValidateBranchChildren<undefined, readonly [], NoInfer<Children>, false, false>,
   ): CommandTreeBranchNode<
     Name,
     undefined,
     readonly [],
     Children,
-    E | ChildE,
-    R | ChildR,
-    AckR | ChildAckR,
-    AutoR | ChildAutoR,
+    E | ExtractNodeE<Children[number]>,
+    R | ExtractNodeR<Children[number]>,
+    AckR | ExtractNodeAckR<Children[number]>,
+    AutoR | ExtractNodeAutoR<Children[number]>,
     Parent
   >;
 }
@@ -1104,34 +1129,24 @@ export interface BranchDefinitionHandle<
   ): UnboundCommandTreeLeaf<
     Params,
     Policy,
-    NoInfer<HandlerE> | MiddlewareInputError<NoInfer<LeafMw>> | NoInfer<VisE>,
-    | Exclude<NoInfer<HandlerR>, ResponderRequirementsFor<NoInfer<Policy>>>
-    | MiddlewareInputRequirements<NoInfer<LeafMw>>
-    | NoInfer<VisR>
-    | LeafDraftStoreRequirement<NoInfer<Params>>,
-    | Exclude<
-        MiddlewareInputPreAckRequirements<NoInfer<LeafMw>>,
-        MiddlewareInputPreAckProvides<NoInfer<LeafMw>>
-      >
-    | NoInfer<VisR>,
-    MiddlewareInputAutoRequirements<NoInfer<LeafMw>> | NoInfer<VisR>,
+    HandlerE | MiddlewareInputError<LeafMw> | PreserveReturnType<VisE>,
+    | Exclude<HandlerR, ResponderRequirementsFor<Policy>>
+    | MiddlewareInputRequirements<LeafMw>
+    | PreserveReturnType<VisR>
+    | LeafDraftStoreRequirement<Params>,
+    | Exclude<MiddlewareInputPreAckRequirements<LeafMw>, MiddlewareInputPreAckProvides<LeafMw>>
+    | PreserveReturnType<VisR>,
+    MiddlewareInputAutoRequirements<LeafMw> | PreserveReturnType<VisR>,
     InferTreeShared<Shared>
   >;
   bind<
     const Name extends string,
-    ChildE,
-    ChildR,
-    ChildAckR,
-    ChildAutoR,
     const Children extends ReadonlyArray<
-      AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR, InferTreeShared<Shared>>
+      AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, InferTreeShared<Shared>>
     >,
   >(
     name: Name,
     children: Children &
-      ReadonlyArray<
-        AnyCommandTreeBranchChild<ChildE, ChildR, ChildAckR, ChildAutoR, InferTreeShared<Shared>>
-      > &
       ValidateBranchChildren<
         NoInfer<Mode>,
         Shared,
@@ -1143,14 +1158,14 @@ export interface BranchDefinitionHandle<
     Name,
     Mode,
     Shared,
-    Children,
-    ChildE | MiddlewareInputError<NoInfer<Mw>> | NoInfer<ErrE>,
-    | ChildR
-    | MiddlewareInputRequirements<NoInfer<Mw>>
-    | NoInfer<ErrR>
-    | (NoInfer<UseDraftStore> extends true ? CommandTreeDraftStore : never),
-    ChildAckR | MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
-    ChildAutoR | MiddlewareInputAutoRequirements<NoInfer<Mw>>,
+    PreserveChildren<Children, ReadonlyArray<AnyCommandTreeBranchChild>>,
+    ExtractNodeE<Children[number]> | MiddlewareInputError<Mw> | PreserveReturnType<ErrE>,
+    | ExtractNodeR<Children[number]>
+    | MiddlewareInputRequirements<Mw>
+    | PreserveReturnType<ErrR>
+    | (UseDraftStore extends true ? CommandTreeDraftStore : never),
+    ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
+    ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>,
     InferTreeShared<Shared>
   >;
 }
@@ -1183,40 +1198,89 @@ export const createDefineBranch = (normalize: NormalizeMiddlewareList) => {
   ): BranchDefinitionHandle<Mode, Shared, MwE, MwR, Mw, FastPath, UseDraftStore, ErrE, ErrR> => {
     const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
 
+    function bindBranch<
+      const Name extends string,
+      const Children extends ReadonlyArray<
+        AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, InferTreeShared<Shared>>
+      >,
+    >(
+      name: Name,
+      children: Children &
+        ValidateBranchChildren<
+          NoInfer<Mode>,
+          Shared,
+          NoInfer<Children>,
+          NoInfer<FastPath>,
+          NoInfer<UseDraftStore>
+        >,
+    ): CommandTreeBranchNode<
+      Name,
+      Mode,
+      Shared,
+      PreserveChildren<Children, ReadonlyArray<AnyCommandTreeBranchChild>>,
+      ExtractNodeE<Children[number]> | MiddlewareInputError<Mw> | PreserveReturnType<ErrE>,
+      | ExtractNodeR<Children[number]>
+      | MiddlewareInputRequirements<Mw>
+      | PreserveReturnType<ErrR>
+      | (UseDraftStore extends true ? CommandTreeDraftStore : never),
+      ExtractNodeAckR<Children[number]> | MiddlewareInputPreAckRequirements<Mw>,
+      ExtractNodeAutoR<Children[number]> | MiddlewareInputAutoRequirements<Mw>,
+      InferTreeShared<Shared>
+    >;
+    function bindBranch<
+      const Name extends string,
+      const Children extends ReadonlyArray<
+        AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, InferTreeShared<Shared>>
+      >,
+    >(
+      name: Name,
+      children: Children,
+    ): CommandTreeBranchNode<
+      Name,
+      Mode,
+      Shared,
+      Children,
+      unknown,
+      unknown,
+      unknown,
+      unknown,
+      InferTreeShared<Shared>
+    > {
+      const base = {
+        kind: "CommandTreeBranch" as const,
+        name,
+        description: config.description,
+        paramMode: config.paramMode,
+        sharedOptions: config.sharedOptions ?? [],
+        children,
+        middleware,
+        fastPath: config.fastPath ?? true,
+        ephemeral: config.ephemeral ?? true,
+        useDraftStore: config.useDraftStore ?? false,
+      };
+
+      if (config.renderMenu !== undefined && config.onParamError !== undefined) {
+        return { ...base, renderMenu: config.renderMenu, onParamError: config.onParamError };
+      }
+
+      if (config.renderMenu !== undefined) {
+        return { ...base, renderMenu: config.renderMenu };
+      }
+
+      if (config.onParamError !== undefined) {
+        return { ...base, onParamError: config.onParamError };
+      }
+
+      return base;
+    }
+
     return {
       kind: "CommandTreeBranchHandle",
       leaf: (leafConfig) => ({
         kind: "UnboundCommandTreeLeaf",
         bind: (name) => leafFactory(name, leafConfig),
       }),
-      bind: (name, children) => {
-        const base = {
-          kind: "CommandTreeBranch" as const,
-          name,
-          description: config.description,
-          paramMode: config.paramMode,
-          sharedOptions: config.sharedOptions ?? [],
-          children,
-          middleware,
-          fastPath: config.fastPath ?? true,
-          ephemeral: config.ephemeral ?? true,
-          useDraftStore: config.useDraftStore ?? false,
-        };
-
-        if (config.renderMenu !== undefined && config.onParamError !== undefined) {
-          return { ...base, renderMenu: config.renderMenu, onParamError: config.onParamError };
-        }
-
-        if (config.renderMenu !== undefined) {
-          return { ...base, renderMenu: config.renderMenu };
-        }
-
-        if (config.onParamError !== undefined) {
-          return { ...base, onParamError: config.onParamError };
-        }
-
-        return base;
-      },
+      bind: bindBranch,
     };
   };
 };
@@ -1225,16 +1289,55 @@ export const createDefineSubBranch = (normalize: NormalizeMiddlewareList) => {
   return <MwE = never, MwR = never, const Mw extends MiddlewareInput<MwE, MwR> = readonly []>(
     config: CommandTreeDefineSubBranchConfig<MwE, MwR, Mw>,
   ): UnboundCommandTreeSubBranch<
-    MiddlewareInputError<NoInfer<Mw>>,
-    MiddlewareInputRequirements<NoInfer<Mw>>,
-    MiddlewareInputPreAckRequirements<NoInfer<Mw>>,
-    MiddlewareInputAutoRequirements<NoInfer<Mw>>
+    MiddlewareInputError<Mw>,
+    MiddlewareInputRequirements<Mw>,
+    MiddlewareInputPreAckRequirements<Mw>,
+    MiddlewareInputAutoRequirements<Mw>
   > => {
     const middleware = normalize<Invocation, MwE, MwR>(config.middleware);
 
-    return {
-      kind: "UnboundCommandTreeSubBranch",
-      bind: (name, children) => ({
+    function bindSubBranch<
+      const Name extends string,
+      Parent extends object = TreeValueRecord,
+      const Children extends ReadonlyArray<
+        AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, Parent>
+      > = ReadonlyArray<AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, Parent>>,
+    >(
+      name: Name,
+      children: Children &
+        ValidateBranchChildren<undefined, readonly [], NoInfer<Children>, false, false>,
+    ): CommandTreeBranchNode<
+      Name,
+      undefined,
+      readonly [],
+      Children,
+      MiddlewareInputError<Mw> | ExtractNodeE<Children[number]>,
+      MiddlewareInputRequirements<Mw> | ExtractNodeR<Children[number]>,
+      MiddlewareInputPreAckRequirements<Mw> | ExtractNodeAckR<Children[number]>,
+      MiddlewareInputAutoRequirements<Mw> | ExtractNodeAutoR<Children[number]>,
+      Parent
+    >;
+    function bindSubBranch<
+      const Name extends string,
+      Parent extends object = TreeValueRecord,
+      const Children extends ReadonlyArray<
+        AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, Parent>
+      > = ReadonlyArray<AnyCommandTreeBranchChild<unknown, unknown, unknown, unknown, Parent>>,
+    >(
+      name: Name,
+      children: Children,
+    ): CommandTreeBranchNode<
+      Name,
+      undefined,
+      readonly [],
+      Children,
+      unknown,
+      unknown,
+      unknown,
+      unknown,
+      Parent
+    > {
+      return {
         kind: "CommandTreeBranch",
         name,
         description: config.description,
@@ -1245,7 +1348,12 @@ export const createDefineSubBranch = (normalize: NormalizeMiddlewareList) => {
         fastPath: false,
         ephemeral: true,
         useDraftStore: false,
-      }),
+      };
+    }
+
+    return {
+      kind: "UnboundCommandTreeSubBranch",
+      bind: bindSubBranch,
     };
   };
 };
