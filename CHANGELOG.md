@@ -9,11 +9,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - **Treegen Plugins & `conducord/config`**:
-  - Added `conducord/config` subpath (`defineConfig`, `loadProjectConfig`, `ConfigLoadError`) for `conducord.config.{ts,mts,mjs,js}` (`routes`, `out`, `entry`, `target`, `syncGuild`, `codegen.plugins`) and `--config` CLI support.
+  - Added `conducord/config` subpath (`defineConfig`, `defineCodegenPlugin`, `isCodegenPlugin`, `loadProjectConfig`, `ConfigLoadError`) with `CodegenPluginTypeId` Symbol branding for `conducord.config.{ts,mts,mjs,js}` (`routes`, `out`, `entry`, `target`, `syncGuild`, `codegen.plugins`) and `--config` CLI support.
   - Added `CodegenPlugin` host hooks (`claimDirectory`, `emitBotContributions`) in `conducord generate` / `conducord dev`, enforcing depth-2/3 claims, 1:1 claim-to-contribution bijection, collision-free import merging, and atomic temp-file manifest writes.
   - Added `commandTreeCodegen()` in `conducord/command-tree` along with `CommandTree.defineBranch` / `CommandTree.defineSubBranch` for file-based `_branch.ts` hierarchies and automatic manifest wiring, plus cascading multi-level menu navigation (`MenuNav` wire packing within Discord's 100-byte `custom_id` limit).
 - **Deep Command Trees (`conducord/command-tree`)**:
   - Added edge-safe `conducord/command-tree` subpath (`CommandTree.root`, `CommandTree.group`, `CommandTree.branch`, `CommandTree.leaf`, `CommandTreePlugin.make`) for arbitrarily structured command hierarchies beyond Discord's 3-level subcommand cap.
+  - Precompiled static 1–5 param modal `UiNode` trees, 6+ param wizard page slices/labels, cascading menu `SelectOption` nodes/placeholders, `fastPath` autocomplete choices, and inline positional/autocomplete tables once at branch init (`compileCommandTreeBranch`).
   - Added 2-argument `(name, config)` `TreeParam.*` (`string`, `integer`, `number`, `boolean`, `user`, `role`, `channel`, `mentionable`, `choices`, `multiChoice`, `color`, `attachment`) and `TreeShared.*` builders with compile-time excess-property checks, `VisibilityGuard` filtering, and `TreeParamError` (`UnknownAction`, `MissingRequired`, `InvalidValue`, `OutOfRange`, `InvalidLength`, `InvalidChoice`, `DraftExpired`) with customizable `onParamError`.
   - Added `"positional"`, `"autocomplete"`, and `"modal"` branch modes: stateless 1–5 parameter Modal V2 forms, 6+ parameter multi-modal wizards backed by `CommandTreeDraftStore` / `CommandTreeDraftStoreFromCacheLayer`, `fastPath`, `renderMenu`, and `invokerOnly` protection.
 - **Producer-Only Task Specs (`conducord/tasks`)**:

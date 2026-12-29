@@ -39,7 +39,21 @@ export default defineConfig({
 });
 ```
 
-Codegen plugins implement `CodegenPlugin` (`claimDirectory` + `emitBotContributions`) and may only claim depth-2 or depth-3 directories under `src/routes/bot/commands/`. `conducord generate` enforces a 1:1 bijection between claims and contributions, rejects colliding import bindings, and writes manifests atomically.
+Custom codegen plugins are constructed with `defineCodegenPlugin` from `"conducord/config"`, which attaches the `CodegenPluginTypeId` Symbol brand checked when `conducord.config.ts` is loaded:
+
+```ts
+import { Option, Effect } from "effect";
+import { defineCodegenPlugin } from "conducord/config";
+
+export const myCodegenPlugin = () =>
+  defineCodegenPlugin({
+    name: "my-org/custom-tree",
+    claimDirectory: (_ctx) => Effect.succeed(Option.none()),
+    emitBotContributions: (_ctx) => Effect.succeed([]),
+  });
+```
+
+Plugins may only claim depth-2 or depth-3 directories under `src/routes/bot/commands/`. `conducord generate` enforces a 1:1 bijection between claims and contributions, rejects colliding import bindings, and writes manifests atomically.
 
 ## `conducord init`
 

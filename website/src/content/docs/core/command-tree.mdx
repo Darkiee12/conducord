@@ -337,3 +337,14 @@ onParamError: (error) =>
     ephemeral: true,
   })
 ```
+
+## Lifecycle & Boot-Time Precompilation
+
+`conducord/command-tree` splits work across four phases so the per-interaction hot path stays lean:
+
+| Phase | What runs |
+| --- | --- |
+| **TypeScript (`tsc`)** | Infers `parent` and `params` record types, enforces contravariant branch-to-leaf binding across `_branch.ts` files, and rejects modal-only params (`attachment`, `color`, `multiChoice`) or excess config keys at compile time. |
+| **Codegen (`conducord generate`)** | Walks `src/routes/bot/commands/` without executing user modules and emits static `compileCommandTreeBranch(...)` calls into `conducord.bot.gen.ts`. |
+| **Branch init (`compileCommandTreeBranch`)** | Runs **once** on startup (or Worker cold start). Precompiles flattened leaves, cascading menu trees (`SelectOption` `UiNode`s and folder placeholders), stateless 1–5 param modal `UiNode` trees, 6+ param wizard page slices with truncated titles/labels/descriptions, `fastPath` autocomplete choices, inline action choices, empty/search param autocomplete tables, slot names, and expected-value hints. |
+| **Per-interaction runtime** | Runs only genuinely dynamic per-request work: packing `custom_id` wire frames, filtering visibility guards for the caller, overlaying saved wizard draft fields/attachments onto precompiled wizard pages, and decoding user input. |
