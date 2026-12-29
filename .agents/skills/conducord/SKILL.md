@@ -18,6 +18,7 @@ Pass `--actor ai` (or set `CONDUCORD_ACTOR=ai`) on CLI commands for compact sing
    - `commands/<name>.tsx` -> `/<name>` (`Command.slash`, `name` optional—bound from filename; or top-level `Command.userMenu` / `Command.messageMenu`)
    - `commands/<group>/_group.ts` (`CommandGroup.meta`) + `commands/<group>/<sub>.tsx` (`Command.subcommand`) -> `/<group> <sub>`
    - `commands/<group>/<subgroup>/_group.ts` (`SubcommandGroup.meta`) + `commands/<group>/<subgroup>/<sub>.tsx` (`Command.subcommand`) -> `/<group> <subgroup> <sub>`
+   - Depth 4+ command trees (`commandTreeCodegen()` in `conducord.config.ts` via `defineConfig` from `"conducord/config"`): `commands/<group>/<branch>/_branch.ts` (`CommandTree.defineBranch`), optional nested `<subbranch>/_branch.ts` (`CommandTree.defineSubBranch`), and `<leaf>.tsx` (`branch.leaf(...)`) — compiled routes & modal actions fold automatically into `conducord.bot.gen.ts`.
    - Any command file under `commands/` may also export co-located `export const userMenu = Command.userMenu(...)` and/or `export const messageMenu = Command.messageMenu(...)`, which `conducord generate` lifts to top-level routes automatically.
    - `actions/<name>.tsx` -> `Action.button` / `Action.menuItem` / `Action.select` / `Action.modal`
    - `events/<name>.ts` -> `Event.make` (VPS Gateway only)
@@ -32,7 +33,7 @@ Pass `--actor ai` (or set `CONDUCORD_ACTOR=ai`) on CLI commands for compact sing
 
 ## 2. Hard Invariants
 
-- **Default exports (+ optional co-located menus)**: Every file under `src/routes/bot/` or `src/routes/api/` must `export default` its route definition (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.*`, `Event.make`, or RPC). Command files may also export named `userMenu` and/or `messageMenu`. Prefix helper files with `_` (except `_group.ts`/`.tsx` in `commands/`).
+- **Default exports (+ optional co-located menus)**: Every file under `src/routes/bot/` or `src/routes/api/` must `export default` its route definition (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `CommandGroup.meta`, `SubcommandGroup.meta`, `Action.*`, `Event.make`, or RPC). Command files may also export named `userMenu` and/or `messageMenu`. Prefix helper files with `_` (except `_group.ts`/`.tsx` and `_branch.ts`/`.tsx` in `commands/`).
 - **Never edit `*.gen.ts`**: Always run `conducord generate`.
 - **Zero `console.*`**: Use `Effect.logInfo`, `Effect.logWarn`, `Effect.logError`, or `Console.log` from `"effect"`.
 - **No HTML tags in TSX**: `jsxImportSource` is `"conducord/ui"`. Render only `conducord/ui` components or wrappers returning `UiChild`.
