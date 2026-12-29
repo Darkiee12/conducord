@@ -36,10 +36,22 @@ export class AnalyticsHmacSecret extends Context.Service<
   Redacted.Redacted<string>
 >()("conducord/AnalyticsHmacSecret") {}
 
+export interface AnalyticsHmacKeyRingConfig {
+  readonly activeVersion: string;
+  readonly keys: Readonly<Record<string, Redacted.Redacted<string>>>;
+}
+
+export class AnalyticsHmacKeyRing extends Context.Service<
+  AnalyticsHmacKeyRing,
+  AnalyticsHmacKeyRingConfig
+>()("conducord/AnalyticsHmacKeyRing") {}
+
 export type AnalyticsPrivacyMode = Data.TaggedEnum<{
   readonly Anonymous: {};
   readonly Hashed: {
     readonly hmacSecret: Redacted.Redacted<string>;
+    readonly keyRing?: AnalyticsHmacKeyRingConfig;
+    readonly keyVersion?: string;
     readonly includeDistinctId: boolean;
     readonly includeGuildId: boolean;
   };
@@ -51,7 +63,11 @@ export type AnalyticsPrivacyMode = Data.TaggedEnum<{
 
 export const AnalyticsPrivacyMode = Data.taggedEnum<AnalyticsPrivacyMode>();
 
-export type AnalyticsFilter = (envelope: AnalyticsEnvelope) => Option.Option<AnalyticsEnvelope>;
+export type AnalyticsFilter<FilterR = never> = (
+  envelope: AnalyticsEnvelope,
+) =>
+  | Option.Option<AnalyticsEnvelope>
+  | Effect.Effect<Option.Option<AnalyticsEnvelope>, never, FilterR>;
 
 export interface AnalyticsTrackOptions {
   readonly guildId?: Option.Option<GuildId>;
@@ -65,6 +81,7 @@ export interface AnalyticsService {
     options?: AnalyticsTrackOptions,
   ) => Effect.Effect<void>;
   readonly flush: Effect.Effect<void>;
+  readonly purgeSubject: (distinctId: string) => Effect.Effect<void>;
 }
 
 export class Analytics extends Context.Service<Analytics, AnalyticsService>()(
@@ -104,6 +121,16 @@ export class Analytics extends Context.Service<Analytics, AnalyticsService>()(
       }),
     ),
   );
+
+  static readonly purgeSubject = (distinctId: string): Effect.Effect<void> =>
+    Effect.serviceOption(Analytics).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (service) => service.purgeSubject(distinctId),
+        }),
+      ),
+    );
 }
 
 const ANALYTICS_REDACT_KEYS: HashSet.HashSet<string> = HashSet.union(
@@ -229,12 +256,40 @@ export const hmacSha256Hex = (
   );
 };
 
+const resolveKeyRingSecret = (
+  ring: AnalyticsHmacKeyRingConfig,
+): Effect.Effect<{
+  readonly secret: Option.Option<Redacted.Redacted<string>>;
+  readonly version: Option.Option<string>;
+}> => {
+  const version = ring.activeVersion;
+  const candidate = Object.hasOwn(ring.keys, version) ? ring.keys[version] : undefined;
+
+  if (candidate === undefined) {
+    return Effect.logWarning(
+      "Analytics HMAC keyRing activeVersion not found in keys; omitting Hashed identity",
+    ).pipe(
+      Effect.annotateLogs({ active_version: version }),
+      Effect.as({
+        secret: Option.none<Redacted.Redacted<string>>(),
+        version: Option.some(version),
+      }),
+    );
+  }
+
+  return Effect.succeed({
+    secret: Option.some(candidate),
+    version: Option.some(version),
+  });
+};
+
 export const resolveAnalyticsIdentity = (
   mode: AnalyticsPrivacyMode,
   userId: Option.Option<UserId>,
   guildId: Option.Option<GuildId>,
 ): Effect.Effect<AnalyticsIdentity> =>
   Effect.gen(function* () {
+    const keyRingOverride = yield* Effect.serviceOption(AnalyticsHmacKeyRing);
     const secretOverride = yield* Effect.serviceOption(AnalyticsHmacSecret);
 
     return yield* Match.value(mode).pipe(
@@ -249,19 +304,33 @@ export const resolveAnalyticsIdentity = (
       ),
       Match.tag("Hashed", (cfg) =>
         Effect.gen(function* () {
-          const activeSecret = Option.getOrElse(secretOverride, () => cfg.hmacSecret);
+          const activeRing = Option.isSome(keyRingOverride) ? keyRingOverride.value : cfg.keyRing;
+
+          const resolved =
+            activeRing !== undefined
+              ? yield* resolveKeyRingSecret(activeRing)
+              : {
+                  secret: Option.some(Option.getOrElse(secretOverride, () => cfg.hmacSecret)),
+                  version: Option.fromUndefinedOr(cfg.keyVersion),
+                };
 
           const distinctHash =
-            cfg.includeDistinctId && Option.isSome(userId)
-              ? yield* hmacSha256Hex(activeSecret, String(userId.value))
+            cfg.includeDistinctId && Option.isSome(userId) && Option.isSome(resolved.secret)
+              ? yield* hmacSha256Hex(resolved.secret.value, String(userId.value))
               : Option.none();
 
           const guildHash =
-            cfg.includeGuildId && Option.isSome(guildId)
-              ? yield* hmacSha256Hex(activeSecret, String(guildId.value))
+            cfg.includeGuildId && Option.isSome(guildId) && Option.isSome(resolved.secret)
+              ? yield* hmacSha256Hex(resolved.secret.value, String(guildId.value))
               : Option.none();
 
-          return AnalyticsIdentity.Hashed({ distinctHash, guildHash });
+          return Option.isSome(resolved.version)
+            ? AnalyticsIdentity.Hashed({
+                distinctHash,
+                guildHash,
+                keyVersion: resolved.version,
+              })
+            : AnalyticsIdentity.Hashed({ distinctHash, guildHash });
         }),
       ),
       Match.exhaustive,

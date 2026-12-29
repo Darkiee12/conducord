@@ -1,6 +1,8 @@
 import {
+  Context,
   DateTime,
   Effect,
+  Exit,
   Match,
   Option,
   Predicate,
@@ -11,12 +13,12 @@ import { interactionGuildId, interactionUser } from "effecord/model/interaction"
 import { Observability, type RateLimitTelemetryOutcome, TelemetryEvent } from "#observability";
 import { Guards } from "#bot/guards";
 import type { Invocation } from "#bot/invocation";
-import type { MiddlewareDefinition } from "#bot/middleware";
+import { Middleware, type MiddlewareDefinition, type MiddlewareStack } from "#bot/middleware";
 import type { GuardError } from "#errors";
 import { checkRateLimit, createHttpRateLimitMiddleware, formatRateLimitHeaders } from "./http.ts";
 import { RateLimitKey } from "./key.ts";
 import { RateLimitPolicyEvaluator } from "./policy.ts";
-import { RateLimitStore } from "./store.ts";
+import { RateLimitStore, type RateLimitStoreService } from "./store.ts";
 import {
   RateLimitDecision,
   RateLimitResult,
@@ -29,6 +31,20 @@ import {
 } from "./types.ts";
 
 const DEFAULT_DENIED_MESSAGE = "You are being rate limited.";
+
+interface ActiveRateLimitLease {
+  readonly key: string;
+  readonly leaseToken: string;
+  refunded: boolean;
+  reachedPostAck: boolean;
+}
+
+const ActiveRateLimitLeases = Context.Reference<ReadonlyMap<symbol, ActiveRateLimitLease>>(
+  "conducord/rate-limit/ActiveLeases",
+  {
+    defaultValue: () => new Map(),
+  },
+);
 
 const emitDiscordRateLimitTelemetry = (
   invocation: Invocation,
@@ -54,6 +70,8 @@ const emitDiscordRateLimitTelemetry = (
 
 const STORE_UNAVAILABLE_MESSAGE = "Rate limit service is temporarily unavailable.";
 
+export type RateLimitRefundPredicate = (exit: Exit.Exit<void, unknown>) => boolean;
+
 export interface RateLimitMiddlewareOptions<
   PolicyE = never,
   PolicyR = never,
@@ -71,16 +89,32 @@ export interface RateLimitMiddlewareOptions<
   readonly onStoreError?: StoreFailureMode;
   readonly keyPrefix?: string;
   readonly keyResolver?: (invocation: Invocation) => Option.Option<string>;
+  readonly refundOn?: RateLimitRefundPredicate;
 }
 
-export interface RateLimitGuardOptions<BypassE = never, BypassR = never> extends RateLimitPolicy {
+export type RateLimitGuardPolicyConfig<PolicyE = never, PolicyR = never> =
+  | (RateLimitPolicy & { readonly resolvePolicy?: undefined })
+  | {
+      readonly resolvePolicy: (
+        invocation: Invocation,
+      ) => Effect.Effect<RateLimitDecision, PolicyE, PolicyR>;
+      readonly window?: undefined;
+    };
+
+export type RateLimitGuardOptions<
+  PolicyE = never,
+  PolicyR = never,
+  BypassE = never,
+  BypassR = never,
+> = RateLimitGuardPolicyConfig<PolicyE, PolicyR> & {
   readonly name?: string;
   readonly bypass?: RateLimitBypassConfig<BypassE, BypassR>;
   readonly targets?: RateLimitTarget;
   readonly onStoreError?: StoreFailureMode;
   readonly keyPrefix?: string;
   readonly keyResolver?: (invocation: Invocation) => Option.Option<string>;
-}
+  readonly refundOn?: RateLimitRefundPredicate;
+};
 
 const normalizeRouteRule = (rule: RateLimitRouteRule): RateLimitDecision => {
   if (RateLimitDecision.$is("Bypass")(rule)) {
@@ -122,15 +156,36 @@ const formatDeniedMessage = (policy: RateLimitPolicy, context: RateLimitDeniedCo
   return Predicate.isString(policy.message) ? policy.message : policy.message(context);
 };
 
-const buildRateLimitMiddleware = <
-  PolicyE = never,
-  PolicyR = never,
-  BypassE = never,
-  BypassR = never,
->(
+const performRefund = (
+  store: RateLimitStoreService,
+  lease: ActiveRateLimitLease,
+): Effect.Effect<void> => {
+  lease.refunded = true;
+
+  if (store.refund === undefined) {
+    return Effect.logWarning(
+      "Rate limit refundOn configured, but RateLimitStore does not implement refund",
+    ).pipe(Effect.annotateLogs({ rate_limit_key: lease.key }));
+  }
+
+  return store.refund(lease.key, lease.leaseToken).pipe(
+    Effect.asVoid,
+    Effect.catchTag("RateLimitStoreError", (storeError) =>
+      Effect.logWarning("Rate limit refund failed", storeError.reason).pipe(
+        Effect.annotateLogs({
+          operation: storeError.operation,
+          rate_limit_key: storeError.key,
+        }),
+      ),
+    ),
+  );
+};
+
+const buildPreAckMiddleware = <PolicyE = never, PolicyR = never, BypassE = never, BypassR = never>(
   options: RateLimitMiddlewareOptions<PolicyE, PolicyR, BypassE, BypassR>,
   defaultTargets: RateLimitTarget,
   defaultKeyPrefix: string,
+  leaseId: symbol | undefined,
 ): MiddlewareDefinition<
   Invocation,
   never,
@@ -143,6 +198,7 @@ const buildRateLimitMiddleware = <
   const targets = options.targets ?? defaultTargets;
   const onStoreError = options.onStoreError ?? "fail-open";
   const keyPrefix = options.keyPrefix ?? defaultKeyPrefix;
+  let warnedMissingLeaseToken = false;
 
   return {
     kind: "Middleware",
@@ -242,10 +298,45 @@ const buildRateLimitMiddleware = <
         const result = consumeOutcome.value;
 
         return yield* RateLimitResult.$match(result, {
-          Allowed: () =>
-            emitDiscordRateLimitTelemetry(invocation, bucket, "allowed", Option.none()).pipe(
-              Effect.andThen(next),
-            ),
+          Allowed: (allowed) =>
+            Effect.gen(function* () {
+              yield* emitDiscordRateLimitTelemetry(invocation, bucket, "allowed", Option.none());
+
+              if (leaseId === undefined) {
+                return yield* next;
+              }
+
+              if (allowed.leaseToken === undefined) {
+                if (!warnedMissingLeaseToken) {
+                  warnedMissingLeaseToken = true;
+                  yield* Effect.logWarning(
+                    "Rate limit refundOn configured, but store did not return a leaseToken; enable enableRefunds on RateLimitStore",
+                  ).pipe(Effect.annotateLogs({ rate_limit_key: key }));
+                }
+
+                return yield* next;
+              }
+
+              const lease: ActiveRateLimitLease = {
+                key,
+                leaseToken: allowed.leaseToken,
+                refunded: false,
+                reachedPostAck: false,
+              };
+
+              const currentLeases = yield* Effect.service(ActiveRateLimitLeases);
+              const nextLeases = new Map(currentLeases);
+              nextLeases.set(leaseId, lease);
+
+              return yield* next.pipe(
+                Effect.provideService(ActiveRateLimitLeases, nextLeases),
+                Effect.onExit((exit) =>
+                  !lease.refunded && !lease.reachedPostAck && Exit.isFailure(exit)
+                    ? performRefund(store, lease)
+                    : Effect.void,
+                ),
+              );
+            }),
           Limited: (limited) => {
             const message = formatDeniedMessage(policy, {
               invocation,
@@ -274,25 +365,81 @@ const buildRateLimitMiddleware = <
   };
 };
 
-const createRouteGuard = <BypassE = never, BypassR = never>(
-  options: RateLimitGuardOptions<BypassE, BypassR>,
-): MiddlewareDefinition<
+const buildPostAckRefundMiddleware = (
+  middlewareName: string,
+  leaseId: symbol,
+  refundOn: RateLimitRefundPredicate,
+): MiddlewareDefinition<Invocation, never, never, RateLimitStore, "execute", "post-ack"> => ({
+  kind: "Middleware",
+  name: `${middlewareName}:refund`,
+  phase: "post-ack",
+  scope: "execute",
+  run: (_invocation, next) =>
+    Effect.gen(function* () {
+      const leases = yield* Effect.service(ActiveRateLimitLeases);
+      const lease = leases.get(leaseId);
+
+      if (lease === undefined) {
+        return yield* next;
+      }
+
+      lease.reachedPostAck = true;
+      const store = yield* RateLimitStore;
+
+      return yield* next.pipe(
+        Effect.onExit((exit) =>
+          !lease.refunded && refundOn(exit) ? performRefund(store, lease) : Effect.void,
+        ),
+      );
+    }),
+});
+
+const buildRefundingStack = <PolicyE = never, PolicyR = never, BypassE = never, BypassR = never>(
+  options: RateLimitMiddlewareOptions<PolicyE, PolicyR, BypassE, BypassR> & {
+    readonly refundOn: RateLimitRefundPredicate;
+  },
+  defaultTargets: RateLimitTarget,
+  defaultKeyPrefix: string,
+): MiddlewareStack<
   Invocation,
+  GuardError | PolicyE | BypassE,
+  RateLimitStore | PolicyR | BypassR,
   never,
-  GuardError | BypassE,
-  RateLimitStore | BypassR,
-  "execute",
-  "pre-ack"
+  never,
+  never,
+  RateLimitStore | PolicyR | BypassR,
+  never
 > => {
+  const middlewareName = options.name ?? "rate-limit";
+  const leaseId = Symbol("conducord/rate-limit/lease");
+  const preAck = buildPreAckMiddleware(options, defaultTargets, defaultKeyPrefix, leaseId);
+  const postAck = buildPostAckRefundMiddleware(middlewareName, leaseId, options.refundOn);
+
+  return Middleware.chain(preAck, postAck);
+};
+
+const toGuardMiddlewareOptions = <
+  PolicyE = never,
+  PolicyR = never,
+  BypassE = never,
+  BypassR = never,
+>(
+  options: RateLimitGuardOptions<PolicyE, PolicyR, BypassE, BypassR>,
+): RateLimitMiddlewareOptions<PolicyE, PolicyR, BypassE, BypassR> => {
   const middlewareOptions: Struct.Mutable<
-    RateLimitMiddlewareOptions<never, never, BypassE, BypassR>
+    RateLimitMiddlewareOptions<PolicyE, PolicyR, BypassE, BypassR>
   > = {
     name: options.name ?? "rate-limit:guard",
-    defaultPolicy: options,
     targets: options.targets ?? "all",
     onStoreError: options.onStoreError ?? "fail-open",
     keyPrefix: options.keyPrefix ?? RateLimitKey.ROUTE_PREFIX,
   };
+
+  if (options.resolvePolicy !== undefined) {
+    middlewareOptions.resolvePolicy = options.resolvePolicy;
+  } else {
+    middlewareOptions.defaultPolicy = options;
+  }
 
   if (options.bypass !== undefined) {
     middlewareOptions.bypass = options.bypass;
@@ -302,21 +449,168 @@ const createRouteGuard = <BypassE = never, BypassR = never>(
     middlewareOptions.keyResolver = options.keyResolver;
   }
 
-  return buildRateLimitMiddleware(middlewareOptions, "all", RateLimitKey.ROUTE_PREFIX);
+  if (options.refundOn !== undefined) {
+    middlewareOptions.refundOn = options.refundOn;
+  }
+
+  return middlewareOptions;
+};
+
+function createRouteGuard<PolicyE = never, PolicyR = never, BypassE = never, BypassR = never>(
+  options: RateLimitGuardOptions<PolicyE, PolicyR, BypassE, BypassR> & {
+    readonly refundOn: RateLimitRefundPredicate;
+  },
+): MiddlewareStack<
+  Invocation,
+  GuardError | PolicyE | BypassE,
+  RateLimitStore | PolicyR | BypassR,
+  never,
+  never,
+  never,
+  RateLimitStore | PolicyR | BypassR,
+  never
+>;
+function createRouteGuard<PolicyE = never, PolicyR = never, BypassE = never, BypassR = never>(
+  options: RateLimitGuardOptions<PolicyE, PolicyR, BypassE, BypassR> & {
+    readonly refundOn?: undefined;
+  },
+): MiddlewareDefinition<
+  Invocation,
+  never,
+  GuardError | PolicyE | BypassE,
+  RateLimitStore | PolicyR | BypassR,
+  "execute",
+  "pre-ack"
+>;
+function createRouteGuard<PolicyE = never, PolicyR = never, BypassE = never, BypassR = never>(
+  options: RateLimitGuardOptions<PolicyE, PolicyR, BypassE, BypassR>,
+):
+  | MiddlewareDefinition<
+      Invocation,
+      never,
+      GuardError | PolicyE | BypassE,
+      RateLimitStore | PolicyR | BypassR,
+      "execute",
+      "pre-ack"
+    >
+  | MiddlewareStack<
+      Invocation,
+      GuardError | PolicyE | BypassE,
+      RateLimitStore | PolicyR | BypassR,
+      never,
+      never,
+      never,
+      RateLimitStore | PolicyR | BypassR,
+      never
+    > {
+  const mwOptions = toGuardMiddlewareOptions(options);
+
+  if (options.refundOn !== undefined) {
+    return buildRefundingStack(
+      { ...mwOptions, refundOn: options.refundOn },
+      "all",
+      RateLimitKey.ROUTE_PREFIX,
+    );
+  }
+
+  return buildPreAckMiddleware(mwOptions, "all", RateLimitKey.ROUTE_PREFIX, undefined);
+}
+
+function createRateLimitMiddleware<
+  PolicyE = never,
+  PolicyR = never,
+  BypassE = never,
+  BypassR = never,
+>(
+  options: RateLimitMiddlewareOptions<PolicyE, PolicyR, BypassE, BypassR> & {
+    readonly refundOn: RateLimitRefundPredicate;
+  },
+): MiddlewareStack<
+  Invocation,
+  GuardError | PolicyE | BypassE,
+  RateLimitStore | PolicyR | BypassR,
+  never,
+  never,
+  never,
+  RateLimitStore | PolicyR | BypassR,
+  never
+>;
+function createRateLimitMiddleware<
+  PolicyE = never,
+  PolicyR = never,
+  BypassE = never,
+  BypassR = never,
+>(
+  options: RateLimitMiddlewareOptions<PolicyE, PolicyR, BypassE, BypassR> & {
+    readonly refundOn?: undefined;
+  },
+): MiddlewareDefinition<
+  Invocation,
+  never,
+  GuardError | PolicyE | BypassE,
+  RateLimitStore | PolicyR | BypassR,
+  "execute",
+  "pre-ack"
+>;
+function createRateLimitMiddleware<
+  PolicyE = never,
+  PolicyR = never,
+  BypassE = never,
+  BypassR = never,
+>(
+  options: RateLimitMiddlewareOptions<PolicyE, PolicyR, BypassE, BypassR>,
+):
+  | MiddlewareDefinition<
+      Invocation,
+      never,
+      GuardError | PolicyE | BypassE,
+      RateLimitStore | PolicyR | BypassR,
+      "execute",
+      "pre-ack"
+    >
+  | MiddlewareStack<
+      Invocation,
+      GuardError | PolicyE | BypassE,
+      RateLimitStore | PolicyR | BypassR,
+      never,
+      never,
+      never,
+      RateLimitStore | PolicyR | BypassR,
+      never
+    > {
+  if (options.refundOn !== undefined) {
+    return buildRefundingStack(
+      { ...options, refundOn: options.refundOn },
+      "commands",
+      RateLimitKey.DEFAULT_PREFIX,
+    );
+  }
+
+  return buildPreAckMiddleware(options, "commands", RateLimitKey.DEFAULT_PREFIX, undefined);
+}
+
+export const buildRateLimitPluginMiddlewares = <
+  PolicyE = never,
+  PolicyR = never,
+  BypassE = never,
+  BypassR = never,
+>(
+  options: RateLimitMiddlewareOptions<PolicyE, PolicyR, BypassE, BypassR>,
+) => {
+  if (options.refundOn !== undefined) {
+    return buildRefundingStack(
+      { ...options, refundOn: options.refundOn },
+      "commands",
+      RateLimitKey.DEFAULT_PREFIX,
+    ).middlewares;
+  }
+
+  return [buildPreAckMiddleware(options, "commands", RateLimitKey.DEFAULT_PREFIX, undefined)];
 };
 
 export const RateLimit = {
   guard: createRouteGuard,
-  middleware: <PolicyE = never, PolicyR = never, BypassE = never, BypassR = never>(
-    options: RateLimitMiddlewareOptions<PolicyE, PolicyR, BypassE, BypassR>,
-  ): MiddlewareDefinition<
-    Invocation,
-    never,
-    GuardError | PolicyE | BypassE,
-    RateLimitStore | PolicyR | BypassR,
-    "execute",
-    "pre-ack"
-  > => buildRateLimitMiddleware(options, "commands", RateLimitKey.DEFAULT_PREFIX),
+  middleware: createRateLimitMiddleware,
   check: checkRateLimit,
   headers: formatRateLimitHeaders,
   httpMiddleware: createHttpRateLimitMiddleware,

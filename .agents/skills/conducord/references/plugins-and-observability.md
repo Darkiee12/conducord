@@ -30,7 +30,8 @@ const updated = yield* guildConfigCache.mutate({ guildId, prefix: "?" });
 yield* guildConfigCache.invalidate(guildId);
 yield* Cache.invalidateTag(`guild:${guildId}`);
 ```
-- `failOpen: true` (default) falls back to `read` on store/decode errors; set `failOpen: false` to surface `CacheStoreError` / `CacheCodecError`.
+- `failOpen: true` (default) falls back to `read` on store/decode errors; set `failOpen: false` (or use `Cache.readStrict` / `Cache.readWriteStrict`) to surface `CacheStoreError` / `CacheCodecError`.
+- **Singleflight, SWR, `onDecodeError` & Circuit Breaker**: `Cache.read` / `Cache.readWrite` support `coalesce: true` (singleflight deduplication with tag/key cancellation on `invalidate`/`mutate`), `staleTtl` + `staleStrategy?: "swr" | "revalidate-on-stale"` + `serveStaleOnError?: (e) => boolean`, and `onDecodeError?: "evict-and-reload" | "fail" | ((e: CacheCodecError) => Effect<void>)`. Wrap any driver layer with `CacheDriver.withCircuitBreaker(driverLayer, { failureThreshold, cooldown, halfOpenMaxProbes? })` to fail fast during store outages.
 
 ## `conducord/rate-limit` (Edge-Safe)
 
@@ -65,6 +66,7 @@ const httpLimit = RateLimit.httpMiddleware({
 });
 ```
 - Low-level helpers: `RateLimit.check(key, { window, limit?, keyPrefix? })` returns `RateLimitResult`, `RateLimit.headers(result)` formats `X-RateLimit-*` / `Retry-After` headers, and `extractHttpClientKey(request, { trustProxy?, trustedProxyHops? })` extracts client IPs using `HttpProxyTrust` (`"none"` default uses `request.remoteAddress` only).
+- **Dynamic `resolvePolicy`, Refunds & `purgePrefix`**: `RateLimit.guard` accepts either a static policy or `resolvePolicy: (inv) => Effect<RateLimitDecision, E, R>`. Pass `refundOn: (exit) => boolean` on `RateLimitPlugin.make` or `RateLimit.middleware` / `RateLimit.guard` to refund leases on matching exits across both `Immediate` and `Defer*` two-phase lifecycles (auto-enables `enableRefunds: true` on the default memory store; for Redis pass `RateLimitStore.redis(client, { enableRefunds: true })` for Cluster-safe single-Hash Lua refunds). Use `store.purgePrefix?.(prefix)` to clear keys by prefix.
 
 ## `conducord/tasks` (Edge-Safe) & `conducord/tasks/bullmq` (Node/Bun)
 
@@ -177,7 +179,9 @@ const obsLayer = Observability.layer({
 - `Conducord.make` also accepts top-level `daemons` (merged with plugin daemons — no wrapper plugin needed for app-level background loops), `rpcGroup`, `rpcGroups`, `rawRoutes` (`HttpRouter.route("GET", "/path", HttpServerResponse.text(...))` from `conducord/http`), `ingressInterceptors`, and `onError` (auto-routes ephemeral initial reply vs `editReply` and accepts `<Message>...</Message>` or `Ui.make(<Message>...</Message>)` directly without `.pipe(Effect.orDie)`).
 - **Layer ordering**: `appLayer` must have `R = never` and runs *before* `DiscordRest` and `plugins`. If a service depends on `DiscordRest` or a plugin service (e.g. `CacheStore`), wrap it in a `Plugin.make({ name, layer })` placed in `plugins` (after any plugin it depends on).
 - `HttpEdge.fromApp(builtApp, { publicKey, interactionsPath?, rpcPath?, middleware?, requestLayer?, requestContext?, memoMap? })` (from `conducord/http`) mounts Discord interactions (`/interactions`), app/plugin RPC groups (`/api/rpc`), and `rawRoutes` on one shared `Layer.MemoMap`. `middleware` takes a **single** `HttpEdgeAppMiddleware` function (not an array).
-- `HttpEdge.httpFromApp(builtApp, { rpcPath?, middleware?, memoMap? })` serves app/plugin RPC groups and `rawRoutes` standalone without Discord interaction verification.
+- `HttpEdge.httpFromApp(builtApp, { rpcPath?, basePath?, middleware?, memoMap? })` serves app/plugin RPC groups and `rawRoutes` standalone without Discord interaction verification (stripping `basePath` on segment boundaries).
+- `HttpEdge.fromRuntime(builtApp, runtime, { rpcPath?, basePath?, middleware?, routerConfig? })` mounts app/plugin RPC groups and `rawRoutes` onto an existing `ManagedRuntime` without rebuilding `appLayer` or disposing `runtime` on `dispose()`.
+- `conducord/client/effect` (edge/browser-safe, zero `node:*` and zero `effecord`): `EffectClient.make<RpcContract>(options)`, `EffectClient.fromRequest`, `EffectClient.fromClient`, and `EffectClient.withOptions` return `Effect.Effect<Success, RpcClientFailure<Error>>` with automatic Fiber interruption -> `AbortSignal` cancellation.
 - `conducord/client` (zero Effect runtime):
   - `Client.make<RpcContract>({ url, fetch?, headers?, getTraceparent?, credentials?, timeoutMs? })` — pass the generated `RpcContract` from `conducord.api.gen.ts`, or map a manual `RpcGroup` via `{ [R in RpcGroup.Rpcs<typeof MyGroup> as R["_tag"]]: RpcContractEntry<R> }` (`RpcContractEntry` from `conducord/http`).
   - `Client.fromRequest<RpcContract>(request, options)` forwards `cookie`, `authorization`, and `traceparent` headers for SSR.
@@ -219,7 +223,9 @@ yield* Analytics.withNoAnalytics(Analytics.track(lfgPosted, { roomId: "r-2", slo
 ```
 - Place `AnalyticsPlugin.make(...)` first in `Conducord.make({ plugins })` so later plugins see `TelemetrySink`.
 - `AnalyticsFlushStrategy.Auto()` activates `Buffered` mode via a `BotRunner` boot daemon (draining queued events on shutdown) and stays in `PerRequest` mode on `WorkerHandler` (flushing via `result.followup` / `waitUntil` and `scheduled()`).
-- For `Hashed` privacy on Cloudflare Workers, override the HMAC secret per request via `AnalyticsHmacSecret` in `requestLayer`.
+- For `Hashed` privacy on Cloudflare Workers, override the HMAC secret per request via `AnalyticsHmacSecret`, or rotate versioned keys via `keyRing` / `keyVersion` on `AnalyticsPrivacyMode.Hashed` and the `AnalyticsHmacKeyRing` service (emitting `keyVersion` on `AnalyticsIdentity.Hashed`).
+- `AnalyticsPlugin.make({ filter })` accepts sync `Option<AnalyticsEnvelope>` or effectful `Effect<Option<AnalyticsEnvelope>, never, FilterR>` (capturing `FilterR` in `layerR`).
+- **Subject Erasure (DSAR)**: Call `Analytics.purgeSubject(distinctId)` to purge matching envelopes across drivers implementing `purgeSubject` (`AnalyticsDrivers.memory()`, `AnalyticsDrivers.callback({ onPurgeSubject })`, and `AnalyticsDrivers.fanOut`).
 - In custom `AnalyticsDrivers.callback` handlers, decode custom events safely with `AnalyticsEvent.decodeOption(lfgPosted, envelope)`.
 
 ## `conducord/activity` (Browser / SSR-Safe, Zero Zod)

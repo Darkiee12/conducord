@@ -41,6 +41,7 @@ export type RateLimitResult = Data.TaggedEnum<{
     readonly limit: number;
     readonly remaining: number;
     readonly resetAtMs: number;
+    readonly leaseToken?: string;
   };
   readonly Limited: {
     readonly limit: number;

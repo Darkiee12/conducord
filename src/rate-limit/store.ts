@@ -17,6 +17,10 @@ const DEFAULT_MAX_CAPACITY = 10_000;
 
 const DEFAULT_REDIS_KEY_PREFIX = "conducord:rl";
 
+const REDIS_SCAN_COUNT = 200;
+const REDIS_DELETE_BATCH_SIZE = 100;
+const REDIS_DELETE_CONCURRENCY = 8;
+
 const REDIS_FIXED_WINDOW_CONSUME_LUA =
   "local count = redis.call('INCR', KEYS[1])\n" +
   "if count == 1 then\n" +
@@ -30,9 +34,69 @@ const REDIS_FIXED_WINDOW_CONSUME_LUA =
   "end\n" +
   "return {count, ttl}";
 
+const REDIS_HASH_CONSUME_LUA =
+  "local limit = tonumber(ARGV[2])\n" +
+  "local count = tonumber(redis.call('HGET', KEYS[1], 'c') or '0')\n" +
+  "local ttl = redis.call('PTTL', KEYS[1])\n" +
+  "if count >= limit then\n" +
+  "  if ttl == -1 then\n" +
+  "    redis.call('PEXPIRE', KEYS[1], ARGV[1])\n" +
+  "    ttl = tonumber(ARGV[1])\n" +
+  "  end\n" +
+  "  return {0, count, ttl}\n" +
+  "end\n" +
+  "local next = redis.call('HINCRBY', KEYS[1], 'c', 1)\n" +
+  "redis.call('HSET', KEYS[1], 't:' .. ARGV[3], '1')\n" +
+  "if ttl <= 0 then\n" +
+  "  redis.call('PEXPIRE', KEYS[1], ARGV[1])\n" +
+  "  ttl = tonumber(ARGV[1])\n" +
+  "end\n" +
+  "return {1, next, ttl}";
+
+const REDIS_HASH_REFUND_LUA =
+  "local removed = redis.call('HDEL', KEYS[1], 't:' .. ARGV[1])\n" +
+  "if removed == 0 then\n" +
+  "  return 0\n" +
+  "end\n" +
+  "local next = redis.call('HINCRBY', KEYS[1], 'c', -1)\n" +
+  "if next < 0 then\n" +
+  "  redis.call('HSET', KEYS[1], 'c', 0)\n" +
+  "end\n" +
+  "return 1";
+
+const REDIS_HASH_PEEK_LUA =
+  "local raw = redis.call('HGET', KEYS[1], 'c')\n" +
+  "if not raw then\n" +
+  "  return {0, -2}\n" +
+  "end\n" +
+  "local ttl = redis.call('PTTL', KEYS[1])\n" +
+  "return {tonumber(raw), ttl}";
+
+let leaseSequence = 0;
+
+const mintLeaseToken = (): string => {
+  leaseSequence = (leaseSequence + 1) % 1_679_616;
+  const bytes = new Uint8Array(6);
+  globalThis.crypto.getRandomValues(bytes);
+  let rand = "";
+
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i];
+
+    if (b !== undefined) {
+      rand += b.toString(36).padStart(2, "0");
+    }
+  }
+
+  return `${leaseSequence.toString(36)}-${rand}`;
+};
+
+const escapeRedisGlob = (value: string): string => value.replace(/[\\*?[\]]/g, "\\$&");
+
 export interface MemoryRateLimitStoreOptions {
   readonly maxCapacity?: number;
   readonly sweepInterval?: Duration.Input;
+  readonly enableRefunds?: boolean;
 }
 
 export type RedisRateLimitReply = string | number | boolean | null | void;
@@ -50,10 +114,17 @@ export interface RedisRateLimitClient {
     numKeys: number,
     ...args: ReadonlyArray<string>
   ) => Promise<RedisRateLimitEvalReply>;
+  readonly scan?: (
+    cursor: string,
+    match: string,
+    count?: number,
+  ) => Promise<readonly [nextCursor: string, keys: ReadonlyArray<string>]>;
+  readonly unlink?: (...keys: ReadonlyArray<string>) => Promise<RedisRateLimitReply>;
 }
 
 export interface RedisRateLimitStoreOptions {
   readonly keyPrefix?: string;
+  readonly enableRefunds?: boolean;
 }
 
 export interface RateLimitStoreService {
@@ -67,11 +138,17 @@ export interface RateLimitStoreService {
     limit: number,
   ) => Effect.Effect<RateLimitResult, RateLimitStoreError>;
   readonly reset: (key: string) => Effect.Effect<void, RateLimitStoreError>;
+  readonly refund?: (
+    key: string,
+    leaseToken: string,
+  ) => Effect.Effect<boolean, RateLimitStoreError>;
+  readonly purgePrefix?: (prefix: string) => Effect.Effect<number, RateLimitStoreError>;
 }
 
 interface FixedWindowEntry {
   count: number;
   resetAtMs: number;
+  tokens?: Set<string>;
 }
 
 const normalizeCapacity = (maxCapacity: number | undefined): number => {
@@ -180,6 +257,24 @@ const parseEvalConsumeReply = (
   return Option.some([countOption.value, ttlOption.value]);
 };
 
+const parseHashConsumeReply = (
+  reply: RedisRateLimitEvalReply,
+): Option.Option<readonly [allowed: number, count: number, ttlMs: number]> => {
+  if (!isRedisReplyArray(reply)) {
+    return Option.none();
+  }
+
+  const allowedOption = Option.flatMap(Arr.get(reply, 0), parseNumericReply);
+  const countOption = Option.flatMap(Arr.get(reply, 1), parseNumericReply);
+  const ttlOption = Option.flatMap(Arr.get(reply, 2), parseNumericReply);
+
+  if (Option.isNone(allowedOption) || Option.isNone(countOption) || Option.isNone(ttlOption)) {
+    return Option.none();
+  }
+
+  return Option.some([allowedOption.value, countOption.value, ttlOption.value]);
+};
+
 const runRedis = <A>(
   operation: RateLimitStoreOperation,
   key: string,
@@ -201,7 +296,10 @@ const buildRedisStore = (
 ): Effect.Effect<RateLimitStoreService> =>
   Effect.sync(() => {
     const keyPrefix = options?.keyPrefix ?? DEFAULT_REDIS_KEY_PREFIX;
+    const enableRefunds = options?.enableRefunds === true;
     const evalFnOption = Option.fromUndefinedOr(client.eval);
+    const scanFnOption = Option.fromUndefinedOr(client.scan);
+    const unlinkFnOption = Option.fromUndefinedOr(client.unlink);
 
     const consume = (
       key: string,
@@ -231,6 +329,61 @@ const buildRedisStore = (
         }
 
         const fullKey = formatRedisKey(keyPrefix, key);
+
+        if (enableRefunds) {
+          if (Option.isNone(evalFnOption)) {
+            return yield* new RateLimitStoreError({
+              operation: "consume",
+              key,
+              reason: "Redis client must implement eval when enableRefunds is true.",
+            });
+          }
+
+          const evalFn = evalFnOption.value;
+          const leaseToken = mintLeaseToken();
+
+          const reply = yield* runRedis("consume", key, () =>
+            evalFn.call(
+              client,
+              REDIS_HASH_CONSUME_LUA,
+              1,
+              fullKey,
+              String(normalizedWindowMs),
+              String(limit),
+              leaseToken,
+            ),
+          );
+
+          const parsed = parseHashConsumeReply(reply);
+
+          if (Option.isNone(parsed)) {
+            return yield* new RateLimitStoreError({
+              operation: "consume",
+              key,
+              reason: "Unexpected Redis EVAL reply; expected [allowed, count, ttlMs] tuple.",
+            });
+          }
+
+          const [allowedFlag, count, rawTtl] = parsed.value;
+          const ttlMs = rawTtl >= 0 ? rawTtl : normalizedWindowMs;
+          const resetAtMs = now + ttlMs;
+
+          if (allowedFlag === 0) {
+            return RateLimitResult.Limited({
+              limit,
+              remaining: 0,
+              retryAfterMs: Math.max(1, ttlMs),
+              resetAtMs,
+            });
+          }
+
+          return RateLimitResult.Allowed({
+            limit,
+            remaining: Math.max(0, limit - count),
+            resetAtMs,
+            leaseToken,
+          });
+        }
 
         let count: number;
         let ttlMs: number;
@@ -326,6 +479,61 @@ const buildRedisStore = (
         }
 
         const fullKey = formatRedisKey(keyPrefix, key);
+
+        if (enableRefunds) {
+          if (Option.isNone(evalFnOption)) {
+            return yield* new RateLimitStoreError({
+              operation: "peek",
+              key,
+              reason: "Redis client must implement eval when enableRefunds is true.",
+            });
+          }
+
+          const evalFn = evalFnOption.value;
+
+          const reply = yield* runRedis("peek", key, () =>
+            evalFn.call(client, REDIS_HASH_PEEK_LUA, 1, fullKey),
+          );
+
+          const parsed = parseEvalConsumeReply(reply);
+
+          if (Option.isNone(parsed)) {
+            return yield* new RateLimitStoreError({
+              operation: "peek",
+              key,
+              reason: "Unexpected Redis EVAL reply; expected [count, ttlMs] tuple.",
+            });
+          }
+
+          const [count, rawTtl] = parsed.value;
+
+          if (!Number.isFinite(count) || count <= 0 || rawTtl === -2 || rawTtl === 0) {
+            return RateLimitResult.Allowed({
+              limit,
+              remaining: limit,
+              resetAtMs: now,
+            });
+          }
+
+          const ttlMs = rawTtl > 0 ? rawTtl : 0;
+          const resetAtMs = now + ttlMs;
+
+          if (count >= limit) {
+            return RateLimitResult.Limited({
+              limit,
+              remaining: 0,
+              retryAfterMs: Math.max(1, ttlMs),
+              resetAtMs,
+            });
+          }
+
+          return RateLimitResult.Allowed({
+            limit,
+            remaining: limit - count,
+            resetAtMs,
+          });
+        }
+
         const rawValue = yield* runRedis("peek", key, () => client.get(fullKey));
         const rawValueOption = Option.fromNullishOr(rawValue);
 
@@ -381,10 +589,115 @@ const buildRedisStore = (
     const reset = (key: string): Effect.Effect<void, RateLimitStoreError> =>
       runRedis("reset", key, () => client.del(formatRedisKey(keyPrefix, key))).pipe(Effect.asVoid);
 
+    const refund = (key: string, leaseToken: string): Effect.Effect<boolean, RateLimitStoreError> =>
+      Effect.gen(function* () {
+        if (!enableRefunds) {
+          return yield* new RateLimitStoreError({
+            operation: "refund",
+            key,
+            reason: "Refunds are not enabled on this RedisRateLimitStore.",
+          });
+        }
+
+        if (Option.isNone(evalFnOption)) {
+          return yield* new RateLimitStoreError({
+            operation: "refund",
+            key,
+            reason: "Redis client must implement eval when enableRefunds is true.",
+          });
+        }
+
+        const evalFn = evalFnOption.value;
+        const fullKey = formatRedisKey(keyPrefix, key);
+
+        const reply = yield* runRedis("refund", key, () =>
+          evalFn.call(client, REDIS_HASH_REFUND_LUA, 1, fullKey, leaseToken),
+        );
+
+        const numeric = isRedisReplyArray(reply) ? Option.none() : parseNumericReply(reply);
+
+        return Option.isSome(numeric) && numeric.value === 1;
+      });
+
+    const purgePrefix = (prefix: string): Effect.Effect<number, RateLimitStoreError> =>
+      Effect.gen(function* () {
+        if (Option.isNone(scanFnOption)) {
+          return yield* new RateLimitStoreError({
+            operation: "purgePrefix",
+            key: prefix,
+            reason: "Redis client does not implement scan.",
+          });
+        }
+
+        if (keyPrefix.length === 0 && prefix.length === 0) {
+          return yield* new RateLimitStoreError({
+            operation: "purgePrefix",
+            key: prefix,
+            reason: "Refusing to purgePrefix with empty prefix when keyPrefix is empty.",
+          });
+        }
+
+        const scanFn = scanFnOption.value;
+        const fullPrefix = formatRedisKey(keyPrefix, prefix);
+        const matchPattern = `${escapeRedisGlob(fullPrefix)}*`;
+
+        let cursor = "0";
+        const seenCursors = new Set<string>();
+        const keysToDelete: Array<string> = [];
+
+        while (true) {
+          const currentCursor = cursor;
+
+          const [nextCursor, keys] = yield* runRedis("purgePrefix", prefix, () =>
+            scanFn.call(client, currentCursor, matchPattern, REDIS_SCAN_COUNT),
+          );
+
+          for (let i = 0; i < keys.length; i += 1) {
+            const k = keys[i];
+
+            if (k !== undefined) {
+              keysToDelete.push(k);
+            }
+          }
+
+          if (nextCursor === "0" || seenCursors.has(nextCursor)) {
+            break;
+          }
+
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+        }
+
+        if (keysToDelete.length === 0) {
+          return 0;
+        }
+
+        const uniqueKeys = Array.from(new Set(keysToDelete));
+
+        if (Option.isSome(unlinkFnOption)) {
+          const unlinkFn = unlinkFnOption.value;
+
+          for (let i = 0; i < uniqueKeys.length; i += REDIS_DELETE_BATCH_SIZE) {
+            const batch = uniqueKeys.slice(i, i + REDIS_DELETE_BATCH_SIZE);
+            yield* runRedis("purgePrefix", prefix, () => unlinkFn.call(client, ...batch));
+          }
+        } else {
+          yield* Effect.forEach(
+            uniqueKeys,
+            (k) => runRedis("purgePrefix", prefix, () => client.del(k)),
+            { concurrency: REDIS_DELETE_CONCURRENCY, discard: true },
+          );
+        }
+
+        return uniqueKeys.length;
+      });
+
     return {
       consume,
       peek,
       reset,
+      refund,
+      purgePrefix,
     };
   });
 
@@ -393,6 +706,7 @@ const buildMemoryStore = (
 ): Effect.Effect<RateLimitStoreService, never, Scope.Scope> =>
   Effect.gen(function* () {
     const maxCapacity = normalizeCapacity(options?.maxCapacity);
+    const enableRefunds = options?.enableRefunds === true;
     const entries = new Map<string, FixedWindowEntry>();
 
     const sweep = Effect.map(Clock.currentTimeMillis, (now) => {
@@ -455,6 +769,23 @@ const buildMemoryStore = (
           const nextCount = existing.value.count + 1;
           existing.value.count = nextCount;
 
+          if (enableRefunds) {
+            const leaseToken = mintLeaseToken();
+
+            if (existing.value.tokens === undefined) {
+              existing.value.tokens = new Set([leaseToken]);
+            } else {
+              existing.value.tokens.add(leaseToken);
+            }
+
+            return RateLimitResult.Allowed({
+              limit,
+              remaining: limit - nextCount,
+              resetAtMs: existing.value.resetAtMs,
+              leaseToken,
+            });
+          }
+
           return RateLimitResult.Allowed({
             limit,
             remaining: limit - nextCount,
@@ -463,20 +794,38 @@ const buildMemoryStore = (
         }
 
         const resetAtMs = now + windowMs;
+        const leaseToken = enableRefunds ? mintLeaseToken() : undefined;
 
         if (Option.isSome(existing)) {
           existing.value.count = 1;
           existing.value.resetAtMs = resetAtMs;
+
+          if (leaseToken !== undefined) {
+            existing.value.tokens = new Set([leaseToken]);
+          } else {
+            delete existing.value.tokens;
+          }
         } else {
-          entries.set(key, {
-            count: 1,
-            resetAtMs,
-          });
+          const newEntry: FixedWindowEntry =
+            leaseToken !== undefined
+              ? { count: 1, resetAtMs, tokens: new Set([leaseToken]) }
+              : { count: 1, resetAtMs };
+
+          entries.set(key, newEntry);
 
           if (entries.size > maxCapacity) {
             sweepExpiredInPlace(entries, now);
             evictOldestBatchInPlace(entries, maxCapacity, key);
           }
+        }
+
+        if (leaseToken !== undefined) {
+          return RateLimitResult.Allowed({
+            limit,
+            remaining: Math.max(0, limit - 1),
+            resetAtMs,
+            leaseToken,
+          });
         }
 
         return RateLimitResult.Allowed({
@@ -537,10 +886,43 @@ const buildMemoryStore = (
         entries.delete(key);
       });
 
+    const refund = (key: string, leaseToken: string): Effect.Effect<boolean> =>
+      Effect.map(Clock.currentTimeMillis, (now) => {
+        const existing = entries.get(key);
+
+        if (existing === undefined || existing.resetAtMs <= now) {
+          return false;
+        }
+
+        if (existing.tokens === undefined || !existing.tokens.delete(leaseToken)) {
+          return false;
+        }
+
+        existing.count = Math.max(0, existing.count - 1);
+
+        return true;
+      });
+
+    const purgePrefix = (prefix: string): Effect.Effect<number> =>
+      Effect.sync(() => {
+        let deleted = 0;
+
+        for (const key of entries.keys()) {
+          if (key.startsWith(prefix)) {
+            entries.delete(key);
+            deleted += 1;
+          }
+        }
+
+        return deleted;
+      });
+
     return {
       consume,
       peek,
       reset,
+      refund,
+      purgePrefix,
     };
   });
 

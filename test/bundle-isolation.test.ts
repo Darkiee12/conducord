@@ -14,6 +14,14 @@ describe("bundle isolation guardrails", () => {
     expect(source).not.toMatch(/from\s+["']effecord/);
   });
 
+  it("keeps conducord/client/effect free of node:* and effecord imports", async () => {
+    const effectClientPath = join(DIST_DIR, "client", "effect.js");
+    const source = await readFile(effectClientPath, "utf8");
+
+    expect(source).not.toMatch(/from\s+["']node:/);
+    expect(source).not.toMatch(/from\s+["']effecord/);
+  });
+
   it("keeps conducord/lint free of effecord imports", async () => {
     const lintDir = join(DIST_DIR, "lint");
     const files = (await readdir(lintDir)).filter((name) => name.endsWith(".js"));

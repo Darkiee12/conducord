@@ -22,7 +22,9 @@ export {
 export {
   RateLimit,
   type RateLimitGuardOptions,
+  type RateLimitGuardPolicyConfig,
   type RateLimitMiddlewareOptions,
+  type RateLimitRefundPredicate,
 } from "./middleware.ts";
 
 export {

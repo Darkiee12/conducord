@@ -1,7 +1,18 @@
-import { Cause, Context, Data, type DateTime, Effect, Layer, Option, Schema } from "effect";
+import {
+  Cause,
+  Context,
+  Data,
+  type DateTime,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Schema,
+  type Struct,
+} from "effect";
 import type { AnalyticsEnvelope } from "#analytics/events";
 
-export const AnalyticsDriverOperation = Schema.Literals(["flush", "shutdown"]);
+export const AnalyticsDriverOperation = Schema.Literals(["flush", "shutdown", "purgeSubject"]);
 
 export type AnalyticsDriverOperation = typeof AnalyticsDriverOperation.Type;
 
@@ -23,6 +34,7 @@ export interface AnalyticsDriverService {
   readonly name: string;
   readonly flush: (batch: AnalyticsBatch) => Effect.Effect<void, AnalyticsDriverError>;
   readonly shutdown?: Effect.Effect<void, AnalyticsDriverError>;
+  readonly purgeSubject?: (distinctId: string) => Effect.Effect<void, AnalyticsDriverError>;
 }
 
 export class AnalyticsDriver extends Context.Service<AnalyticsDriver, AnalyticsDriverService>()(
@@ -90,6 +102,20 @@ const causeToDriverError = <E>(
   });
 };
 
+const matchesSubject = (envelope: AnalyticsEnvelope, distinctId: string): boolean => {
+  const { identity } = envelope;
+
+  if (Predicate.isTagged(identity, "Hashed")) {
+    return Option.isSome(identity.distinctHash) && identity.distinctHash.value === distinctId;
+  }
+
+  if (Predicate.isTagged(identity, "Raw")) {
+    return Option.isSome(identity.userId) && String(identity.userId.value) === distinctId;
+  }
+
+  return false;
+};
+
 export const AnalyticsDrivers = {
   noop: (): Layer.Layer<AnalyticsDriver> =>
     Layer.succeed(AnalyticsDriver, {
@@ -139,6 +165,41 @@ export const AnalyticsDrivers = {
             events.push(ev);
           }
         }),
+      purgeSubject: (distinctId) =>
+        Effect.sync(() => {
+          let writeIdx = 0;
+
+          for (let i = 0; i < events.length; i += 1) {
+            const ev = events[i];
+
+            if (ev !== undefined && !matchesSubject(ev, distinctId)) {
+              events[writeIdx] = ev;
+              writeIdx += 1;
+            }
+          }
+
+          events.length = writeIdx;
+
+          let batchWriteIdx = 0;
+
+          for (let i = 0; i < batches.length; i += 1) {
+            const batch = batches[i];
+
+            if (batch === undefined) {
+              continue;
+            }
+
+            const remaining = batch.events.filter((ev) => !matchesSubject(ev, distinctId));
+
+            if (remaining.length > 0) {
+              batches[batchWriteIdx] =
+                remaining.length === batch.events.length ? batch : { ...batch, events: remaining };
+              batchWriteIdx += 1;
+            }
+          }
+
+          batches.length = batchWriteIdx;
+        }),
     });
 
     return { layer, store };
@@ -148,6 +209,7 @@ export const AnalyticsDrivers = {
     readonly name?: string;
     readonly onFlush: (batch: AnalyticsBatch) => Effect.Effect<void, E, R>;
     readonly onShutdown?: Effect.Effect<void, E, R>;
+    readonly onPurgeSubject?: (distinctId: string) => Effect.Effect<void, E, R>;
   }): Layer.Layer<AnalyticsDriver, never, R> => {
     const driverName = options.name ?? "callback";
 
@@ -164,25 +226,43 @@ export const AnalyticsDrivers = {
             ),
           );
 
-        if (options.onShutdown === undefined) {
-          return {
-            name: driverName,
-            flush,
-          };
-        }
+        const shutdown =
+          options.onShutdown !== undefined
+            ? options.onShutdown.pipe(
+                Effect.provide(ctx),
+                Effect.catchCause((cause) =>
+                  Effect.fail(causeToDriverError(driverName, "shutdown", cause)),
+                ),
+              )
+            : undefined;
 
-        const shutdownEffect = options.onShutdown.pipe(
-          Effect.provide(ctx),
-          Effect.catchCause((cause) =>
-            Effect.fail(causeToDriverError(driverName, "shutdown", cause)),
-          ),
-        );
+        const onPurgeSubject = options.onPurgeSubject;
 
-        return {
+        const purgeSubject =
+          onPurgeSubject !== undefined
+            ? (distinctId: string): Effect.Effect<void, AnalyticsDriverError> =>
+                onPurgeSubject(distinctId).pipe(
+                  Effect.provide(ctx),
+                  Effect.catchCause((cause) =>
+                    Effect.fail(causeToDriverError(driverName, "purgeSubject", cause)),
+                  ),
+                )
+            : undefined;
+
+        const service: Struct.Mutable<AnalyticsDriverService> = {
           name: driverName,
           flush,
-          shutdown: shutdownEffect,
         };
+
+        if (shutdown !== undefined) {
+          service.shutdown = shutdown;
+        }
+
+        if (purgeSubject !== undefined) {
+          service.purgeSubject = purgeSubject;
+        }
+
+        return service;
       }),
     );
   },
@@ -235,6 +315,24 @@ export const AnalyticsDrivers = {
                 : Effect.void,
             { concurrency: "unbounded", discard: true },
           ),
+          purgeSubject: (distinctId) =>
+            Effect.forEach(
+              resolvedDrivers,
+              (driver) =>
+                driver.purgeSubject !== undefined
+                  ? driver.purgeSubject(distinctId).pipe(
+                      Effect.catch((err) =>
+                        Effect.logWarning("Analytics fanOut driver purgeSubject failed").pipe(
+                          Effect.annotateLogs({
+                            driver: driver.name,
+                            reason: err.reason,
+                          }),
+                        ),
+                      ),
+                    )
+                  : Effect.void,
+              { concurrency: "unbounded", discard: true },
+            ),
         };
       }),
     );

@@ -174,3 +174,9 @@ if (RateLimitResult.$is("Limited")(result)) {
 | `onStoreError` | `"fail-open"` \| `"fail-closed"` | Defaults to `"fail-open"` so store hiccups do not lock out users. |
 | `resolvePolicy` | `(invocation) => Effect<RateLimitDecision, E, R>` | Dynamic policy resolution per interaction. |
 | `bypass` | `{ permissions?, roleIds?, userIds?, predicate? }` | Skips rate limiting for matching users/roles/permissions. |
+
+## Dynamic Route Guards, Refunds & Prefix Purging
+
+- `RateLimit.guard` accepts either a static policy or `resolvePolicy: (invocation) => Effect<RateLimitDecision, E, R>`.
+- Pass `refundOn: (exit) => boolean` (for example `Exit.isFailure`) on `RateLimitPlugin.make`, `RateLimit.middleware`, or `RateLimit.guard` to refund a consumed token when a handler fails across both `Immediate` and `Defer*` two-phase lifecycles. `RateLimitPlugin.make` auto-enables `enableRefunds: true` on the default memory store; for Redis, pass `RateLimitStore.redis(client, { enableRefunds: true })` (Cluster-safe single-Hash Lua).
+- Call `store.purgePrefix?.(prefix)` to clear keys by prefix in memory or via Redis `SCAN` + `UNLINK`/`DEL`.

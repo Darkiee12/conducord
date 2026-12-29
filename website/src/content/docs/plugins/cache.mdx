@@ -120,3 +120,31 @@ yield* Cache.invalidateTags([`guild:${guildId}`, "global:stats"]);
 ## Fail-Open vs Strict Mode
 
 `Cache.read` and `Cache.readWrite` are fail-open by default: `CacheStoreError` and decode mismatches log warnings and fall back to `read(input)` so a Redis outage never breaks your bot. Use `Cache.readStrict` or `Cache.readWriteStrict` when you want `CacheStoreError` and `CacheCodecError` surfaced in the Effect error channel.
+
+## Singleflight, SWR & Stale-on-Error
+
+Enable request coalescing, stale-while-revalidate, decode-error handling, and circuit breaking directly on your cache definitions and drivers:
+
+```ts
+import { Duration } from "effect";
+import { Cache, CacheDriver } from "conducord/cache";
+
+const resilientDriver = CacheDriver.withCircuitBreaker(CacheDriver.redis(redisClient), {
+  failureThreshold: 5,
+  cooldown: Duration.seconds(30),
+  halfOpenMaxProbes: 1,
+});
+
+const profileCache = Cache.read({
+  name: "profile",
+  key: (id: string) => id,
+  schema: ProfileSchema,
+  ttl: Duration.minutes(5),
+  staleTtl: Duration.minutes(15),
+  staleStrategy: "swr", // or "revalidate-on-stale"
+  coalesce: true,
+  serveStaleOnError: (err) => err._tag === "UpstreamTimeoutError",
+  onDecodeError: "evict-and-reload", // or "fail" | (err) => Effect<void>
+  read: fetchProfile,
+});
+```

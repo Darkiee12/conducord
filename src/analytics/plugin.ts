@@ -65,12 +65,12 @@ export type AnalyticsFlushStrategy = Data.TaggedEnum<{
 
 export const AnalyticsFlushStrategy = Data.taggedEnum<AnalyticsFlushStrategy>();
 
-export interface AnalyticsPluginOptions<DriverR = never, ErrR = never> {
+export interface AnalyticsPluginOptions<DriverR = never, ErrR = never, FilterR = never> {
   readonly driver: Layer.Layer<AnalyticsDriver, never, DriverR>;
   readonly capture?: ReadonlyArray<AnalyticsInvocationKind>;
   readonly privacy?: AnalyticsPrivacyMode;
   readonly flush?: AnalyticsFlushStrategy;
-  readonly filter?: AnalyticsFilter;
+  readonly filter?: AnalyticsFilter<FilterR>;
   readonly shutdownTimeoutMs?: number;
   readonly onDriverError?: (error: AnalyticsDriverError) => Effect.Effect<void, never, ErrR>;
 }
@@ -111,7 +111,6 @@ interface ResolvedPluginConfig {
   readonly buffered: BufferedConfig;
   readonly perRequestTimeoutMs: number;
   readonly shutdownTimeoutMs: number;
-  readonly filter: Option.Option<AnalyticsFilter>;
 }
 
 interface RuntimeSinkState {
@@ -127,6 +126,9 @@ interface SinkRuntime {
   readonly baseDriver: AnalyticsDriverService;
   readonly flushSemaphore: Semaphore.Semaphore;
   readonly reportError: (error: AnalyticsDriverError) => Effect.Effect<void>;
+  readonly applyFilter: (
+    envelope: AnalyticsEnvelope,
+  ) => Effect.Effect<Option.Option<AnalyticsEnvelope>>;
 }
 
 const resolveBufferedConfig = (strategy: AnalyticsFlushStrategy): BufferedConfig => {
@@ -267,6 +269,20 @@ const makeDriverErrorReporter =
           }),
         );
 
+const makeEnvelopeFilter =
+  <FilterR>(filter: AnalyticsFilter<FilterR> | undefined, filterCtx: Context.Context<FilterR>) =>
+  (envelope: AnalyticsEnvelope): Effect.Effect<Option.Option<AnalyticsEnvelope>> => {
+    if (filter === undefined) {
+      return Effect.succeedSome(envelope);
+    }
+
+    const result = filter(envelope);
+
+    return Effect.isEffect(result)
+      ? result.pipe(Effect.provide(filterCtx))
+      : Effect.succeed(result);
+  };
+
 const flushBatchWithDriver = (
   driver: AnalyticsDriverService,
   events: ReadonlyArray<AnalyticsEnvelope>,
@@ -343,13 +359,13 @@ const readCurrentRunMetadata: Effect.Effect<AnalyticsMetadata> = Effect.serviceO
 );
 
 const buildEnvelope = (
-  config: ResolvedPluginConfig,
+  runtime: SinkRuntime,
   event: TelemetryEvent,
 ): Effect.Effect<Option.Option<AnalyticsEnvelope>> =>
   Effect.gen(function* () {
     const disabled = yield* Effect.service(AnalyticsDisabled);
 
-    if (disabled || !shouldCaptureEvent(config.captureSet, event)) {
+    if (disabled || !shouldCaptureEvent(runtime.config.captureSet, event)) {
       return Option.none();
     }
 
@@ -357,7 +373,11 @@ const buildEnvelope = (
 
     const ids = resolveEventIds(event);
 
-    const identity = yield* resolveAnalyticsIdentity(config.privacyMode, ids.userId, ids.guildId);
+    const identity = yield* resolveAnalyticsIdentity(
+      runtime.config.privacyMode,
+      ids.userId,
+      ids.guildId,
+    );
 
     const traceId = yield* currentTraceId;
 
@@ -367,14 +387,10 @@ const buildEnvelope = (
       identity,
       traceId,
       metadata: sanitizeAnalyticsMetadata(runMeta),
-      event: redactEventIds(config.privacyMode, event),
+      event: redactEventIds(runtime.config.privacyMode, event),
     };
 
-    if (Option.isNone(config.filter)) {
-      return Option.some(rawEnvelope);
-    }
-
-    return config.filter.value(rawEnvelope);
+    return yield* runtime.applyFilter(rawEnvelope);
   });
 
 const enqueueEnvelope = (runtime: SinkRuntime, envelope: AnalyticsEnvelope): Effect.Effect<void> =>
@@ -418,7 +434,7 @@ const flushBufferRef = (
 const makeTelemetrySinkService = (runtime: SinkRuntime): TelemetrySinkService => ({
   emit: (event) =>
     Effect.gen(function* () {
-      const maybeEnvelope = yield* buildEnvelope(runtime.config, event);
+      const maybeEnvelope = yield* buildEnvelope(runtime, event);
 
       if (Option.isNone(maybeEnvelope)) {
         return;
@@ -520,18 +536,30 @@ const makeAnalyticsService = (
       yield* flushBufferRef(runtime, maybeBuffer.value);
     }
   }),
+
+  purgeSubject: (distinctId) =>
+    Effect.gen(function* () {
+      const driver = yield* resolveActiveDriver(runtime.baseDriver);
+
+      if (driver.purgeSubject === undefined) {
+        return;
+      }
+
+      yield* driver.purgeSubject(distinctId).pipe(Effect.catch(runtime.reportError));
+    }),
 });
 
-const makePluginLayer = <DriverR, ErrR>(
-  options: AnalyticsPluginOptions<DriverR, ErrR>,
+const makePluginLayer = <DriverR, ErrR, FilterR>(
+  options: AnalyticsPluginOptions<DriverR, ErrR, FilterR>,
   config: ResolvedPluginConfig,
   state: RuntimeSinkState,
-): Layer.Layer<Analytics | TelemetrySink, never, DriverR | ErrR> =>
+): Layer.Layer<Analytics | TelemetrySink, never, DriverR | ErrR | FilterR> =>
   Layer.effectContext(
     Effect.gen(function* () {
       const baseDriverCtx = yield* Layer.build(options.driver);
       const baseDriver = Context.get(baseDriverCtx, AnalyticsDriver);
       const errCtx = yield* Effect.context<ErrR>();
+      const filterCtx = yield* Effect.context<FilterR>();
 
       const queue =
         config.buffered.dropStrategy === "drop-oldest"
@@ -545,6 +573,7 @@ const makePluginLayer = <DriverR, ErrR>(
         baseDriver,
         flushSemaphore: Semaphore.makeUnsafe(1),
         reportError: makeDriverErrorReporter(options.onDriverError, errCtx),
+        applyFilter: makeEnvelopeFilter(options.filter, filterCtx),
       };
 
       state.activeFlushQueue = Option.some(flushQueuedBatch(runtime));
@@ -595,8 +624,8 @@ const makeFlusherDaemon = (
   }),
 });
 
-const make = <DriverR = never, ErrR = never>(
-  options: AnalyticsPluginOptions<DriverR, ErrR>,
+const make = <DriverR = never, ErrR = never, FilterR = never>(
+  options: AnalyticsPluginOptions<DriverR, ErrR, FilterR>,
 ): PluginDefinition<
   "conducord/analytics",
   {
@@ -605,7 +634,7 @@ const make = <DriverR = never, ErrR = never>(
     readonly routeAckR: never;
     readonly routeAutoR: never;
     readonly layerE: never;
-    readonly layerR: DriverR | ErrR;
+    readonly layerR: DriverR | ErrR | FilterR;
     readonly mwE: never;
     readonly mwR: never;
     readonly mwProvides: never;
@@ -628,7 +657,6 @@ const make = <DriverR = never, ErrR = never>(
     buffered,
     perRequestTimeoutMs: resolvePerRequestTimeoutMs(flushStrategy),
     shutdownTimeoutMs: options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS,
-    filter: Option.fromUndefinedOr(options.filter),
   };
 
   const state: RuntimeSinkState = {

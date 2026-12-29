@@ -1,7 +1,7 @@
 import type { Layer } from "effect";
 import { Plugin, type PluginDefinition } from "#bot/plugin";
 import type { GuardError } from "#errors";
-import { RateLimit, type RateLimitMiddlewareOptions } from "./middleware.ts";
+import { buildRateLimitPluginMiddlewares, type RateLimitMiddlewareOptions } from "./middleware.ts";
 import { RateLimitStore } from "./store.ts";
 
 export const DEFAULT_RATE_LIMIT_PLUGIN_NAME = "conducord:rate-limit";
@@ -102,18 +102,19 @@ export const RateLimitPlugin = {
     const name = options.name ?? DEFAULT_RATE_LIMIT_PLUGIN_NAME;
 
     const layer: Layer.Layer<RateLimitStore, StoreE, StoreR> =
-      options.store ?? RateLimitStore.memory();
+      options.store ??
+      RateLimitStore.memory(options.refundOn !== undefined ? { enableRefunds: true } : undefined);
 
     const basePlugin = Plugin.make({
       name,
       layer,
     });
 
-    const middleware = RateLimit.middleware(options);
+    const middleware = buildRateLimitPluginMiddlewares(options);
 
     return {
       ...basePlugin,
-      middleware: [middleware],
+      middleware,
     };
   },
 
@@ -146,11 +147,11 @@ export const RateLimitPlugin = {
       name,
     });
 
-    const middleware = RateLimit.middleware(options);
+    const middleware = buildRateLimitPluginMiddlewares(options);
 
     return {
       ...basePlugin,
-      middleware: [middleware],
+      middleware,
     };
   },
 } as const;

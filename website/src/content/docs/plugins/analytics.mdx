@@ -146,4 +146,9 @@ Inside a custom driver, decode custom event envelopes safely with `AnalyticsEven
 
 ## Filtering Events
 
-Pass `filter: (envelope) => Option.Option<AnalyticsEnvelope>` to `AnalyticsPlugin.make` to drop or transform envelopes before they are enqueued or flushed. Return `Option.none()` to drop an envelope or `Option.some(envelope)` to keep it.
+Pass `filter: (envelope) => Option.Option<AnalyticsEnvelope> | Effect.Effect<Option.Option<AnalyticsEnvelope>, never, FilterR>` to `AnalyticsPlugin.make` to drop or transform envelopes synchronously or with Effect services (`FilterR` is captured in the plugin's `layerR`). Return `Option.none()` to drop an envelope or `Option.some(envelope)` to keep it.
+
+## HMAC Key Rotation & Subject Erasure
+
+- **Versioned HMAC Key Ring**: Pass `keyRing: { activeVersion, keys }` (or `keyVersion`) on `AnalyticsPrivacyMode.Hashed`, or provide `AnalyticsHmacKeyRing` in your app/request layer to rotate secrets cleanly while tagging `AnalyticsIdentity.Hashed.keyVersion`.
+- **Subject Erasure (DSAR)**: Call `Analytics.purgeSubject(distinctId)` to remove matching envelopes across drivers implementing `purgeSubject` (`AnalyticsDrivers.memory()`, `AnalyticsDrivers.callback({ onPurgeSubject })`, and `AnalyticsDrivers.fanOut`).

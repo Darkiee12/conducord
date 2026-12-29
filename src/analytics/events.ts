@@ -57,6 +57,7 @@ export type AnalyticsIdentity = Data.TaggedEnum<{
   readonly Hashed: {
     readonly distinctHash: Option.Option<string>;
     readonly guildHash: Option.Option<string>;
+    readonly keyVersion?: Option.Option<string>;
   };
   readonly Raw: {
     readonly userId: Option.Option<UserId>;
