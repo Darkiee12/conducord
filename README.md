@@ -352,7 +352,7 @@ conducord sync --app ./src/app.ts --global
 
 ## Architecture & Development
 
-See [`docs/designs/v0.1.0-architecture.md`](./docs/designs/v0.1.0-architecture.md), [`docs/designs/v0.2.0-architecture.md`](./docs/designs/v0.2.0-architecture.md), [`docs/designs/v0.3.0-architecture.md`](./docs/designs/v0.3.0-architecture.md), [`docs/designs/v0.4.0-architecture.md`](./docs/designs/v0.4.0-architecture.md), [`docs/designs/v0.5.0-architecture.md`](./docs/designs/v0.5.0-architecture.md), [`docs/designs/analytics-plugin.md`](./docs/designs/analytics-plugin.md), [`docs/designs/v0.5.1-dx-and-testing.md`](./docs/designs/v0.5.1-dx-and-testing.md), [`docs/designs/v0.6.0-activity-ipc.md`](./docs/designs/v0.6.0-activity-ipc.md), [`docs/designs/v0.7.0-command-tree-architecture.md`](./docs/designs/v0.7.0-command-tree-architecture.md), [`docs/designs/v0.7.0-tier2-dx-and-runtime-ergonomics-rfc.md`](./docs/designs/v0.7.0-tier2-dx-and-runtime-ergonomics-rfc.md), and [`docs/designs/v0.7.0-treegen-plugins-and-command-tree-dx.md`](./docs/designs/v0.7.0-treegen-plugins-and-command-tree-dx.md) for the full design specifications.
+See [`docs/designs/v0.7.0-command-tree-architecture.md`](./docs/designs/v0.7.0-command-tree-architecture.md), [`docs/designs/v0.7.0-treegen-plugins-and-command-tree-dx.md`](./docs/designs/v0.7.0-treegen-plugins-and-command-tree-dx.md), and [`docs/designs/v0.7.0-tier2-dx-and-runtime-ergonomics-rfc.md`](./docs/designs/v0.7.0-tier2-dx-and-runtime-ergonomics-rfc.md) for the current `v0.7.0` design specifications, and [`docs/designs/archive/`](./docs/designs/archive/) for historical `v0.1.0`–`v0.6.0` architecture records.
 
 ```bash
 bun run validate
