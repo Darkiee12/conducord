@@ -76,14 +76,14 @@ const PLUGIN_DIST_PATH = resolve(process.cwd(), "dist/lint/index.js");
 const RECOMMENDED_DIST_PATH = resolve(process.cwd(), "dist/lint/recommended.json");
 const CLI_BIN_PATH = resolve(process.cwd(), "src/cli/bin.ts");
 
-const lintTsFixture = (source: string) =>
+const lintTsFixture = (source: string, filename = "fixture.ts") =>
   Effect.runPromise(
     Effect.acquireUseRelease(
       Effect.promise(() => mkdtemp(join(tmpdir(), "conducord-bot-lint-"))),
       (dir) =>
         Effect.gen(function* () {
           const configPath = join(dir, "oxlint.json");
-          const fixturePath = join(dir, "fixture.ts");
+          const fixturePath = join(dir, filename);
 
           yield* Effect.promise(() =>
             writeFile(
@@ -440,11 +440,10 @@ describe("v0.7.1 Redis client adapters (fromNodeRedis & fromBunRedis)", () => {
 });
 
 describe("v0.7.1 conducord/lint bot/handler lifecycle rules", () => {
-  it("flags AckPolicy/responder mismatches and passes valid static and dynamic policies", async () => {
+  it("flags string-literal AckPolicy/responder mismatches, silent Immediate handlers, and passes valid static/dynamic policies", async () => {
     const invalid = await lintTsFixture(`
 import { Effect } from "effect";
 import {
-  AckPolicy,
   Action,
   Command,
   DeferredResponder,
@@ -455,7 +454,7 @@ import {
 export const badCmdDeferUpdate = Command.slash({
   name: "bad",
   description: "bad",
-  ackPolicy: AckPolicy.DeferUpdate(),
+  ackPolicy: "DeferUpdate",
   handler: () => Effect.void,
 });
 
@@ -472,7 +471,7 @@ export const badImmediateDeferred = Command.slash({
 export const badCmdUpdate = Command.slash({
   name: "upd",
   description: "upd",
-  ackPolicy: AckPolicy.Immediate(),
+  ackPolicy: "Immediate",
   handler: () =>
     Effect.gen(function* () {
       const r = yield* UpdateResponder;
@@ -482,10 +481,19 @@ export const badCmdUpdate = Command.slash({
 
 export const badDeferInitial = Action.button({
   id: "btn",
-  ackPolicy: AckPolicy.Defer(),
+  ackPolicy: "Defer",
   handler: () =>
     Effect.gen(function* () {
-      yield* InitialResponder;
+      const r = yield* InitialResponder;
+      return r;
+    }),
+});
+
+export const badBtnDefaultUpdate = Action.button({
+  id: "btn-def",
+  handler: () =>
+    Effect.gen(function* () {
+      const r = yield* UpdateResponder;
       return r;
     }),
 });
@@ -499,16 +507,34 @@ export const badModalDefaultInitial = Action.modal({
       return r;
     }),
 });
+
+export const badSilentVoid = Command.slash({
+  name: "silent-void",
+  description: "silent",
+  ackPolicy: "Immediate",
+  handler: () => Effect.void,
+});
+
+export const badSilentGen = Command.slash({
+  name: "silent-gen",
+  description: "silent",
+  handler: () =>
+    Effect.gen(function* () {
+      return undefined;
+    }),
+});
 `);
 
     const badCodes = invalid.diagnostics.map((d) => d.code);
 
     expect(invalid.exitCode).toBe(1);
-    expect(badCodes.filter((c) => c === "conducord(valid-ack-policy-responder)").length).toBe(5);
+    expect(badCodes.filter((c) => c === "conducord(valid-ack-policy-responder)").length).toBe(8);
 
     const valid = await lintTsFixture(`
 import { Effect } from "effect";
 import * as C from "conducord";
+
+declare const replyHelper: () => Effect.Effect<void>;
 
 export const goodImm = C.Command.slash({
   name: "ok",
@@ -520,10 +546,20 @@ export const goodImm = C.Command.slash({
     }),
 });
 
+export const goodDelegatingImm = C.Command.slash({
+  name: "delegate",
+  description: "delegate",
+  ackPolicy: "Immediate",
+  handler: () =>
+    Effect.gen(function* () {
+      yield* replyHelper();
+    }),
+});
+
 export const goodDefer = C.Command.slash({
   name: "def",
   description: "def",
-  ackPolicy: C.AckPolicy.DeferEphemeral(),
+  ackPolicy: "DeferEphemeral",
   handler: () =>
     Effect.gen(function* () {
       const r = yield* C.DeferredResponder;
@@ -531,8 +567,18 @@ export const goodDefer = C.Command.slash({
     }),
 });
 
-export const goodBtnUpdate = C.Action.button({
-  id: "ok-btn",
+export const goodBtnDefaultDeferred = C.Action.button({
+  id: "ok-btn-def",
+  handler: () =>
+    Effect.gen(function* () {
+      const r = yield* C.DeferredResponder;
+      return r;
+    }),
+});
+
+export const goodBtnImmediateUpdate = C.Action.button({
+  id: "ok-btn-imm",
+  ackPolicy: "Immediate",
   handler: () =>
     Effect.gen(function* () {
       const r = yield* C.UpdateResponder;
@@ -543,7 +589,7 @@ export const goodBtnUpdate = C.Action.button({
 export const goodDynamic = C.Command.slash({
   name: "dyn",
   description: "dyn",
-  ackPolicy: () => Effect.succeed(C.AckPolicy.Defer()),
+  ackPolicy: () => Effect.succeed("Defer" as const),
   handler: () =>
     Effect.gen(function* () {
       const r = yield* C.InitialResponder;
@@ -556,7 +602,7 @@ export const goodDynamic = C.Command.slash({
     expect(valid.diagnostics).toEqual([]);
   });
 
-  it("flags invalid Action.link calls and pre-ack/autocomplete middleware responder access", async () => {
+  it("flags invalid or manual Action.link calls and pre-ack/autocomplete middleware responder access", async () => {
     const invalid = await lintTsFixture(`
 import { Effect } from "effect";
 import { Action, DeferredResponder, InitialResponder, Middleware } from "conducord";
@@ -565,13 +611,14 @@ export const badArity = Action.link("actions/confirm");
 export const badEmptyPath = Action.link("", "abc123");
 export const badColonKey = Action.link("actions/confirm", "bad:key");
 export const badLongKey = Action.link("actions/confirm", "${"a".repeat(101)}");
+export const badManualCall = Action.link("actions/confirm", "abc123");
 
 export const badPreAckMw = Middleware.make({
   name: "pre",
   phase: "pre-ack",
   run: (next) =>
     Effect.gen(function* () {
-      const r = yield* InitialResponder;
+      yield* InitialResponder;
       return yield* next;
     }),
 });
@@ -581,7 +628,7 @@ export const badAllScopeMw = Middleware.make({
   scope: "all",
   run: (next) =>
     Effect.gen(function* () {
-      const r = yield* DeferredResponder;
+      yield* DeferredResponder;
       return yield* next;
     }),
 });
@@ -590,14 +637,24 @@ export const badAllScopeMw = Middleware.make({
     const codes = invalid.diagnostics.map((d) => d.code);
 
     expect(invalid.exitCode).toBe(1);
-    expect(codes.filter((c) => c === "conducord(valid-action-link)").length).toBe(4);
+    expect(codes.filter((c) => c === "conducord(valid-action-link)").length).toBe(5);
     expect(codes.filter((c) => c === "conducord(valid-middleware-responder)").length).toBe(2);
 
-    const valid = await lintTsFixture(`
-import { Effect } from "effect";
-import { Action, InitialResponder, Middleware } from "conducord";
+    const validGen = await lintTsFixture(
+      `
+import { Action } from "conducord";
 
 export const goodLink = Action.link("actions/confirm", "abc123");
+`,
+      "conducord.actions.gen.ts",
+    );
+
+    expect(validGen.exitCode).toBe(0);
+    expect(validGen.diagnostics).toEqual([]);
+
+    const validMw = await lintTsFixture(`
+import { Effect } from "effect";
+import { InitialResponder, Middleware } from "conducord";
 
 export const goodPostAckMw = Middleware.make({
   name: "post",
@@ -611,7 +668,7 @@ export const goodPostAckMw = Middleware.make({
 });
 `);
 
-    expect(valid.exitCode).toBe(0);
-    expect(valid.diagnostics).toEqual([]);
+    expect(validMw.exitCode).toBe(0);
+    expect(validMw.diagnostics).toEqual([]);
   });
 });

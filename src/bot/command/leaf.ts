@@ -62,7 +62,8 @@ import {
   type AckPolicyConfig,
   type AckPolicyResolver,
   type AllResponders,
-  type ResponderRequirementsFor,
+  type CommandAckPolicy,
+  type CommandResponderRequirementsFor,
 } from "#bot/primitives";
 import {
   buildRouteMetaMap,
@@ -162,7 +163,7 @@ type SlashCommandOptions<
   Name extends string | undefined,
   Desc extends string,
   Opts extends CommandOptionsSchema,
-  Policy extends AckPolicy,
+  Policy extends CommandAckPolicy,
   AckE,
   AckR,
   MwE,
@@ -193,7 +194,7 @@ type SubcommandOptions<
   Name extends string | undefined,
   Desc extends string,
   Opts extends CommandOptionsSchema,
-  Policy extends AckPolicy,
+  Policy extends CommandAckPolicy,
   AckE,
   AckR,
   MwE,
@@ -222,7 +223,7 @@ type SubcommandOptions<
 
 type UserMenuOptions<
   Name extends string,
-  Policy extends AckPolicy,
+  Policy extends CommandAckPolicy,
   AckE,
   AckR,
   MwE,
@@ -244,7 +245,7 @@ type UserMenuOptions<
 
 type MessageMenuOptions<
   Name extends string,
-  Policy extends AckPolicy,
+  Policy extends CommandAckPolicy,
   AckE,
   AckR,
   MwE,
@@ -622,7 +623,7 @@ function makeSlashCommand<
   const Name extends string | undefined = undefined,
   const Desc extends string = string,
   Opts extends CommandOptionsSchema = EmptyCommandOptions,
-  Policy extends AckPolicy = "Immediate",
+  Policy extends CommandAckPolicy = "Immediate",
   AckE = never,
   AckR = never,
   MwE = unknown,
@@ -659,7 +660,7 @@ function makeSlashCommand<
   E | AckE | AutocompleteMapError<AutoMap> | MiddlewareInputError<Mws>,
   | Exclude<
       Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-      ResponderRequirementsFor<Policy>
+      CommandResponderRequirementsFor<Policy>
     >
   | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
@@ -696,7 +697,7 @@ function makeSubcommand<
   const Name extends string | undefined = undefined,
   const Desc extends string = string,
   Opts extends CommandOptionsSchema = EmptyCommandOptions,
-  Policy extends AckPolicy = "Immediate",
+  Policy extends CommandAckPolicy = "Immediate",
   AckE = never,
   AckR = never,
   MwE = unknown,
@@ -733,7 +734,7 @@ function makeSubcommand<
   E | AckE | AutocompleteMapError<AutoMap> | MiddlewareInputError<Mws>,
   | Exclude<
       Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-      ResponderRequirementsFor<Policy>
+      CommandResponderRequirementsFor<Policy>
     >
   | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
@@ -768,7 +769,7 @@ function makeSubcommand<
 
 function makeUserMenuCommand<
   const Name extends string,
-  Policy extends AckPolicy = "Immediate",
+  Policy extends CommandAckPolicy = "Immediate",
   AckE = never,
   AckR = never,
   MwE = unknown,
@@ -783,7 +784,7 @@ function makeUserMenuCommand<
   E | AckE | MiddlewareInputError<Mws>,
   | Exclude<
       Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-      ResponderRequirementsFor<Policy>
+      CommandResponderRequirementsFor<Policy>
     >
   | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
@@ -804,7 +805,7 @@ function makeUserMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, E, 
 
 function makeMessageMenuCommand<
   const Name extends string,
-  Policy extends AckPolicy = "Immediate",
+  Policy extends CommandAckPolicy = "Immediate",
   AckE = never,
   AckR = never,
   MwE = unknown,
@@ -819,7 +820,7 @@ function makeMessageMenuCommand<
   E | AckE | MiddlewareInputError<Mws>,
   | Exclude<
       Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-      ResponderRequirementsFor<Policy>
+      CommandResponderRequirementsFor<Policy>
     >
   | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,

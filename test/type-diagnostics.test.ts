@@ -2,7 +2,15 @@ import { describe, expect, it } from "bun:test";
 import { Context, Effect, Layer } from "effect";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { Conducord, Guards, Middleware, Plugin } from "../src/index.ts";
+import {
+  Action,
+  Command,
+  Conducord,
+  Guards,
+  Middleware,
+  Plugin,
+  UpdateResponder,
+} from "../src/index.ts";
 import { CloudflareEnv, HttpEdge } from "../src/http/index.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -113,7 +121,8 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
       "invalid-option-name.ts",
       `
       import { Effect } from "effect";
-      import { Command, CommandOption } from ${JSON.stringify(SRC_INDEX)};
+      import { Action,
+  Command, CommandOption } from ${JSON.stringify(SRC_INDEX)};
 
       export const cmd = Command.slash({
         name: "search",
@@ -156,7 +165,8 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
       "invalid-mw-pre-ack-responder.ts",
       `
       import { Effect } from "effect";
-      import { InitialResponder, Middleware, type AckPolicyViolationError } from ${JSON.stringify(SRC_INDEX)};
+      import { InitialResponder,
+  UpdateResponder, Middleware, type AckPolicyViolationError } from ${JSON.stringify(SRC_INDEX)};
 
       export const mw = Middleware.make<never, AckPolicyViolationError, InitialResponder>({
         name: "bad-pre-ack",
@@ -986,5 +996,51 @@ describe("Track 3 & v0.5.0-rc compile-time diagnostics", () => {
     });
 
     expect(app).toBeDefined();
+  });
+
+  it("rejects DeferUpdate and UpdateResponder on Command.slash and invalid Action.link args at compile time", () => {
+    const verify = () => {
+      Command.slash({
+        name: "bad-defer-update",
+        description: "reject DeferUpdate",
+        // @ts-expect-error DeferUpdate is not a valid CommandAckPolicy
+        ackPolicy: "DeferUpdate",
+        handler: () => Effect.void,
+      });
+
+      const cmdWithUpdate = Command.slash({
+        name: "bad-update-responder",
+        description: "reject UpdateResponder on slash",
+        ackPolicy: "Immediate",
+        handler: () =>
+          Effect.gen(function* () {
+            const responder = yield* UpdateResponder;
+            yield* responder.update({ content: "nope" });
+          }),
+      });
+
+      // @ts-expect-error UpdateResponder is not stripped from Command.slash R
+      const appWithUpdate = Conducord.make({ routes: [cmdWithUpdate] });
+
+      const sampleButton = Action.button({
+        id: "confirm",
+        handler: () => Effect.void,
+      });
+
+      const validLink = Action.link<typeof sampleButton>("actions/confirm", "abc123");
+      const validId = validLink();
+
+      const invalidTarget = Action.link<{ readonly notAnAction: true }>(
+        "actions/confirm",
+        "abc123",
+      );
+
+      // @ts-expect-error non-ActionRouteDefinition T produces ConducordTypeError instead of callable
+      invalidTarget();
+
+      return [appWithUpdate, validId];
+    };
+
+    expect(verify).toBeDefined();
   });
 });

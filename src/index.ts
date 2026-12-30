@@ -260,6 +260,8 @@ export {
   type AckPolicyConfig,
   type AckPolicyResolver,
   type AnyBotRoute,
+  type CommandAckPolicy,
+  type CommandResponderRequirementsFor,
   type ResponderRequirementsFor,
 } from "#bot/primitives";
 

@@ -221,6 +221,14 @@ const extractStaticAckPolicy = (
   tracker: BotImportTracker,
   rawExpr: ESTree.Expression,
 ): Option.Option<StaticAckPolicy> => {
+  const staticStr = extractStaticString(rawExpr);
+
+  if (Option.isSome(staticStr)) {
+    const literalPolicy = STATIC_ACK_POLICIES.get(staticStr.value);
+
+    return literalPolicy !== undefined ? Option.some(literalPolicy) : Option.none();
+  }
+
   const expr = unwrapExpression(rawExpr);
 
   if (expr.type !== "CallExpression" || expr.callee.type === "Super") {
@@ -343,6 +351,134 @@ const collectResponderReferences = (
   return found;
 };
 
+const containsYieldExpression = (root: ESTree.Node): boolean => {
+  let found = false;
+
+  const visit = (node: ESTree.Node): void => {
+    if (found) {
+      return;
+    }
+
+    if (node.type === "YieldExpression") {
+      found = true;
+
+      return;
+    }
+
+    for (const child of collectChildAstNodes(node)) {
+      visit(child);
+    }
+  };
+
+  visit(root);
+
+  return found;
+};
+
+const isEffectVoidOrSucceed = (rawExpr: ESTree.Expression): boolean => {
+  const expr = unwrapExpression(rawExpr);
+
+  if (
+    expr.type === "MemberExpression" &&
+    !expr.computed &&
+    expr.object.type === "Identifier" &&
+    expr.object.name === "Effect" &&
+    expr.property.type === "Identifier" &&
+    expr.property.name === "void"
+  ) {
+    return true;
+  }
+
+  if (
+    expr.type === "CallExpression" &&
+    expr.callee.type === "MemberExpression" &&
+    !expr.callee.computed &&
+    expr.callee.object.type === "Identifier" &&
+    expr.callee.object.name === "Effect" &&
+    expr.callee.property.type === "Identifier" &&
+    expr.callee.property.name === "succeed"
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
+const isSilentEffectGen = (rawExpr: ESTree.Expression): boolean => {
+  const expr = unwrapExpression(rawExpr);
+
+  if (
+    expr.type !== "CallExpression" ||
+    expr.callee.type !== "MemberExpression" ||
+    expr.callee.computed ||
+    expr.callee.object.type !== "Identifier" ||
+    expr.callee.object.name !== "Effect" ||
+    expr.callee.property.type !== "Identifier" ||
+    expr.callee.property.name !== "gen"
+  ) {
+    return false;
+  }
+
+  const genArg = expr.arguments[0];
+
+  if (
+    genArg === undefined ||
+    genArg.type === "SpreadElement" ||
+    genArg.type !== "FunctionExpression" ||
+    !genArg.generator ||
+    genArg.body === null
+  ) {
+    return false;
+  }
+
+  return !containsYieldExpression(genArg.body);
+};
+
+const isProvablySilentEffect = (rawExpr: ESTree.Expression): boolean =>
+  isEffectVoidOrSucceed(rawExpr) || isSilentEffectGen(rawExpr);
+
+const isProvablySilentHandler = (rawExpr: ESTree.Expression): boolean => {
+  const expr = unwrapExpression(rawExpr);
+
+  if (expr.type === "ArrowFunctionExpression") {
+    if (expr.body.type !== "BlockStatement") {
+      return isProvablySilentEffect(expr.body);
+    }
+
+    const stmts = expr.body.body;
+
+    if (stmts.length === 1) {
+      const only = stmts[0];
+
+      if (only !== undefined && only.type === "ReturnStatement" && only.argument !== null) {
+        return isProvablySilentEffect(only.argument);
+      }
+    }
+
+    return false;
+  }
+
+  if (expr.type === "FunctionExpression") {
+    if (expr.body === null) {
+      return false;
+    }
+
+    const stmts = expr.body.body;
+
+    if (stmts.length === 1) {
+      const only = stmts[0];
+
+      if (only !== undefined && only.type === "ReturnStatement" && only.argument !== null) {
+        return isProvablySilentEffect(only.argument);
+      }
+    }
+
+    return false;
+  }
+
+  return false;
+};
+
 const formatAckPolicyMismatch = (
   policy: StaticAckPolicy,
   isCommand: boolean,
@@ -351,7 +487,7 @@ const formatAckPolicyMismatch = (
   if (policy === "Immediate") {
     if (responder === "DeferredResponder") {
       return Option.some(
-        "Handler references DeferredResponder under AckPolicy.Immediate(); switch ackPolicy to Defer/DeferEphemeral/DeferUpdate or use InitialResponder.",
+        'Handler references DeferredResponder under ackPolicy "Immediate"; switch ackPolicy to "Defer"/"DeferEphemeral"/"DeferUpdate" or use InitialResponder.',
       );
     }
 
@@ -366,11 +502,60 @@ const formatAckPolicyMismatch = (
 
   if (responder === "InitialResponder" || responder === "UpdateResponder") {
     return Option.some(
-      `Handler references ${responder} under AckPolicy.${policy}(); use DeferredResponder or FollowupResponder instead.`,
+      `Handler references ${responder} under ackPolicy "${policy}"; use DeferredResponder or FollowupResponder instead.`,
     );
   }
 
   return Option.none();
+};
+
+interface ResolvedRouteCall {
+  readonly isCommand: boolean;
+  readonly defaultPolicy: StaticAckPolicy;
+  readonly configExpr: ESTree.ObjectExpression;
+}
+
+const extractRouteCall = (
+  tracker: BotImportTracker,
+  node: ESTree.CallExpression,
+): Option.Option<ResolvedRouteCall> => {
+  if (node.callee.type === "Super") {
+    return Option.none();
+  }
+
+  const call = resolveMemberCall(tracker, node.callee);
+
+  if (Option.isNone(call)) {
+    return Option.none();
+  }
+
+  const { symbol, method } = call.value;
+  const isCommand = symbol === "Command" && COMMAND_METHODS.has(method);
+  const isAction = symbol === "Action" && ACTION_METHODS.has(method);
+
+  if (!isCommand && !isAction) {
+    return Option.none();
+  }
+
+  const firstArg = node.arguments[0];
+
+  if (firstArg === undefined || firstArg.type === "SpreadElement") {
+    return Option.none();
+  }
+
+  const configExpr = unwrapExpression(firstArg);
+
+  if (configExpr.type !== "ObjectExpression") {
+    return Option.none();
+  }
+
+  const defaultPolicy: StaticAckPolicy = isCommand
+    ? "Immediate"
+    : method === "modal"
+      ? "DeferEphemeral"
+      : "DeferUpdate";
+
+  return Option.some({ isCommand, defaultPolicy, configExpr });
 };
 
 export const validAckPolicyResponderRule: CreateRule = Rule.define({
@@ -390,42 +575,19 @@ export const validAckPolicyResponderRule: CreateRule = Rule.define({
       ),
       Visitor.on("CallExpression", (node) =>
         Effect.gen(function* () {
-          if (node.callee.type === "Super") {
-            return;
-          }
-
           const tracker = yield* Ref.get(trackerRef);
-          const call = resolveMemberCall(tracker, node.callee);
+          const routeCall = extractRouteCall(tracker, node);
 
-          if (Option.isNone(call)) {
+          if (Option.isNone(routeCall)) {
             return;
           }
 
-          const { symbol, method } = call.value;
-          const isCommand = symbol === "Command" && COMMAND_METHODS.has(method);
-          const isAction = symbol === "Action" && ACTION_METHODS.has(method);
-
-          if (!isCommand && !isAction) {
-            return;
-          }
-
-          const firstArg = node.arguments[0];
-
-          if (firstArg === undefined || firstArg.type === "SpreadElement") {
-            return;
-          }
-
-          const configExpr = unwrapExpression(firstArg);
-
-          if (configExpr.type !== "ObjectExpression") {
-            return;
-          }
-
+          const { isCommand, defaultPolicy, configExpr } = routeCall.value;
           const ackProp = findObjectProperty(configExpr, "ackPolicy");
 
           const resolvedPolicy: Option.Option<StaticAckPolicy> = Option.isSome(ackProp)
             ? extractStaticAckPolicy(tracker, ackProp.value)
-            : Option.some(isAction && method === "modal" ? "DeferEphemeral" : "Immediate");
+            : Option.some(defaultPolicy);
 
           if (Option.isNone(resolvedPolicy)) {
             return;
@@ -438,7 +600,7 @@ export const validAckPolicyResponderRule: CreateRule = Rule.define({
               Diagnostic.make({
                 node: Option.isSome(ackProp) ? ackProp.value : node,
                 message:
-                  "Command routes cannot use AckPolicy.DeferUpdate(); Discord only supports DeferUpdate on component or modal actions.",
+                  'Command routes cannot use ackPolicy "DeferUpdate"; Discord only supports DeferUpdate on component or modal actions.',
               }),
             );
 
@@ -465,11 +627,30 @@ export const validAckPolicyResponderRule: CreateRule = Rule.define({
               );
             }
           }
+
+          if (
+            policy === "Immediate" &&
+            refs.length === 0 &&
+            isProvablySilentHandler(handlerProp.value)
+          ) {
+            yield* ctx.report(
+              Diagnostic.make({
+                node: handlerProp.value,
+                message:
+                  "Immediate handler returns without replying; yield InitialResponder (or UpdateResponder on actions) or switch ackPolicy to a deferred policy.",
+              }),
+            );
+          }
         }),
       ),
     );
   },
 });
+
+const GENERATED_MANIFEST_RE = /\.gen\.(?:ts|tsx|js|mjs|mts|cts)$/i;
+
+const isGeneratedActionManifestFile = (filename: string): boolean =>
+  filename === "<input>" || GENERATED_MANIFEST_RE.test(filename);
 
 const MAX_CUSTOM_ID_BYTES = 100;
 
@@ -520,10 +701,13 @@ export const validActionLinkRule: CreateRule = Rule.define({
           const pathArg = node.arguments[0];
           const keyArg = node.arguments[1];
 
+          let hasArgError = false;
+
           if (pathArg !== undefined && pathArg.type !== "SpreadElement") {
             const pathVal = extractStaticString(pathArg);
 
             if (Option.isSome(pathVal) && pathVal.value.trim().length === 0) {
+              hasArgError = true;
               yield* ctx.report(
                 Diagnostic.make({
                   node: pathArg,
@@ -538,6 +722,7 @@ export const validActionLinkRule: CreateRule = Rule.define({
 
             if (Option.isSome(keyVal)) {
               if (keyVal.value.trim().length === 0) {
+                hasArgError = true;
                 yield* ctx.report(
                   Diagnostic.make({
                     node: keyArg,
@@ -545,6 +730,7 @@ export const validActionLinkRule: CreateRule = Rule.define({
                   }),
                 );
               } else if (keyVal.value.includes(":")) {
+                hasArgError = true;
                 yield* ctx.report(
                   Diagnostic.make({
                     node: keyArg,
@@ -552,6 +738,7 @@ export const validActionLinkRule: CreateRule = Rule.define({
                   }),
                 );
               } else if (new TextEncoder().encode(keyVal.value).length > MAX_CUSTOM_ID_BYTES) {
+                hasArgError = true;
                 yield* ctx.report(
                   Diagnostic.make({
                     node: keyArg,
@@ -560,6 +747,16 @@ export const validActionLinkRule: CreateRule = Rule.define({
                 );
               }
             }
+          }
+
+          if (!hasArgError && !isGeneratedActionManifestFile(ctx.filename)) {
+            yield* ctx.report(
+              Diagnostic.make({
+                node,
+                message:
+                  "Avoid calling Action.link() manually; import typed action links from the generated conducord.actions.gen.ts manifest instead.",
+              }),
+            );
           }
         }),
       ),
