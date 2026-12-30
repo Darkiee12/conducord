@@ -1,0 +1,394 @@
+---
+title: Command Trees (conducord/command-tree)
+description: Build deep, cascading menu-driven, and multi-parameter Discord command hierarchies beyond Discord's 3-level subcommand limit with conducord/command-tree.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+Discord caps native slash command hierarchies at 3 levels (`/root group subcommand`) and caps modals at 5 fields. `conducord/command-tree` lifts both limits while keeping full TypeScript inference and edge-worker compatibility:
+
+- **Arbitrary nesting depth (4+ levels)** via file-based `_branch.ts` folders (`commandTreeCodegen()`) or programmatic `CommandTree.*` builders.
+- **Three parameter collection modes (`paramMode`)**:
+  - **`"modal"`** — cascading per-folder select menus with breadcrumbs + `Back` navigation, stateless Modal V2 forms (1–5 params), or stateful multi-page modal wizards (6+ params) backed by `CommandTreeDraftStore`.
+  - **`"positional"`** — single-line slash options (`[...sharedOptions, action, param1..paramN]`) with typed `TreeParam` decoding.
+  - **`"autocomplete"`** — interactive slash autocomplete hints per parameter slot before execution.
+- **Typed `sharedOptions` (`parent`) + leaf `params`** with zero `as const` annotations required.
+
+## Standard Commands vs. Command Trees
+
+| Feature | Standard `≤3` commands (`Command.subcommand`) | Command Tree (`_branch.ts` / `CommandTree`) |
+| --- | --- | --- |
+| Max depth | 3 (`/root group sub`) | Unlimited (depth 2–3 branch + arbitrary nested folders) |
+| Slash options | Per leaf (`options: { ... }`) | Branch `sharedOptions` + leaf `params` (modal or inline slots) |
+| Max fields per leaf | Discord 25 slash options | 1–5 in stateless modal; 6+ in multi-page wizard (`modal` mode) |
+| Entity option type | `ResolvedUserOption` (`{ id, user, member }`) | Branded ID (`UserId`, `RoleId`, `ChannelId`) |
+| Best for | Flat/simple commands up to 3 levels | Deep admin/mod/economy panels, forms, and multi-step wizards |
+
+## File-Based Command Trees (`_branch.ts` + `commandTreeCodegen`)
+
+This is the recommended way to build nested command trees. Enable `commandTreeCodegen()` in `conducord.config.ts`, then drop `_branch.ts` files at depth 2 or depth 3 under `src/routes/bot/commands/`.
+
+### 1. Enable `commandTreeCodegen()` in `conducord.config.ts`
+
+```ts
+import { defineConfig } from "conducord/config";
+import { commandTreeCodegen } from "conducord/command-tree";
+
+export default defineConfig({
+  codegen: {
+    plugins: [commandTreeCodegen()],
+  },
+});
+```
+
+### 2. Directory Layout
+
+```text
+src/
+├── conducord.bot.gen.ts                      <- auto-generated (folds branches + modal actions)
+├── index.ts
+└── routes/
+    └── bot/
+        └── commands/
+            └── admin/
+                ├── _group.ts                 <- CommandGroup.meta (depth 1)
+                ├── ban.tsx                   <- standard /admin ban (depth 2)
+                └── rewards/
+                    ├── _branch.ts            <- CommandTree.defineBranch (depth 2)
+                    ├── daily.tsx             <- /admin rewards -> daily (depth 3)
+                    └── season/
+                        ├── _branch.ts        <- CommandTree.defineSubBranch (depth 3)
+                        └── vip/
+                            ├── _branch.ts    <- CommandTree.defineSubBranch (depth 4)
+                            └── bonus.tsx     <- /admin rewards -> season -> vip -> bonus (depth 5)
+```
+
+### 3. Define Group, Branch, Sub-Branch, and Leaf
+
+```ts
+// src/routes/bot/commands/admin/_group.ts
+import { CommandGroup, Guards } from "conducord";
+
+export default CommandGroup.meta({
+  description: "Server administration",
+  registration: "guild",
+  middleware: [Guards.guildOnly(), Guards.requirePermissions(["ManageGuild"])],
+});
+```
+
+```ts
+// src/routes/bot/commands/admin/rewards/_branch.ts
+import { CommandTree, TreeShared } from "conducord/command-tree";
+
+export default CommandTree.defineBranch({
+  description: "Manage player rewards",
+  paramMode: "modal",
+  sharedOptions: [
+    TreeShared.user("target", { description: "Target player", required: true }),
+  ],
+});
+```
+
+```ts
+// src/routes/bot/commands/admin/rewards/season/_branch.ts
+import { CommandTree } from "conducord/command-tree";
+
+export default CommandTree.defineSubBranch({
+  description: "Seasonal reward actions",
+});
+```
+
+Import the enclosing branch handle in each leaf file and call `branch.leaf(...)` to get full type inference for both `parent` (`sharedOptions`) and `params` with zero manual type annotations:
+
+```tsx
+// src/routes/bot/commands/admin/rewards/season/vip/bonus.tsx
+import { Effect, Option } from "effect";
+import { DiscordCache } from "effecord/cache";
+import { InitialResponder } from "conducord";
+import { Format, Mention, Message, TextDisplay } from "conducord/ui";
+import { TreeParam } from "conducord/command-tree";
+import rewardsBranch from "../../_branch";
+
+export default rewardsBranch.leaf({
+  description: "Grant a VIP seasonal bonus",
+  params: [
+    TreeParam.integer("amount", { description: "Bonus coins", required: true, minValue: 1, maxValue: 10000 }),
+    TreeParam.choices("tier", {
+      description: "VIP tier",
+      defaultValue: "gold",
+      choices: [
+        { name: "Gold", value: "gold" },
+        { name: "Platinum", value: "platinum" },
+      ],
+    }),
+    TreeParam.string("note", { description: "Optional audit note" }),
+  ],
+  handler: ({ parent, params }) =>
+    Effect.gen(function* () {
+      // parent.target -> UserId (branded bigint)
+      // params.amount -> number (validated integer 1..10000)
+      // params.tier   -> "gold" | "platinum" (defaultValue unwraps Option)
+      // params.note   -> Option.Option<string>
+      const cache = yield* DiscordCache;
+      const user = yield* cache.readThrough.getUser(parent.target);
+      const note = Option.getOrElse(params.note, () => "None");
+
+      yield* InitialResponder.replyUi(
+        <Message ephemeral>
+          <TextDisplay>
+            Granted <Format bold>{String(params.amount)}</Format> ({params.tier}) to{" "}
+            <Mention target={{ user: user.id }} /> ({user.username}). Note: {note}
+          </TextDisplay>
+        </Message>,
+      );
+    }),
+});
+```
+
+### 4. Wire `botRoutes` (Zero Extra Plugin Setup)
+
+Run `conducord generate` (or `conducord dev`). The generated `src/conducord.bot.gen.ts` folds compiled branch subcommands and companion menu/modal actions straight into `botRoutes`—enclosing `_group.ts` middleware runs once on slash execution and once on companion actions:
+
+```ts
+// src/index.ts
+import { Layer } from "effect";
+import { Conducord } from "conducord";
+import { botRoutes } from "./conducord.bot.gen";
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: Layer.empty,
+});
+```
+
+In Discord, invoking `/admin rewards target:@alex` opens an ephemeral picker showing `daily` and `season/`. Picking `season/` drills down into `vip/` with a live breadcrumb and a `Back` button; picking `bonus` opens the Modal V2 form for `amount`, `tier`, and `note`. Nested folders with zero leaves are automatically skipped during codegen.
+
+## Programmatic Usage (`CommandTreePlugin.make`)
+
+If you prefer manual registration over file-based codegen, build trees with `CommandTree.root`, `CommandTree.group`, `CommandTree.branch`, and `CommandTree.leaf` (all take **two arguments**: `(name, config)`) and register them via `CommandTreePlugin.make`:
+
+```ts
+import { Effect, Layer } from "effect";
+import { Conducord, Guards, InitialResponder } from "conducord";
+import {
+  CommandTree,
+  CommandTreePlugin,
+  TreeParam,
+  TreeShared,
+} from "conducord/command-tree";
+
+const warnLeaf = CommandTree.leaf("warn", {
+  description: "Issue a warning with a reason",
+  params: [
+    TreeParam.string("reason", { description: "Reason", required: true }),
+    TreeParam.boolean("notify", { description: "DM Member", defaultValue: true, checkbox: true }),
+  ],
+  handler: ({ parent, params }) =>
+    Effect.gen(function* () {
+      const responder = yield* InitialResponder;
+      const memberLabel = parent.member !== undefined ? String(parent.member) : "unknown";
+      yield* responder.reply({
+        content: `Warned member ${memberLabel}: ${params.reason} (DM: ${String(params.notify)})`,
+        ephemeral: true,
+      });
+    }),
+});
+
+const moderationBranch = CommandTree.branch("member", {
+  description: "Member moderation actions",
+  paramMode: "modal",
+  sharedOptions: [
+    TreeShared.user("member", { description: "Target member", required: true }),
+  ],
+  children: [warnLeaf],
+});
+
+const adminTree = CommandTree.root("admin", {
+  description: "Administration tools",
+  middleware: [Guards.guildOnly(), Guards.requirePermissions(["ManageGuild"])],
+  children: [moderationBranch],
+});
+
+export const app = Conducord.make({
+  routes: [],
+  appLayer: Layer.empty,
+  plugins: [CommandTreePlugin.make({ trees: [adminTree] })],
+});
+```
+
+## Parameter & Shared Option Type Inference
+
+`TreeParam.*` and `TreeShared.*` use `const` type parameters so you never need `as const`. Every descriptor defaults to `required: false`:
+
+- **`required: true`** or **`defaultValue !== undefined`** → bare `T`
+- **Otherwise** → `Option.Option<T>`
+
+| Builder | Modes | Inferred `T` | Notable Config Options |
+| --- | --- | --- | --- |
+| `string` | All | `string` | `minLength`, `maxLength`, `multiline` (modal), `placeholder` |
+| `integer` / `number` | All | `number` | `minValue`, `maxValue`, `placeholder` |
+| `boolean` | All | `boolean` | `checkbox: true` (modal checkbox vs. radio) |
+| `choices` | All | Literal union of `choices[number]["value"]` | `choices: [{ name, value, description? }]` |
+| `multiChoice` | Modal only | `ReadonlyArray<choices[number]["value"]>` | `minValues`, `maxValues` |
+| `user` | All | `UserId` (`bigint`) | Mention stripping (`<@123>`) in inline modes |
+| `role` | All | `RoleId` (`bigint`) | Mention stripping (`<@&123>`) in inline modes |
+| `channel` | All | `ChannelId` (`bigint`) | Mention stripping (`<#123>`) in inline modes |
+| `mentionable` | All | `UserId \| RoleId` (`bigint`) | Mention stripping in inline modes |
+| `color` | Modal only | `number` (`0..0xffffff`) | Renders Discord `ColorPicker` |
+| `attachment` | Modal only | `ReadonlyArray<Attachment>` | `minValues`, `maxValues`, `fileTypes` |
+
+### Resolving Entity IDs (`UserId` → `User`)
+
+Because `parent` and `params` stay uniform across stateless `custom_id` hops, multi-page draft stores, and text-parsed inline modes, entity options decode to branded `bigint` IDs (`UserId`, `RoleId`, `ChannelId`) rather than `ResolvedUserOption`. To read fields like `user.avatar` or `user.username`:
+
+- **Recommended (read-through cache)**: `const cache = yield* DiscordCache; const user = yield* cache.readThrough.getUser(parent.target);` (from `effecord/cache`, coalescing concurrent misses; use `cache.getUser(id)` for cache-only `Option<User>`, or `cache.readThrough.getMember(guildId, id)` for guild nicknames/avatars).
+- **Stateless REST fallback (Workers/HTTP)**: `const rest = yield* DiscordRest; const user = yield* rest.users.get({ userId: parent.target });` (from `effecord/rest`).
+- **Same-interaction shortcut**: `ctx.invocation.interaction.data.resolved?.users?.[String(id)]` is populated on modal user-select submits and single-hop slash commands, but is `undefined` after crossing a menu/modal hop or in text-parsed inline modes.
+
+## Inline Modes (`"positional"` & `"autocomplete"`)
+
+For power-user single-line workflows without modals, set `paramMode: "autocomplete"` (or `"positional"`). Options are emitted on Discord in exact order: **`[...sharedOptions, action, param1, ..., paramN]`**, and `sharedOptions.length + 1 + maxLeafParams <= 25` is enforced eagerly at compile time.
+
+```ts
+// src/routes/bot/commands/mod/issues/_branch.ts
+import { CommandTree, TreeShared } from "conducord/command-tree";
+
+export default CommandTree.defineBranch({
+  description: "Quick moderation actions",
+  paramMode: "autocomplete",
+  sharedOptions: [
+    TreeShared.user("user", { description: "Target user", required: true }),
+    TreeShared.string("reason", { description: "Reason", required: true }),
+  ],
+});
+```
+
+```ts
+// src/routes/bot/commands/mod/issues/mute.ts
+import { Effect } from "effect";
+import { InitialResponder } from "conducord";
+import { TreeParam } from "conducord/command-tree";
+import issuesBranch from "./_branch";
+
+export default issuesBranch.leaf({
+  description: "Timeout a member",
+  params: [
+    TreeParam.integer("minutes", { description: "Duration in minutes", required: true, minValue: 1, maxValue: 40320 }),
+  ],
+  handler: ({ parent, params }) =>
+    Effect.gen(function* () {
+      const responder = yield* InitialResponder;
+      yield* responder.reply({
+        content: `Muted <@${String(parent.user)}> for ${String(params.minutes)}m (${parent.reason})`,
+        ephemeral: true,
+      });
+    }),
+});
+```
+
+In Discord, users run `/mod issues user:@bob reason:spam action:mute param1:30`. Focusing `param1` surfaces live type/range hints (`minutes (integer 1..40320)`), and unused slots display a subtle unused hint.
+
+## Modal Mode, Multi-Page Wizards & `useDraftStore`
+
+When `paramMode: "modal"` is selected:
+
+- **1–5 leaf parameters (Stateless Modal)**: Selecting a leaf opens a single Modal V2 form directly—no draft store needed. Without `useDraftStore: true`, `sharedOptions` supports up to 6 compact types (`user`, `role`, `channel`, `mentionable`, `boolean`, `integer`, `choices`) packed into Discord's 100-byte `custom_id`.
+- **6+ leaf parameters (Multi-Page Wizard)**: Automatically splits parameters into pages of up to 5 controls, persists partial progress and uploaded `SavedDraftAttachment`s via `CommandTreeDraftStore`, and renders section buttons, `Clear file`, `Submit`, and `Cancel` with server-side required validation and atomic double-submit protection.
+- **`useDraftStore: true`**: Opt in on any modal branch to lift the 6-compact-option limit (allowing arbitrary `TreeShared.string` / `number` shared options across cascading menus). `__menu__` drafts are scoped per branch path and claimed atomically on modal submit (including 1–5 param forms) with best-effort cleanup, so stale or double-submitted menus fail cleanly with `DraftExpired`.
+
+### Wiring `CommandTreeDraftStore`
+
+Any branch with a 6+ param leaf or `useDraftStore: true` requires `CommandTreeDraftStore` in `appLayer`. Reuse a single `cacheLayer` variable when wiring both `CachePlugin` and `CommandTreeDraftStoreFromCacheLayer`:
+
+```ts
+import { Layer } from "effect";
+import { CacheDriver, CachePlugin } from "conducord/cache";
+import { CommandTreeDraftStoreFromCacheLayer } from "conducord/command-tree";
+import { Conducord } from "conducord";
+import { botRoutes } from "./conducord.bot.gen";
+
+const cacheLayer = CacheDriver.memory();
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  plugins: [CachePlugin.make({ driver: cacheLayer })],
+  appLayer: CommandTreeDraftStoreFromCacheLayer.pipe(Layer.provide(cacheLayer)),
+});
+```
+
+<Aside type="tip" title="Edge-Safe Subpath & Multi-Isolate Deployments">
+  `conducord/command-tree` has zero `effecord/gateway` or `node:*` imports and runs identically on Cloudflare Workers (`workerd`) and Bun/Node Gateway deployments. `CommandTreeDraftStoreFromCacheLayer` serializes concurrent `claim()` calls per isolate via a `Semaphore`; multi-isolate Workers or multi-replica Redis deployments should back `CommandTreeDraftStore` with an atomic store (`GETDEL` / Lua).
+</Aside>
+
+## Visibility Guards, `fastPath`, `renderMenu`, and `onParamError`
+
+- **`visibilityGuard` & `fastPath`**: Attach `visibilityGuard: (inv) => Effect.succeed(Invocation.hasPermissions(inv, ["Administrator"]))` on a leaf or sub-branch to hide restricted actions from the picker menu. With `fastPath: true` (default), if only one leaf is visible to the invoker, the picker is skipped and the leaf opens its modal (or runs a 0-param handler) immediately.
+- **`invokerOnly`**: Defaults to `true` so other users cannot click another member's picker or wizard buttons.
+- **`renderMenu`**: Customize the Components v2 picker card using `{ breadcrumb, select, pagination, back, missingSummary }`.
+- **`onParamError`**: Handle all 7 `TreeParamError` variants (`UnknownAction`, `MissingRequired`, `InvalidValue`, `OutOfRange`, `InvalidLength`, `InvalidChoice`, `DraftExpired`) and return `{ content, ephemeral: true }` or a `Ui.make(...)` payload:
+
+```ts
+onParamError: (error) =>
+  Effect.succeed({
+    content:
+      error._tag === "DraftExpired"
+        ? "This menu or wizard expired. Please run the command again."
+        : `Invalid input (${error._tag}).`,
+    ephemeral: true,
+  })
+```
+
+## Lifecycle & Boot-Time Precompilation
+
+`conducord/command-tree` splits work across four phases so the per-interaction hot path stays lean:
+
+| Phase | What runs |
+| --- | --- |
+| **TypeScript (`tsc`)** | Infers `parent` and `params` record types, enforces contravariant branch-to-leaf binding across `_branch.ts` files, and rejects modal-only params (`attachment`, `color`, `multiChoice`) or excess config keys at compile time. |
+| **Codegen (`conducord generate`)** | Walks `src/routes/bot/commands/` without executing user modules and emits static `compileCommandTreeBranch(...)` calls into `conducord.bot.gen.ts`. |
+| **Branch init (`compileCommandTreeBranch`)** | Runs **once** on startup (or Worker cold start). Precompiles flattened leaves, cascading menu trees (`SelectOption` `UiNode`s and folder placeholders), stateless 1–5 param modal `UiNode` trees, 6+ param wizard page slices with truncated titles/labels/descriptions, `fastPath` autocomplete choices, inline action choices, empty/search param autocomplete tables, slot names, and expected-value hints. |
+| **Per-interaction runtime** | Runs only genuinely dynamic per-request work: packing `custom_id` wire frames, filtering visibility guards for the caller, overlaying saved wizard draft fields/attachments onto precompiled wizard pages, and decoding user input. |
+
+## Choosing `paramMode`
+
+| `paramMode` | Best for | Modal-only params (`attachment`, `color`, `multiChoice`) | Opening a custom modal from an `Immediate` leaf |
+| --- | --- | --- | --- |
+| `"autocomplete"` | Large multi-leaf branches with inline slash UX and search | No | Supported |
+| `"positional"` | Short, fixed-order inline parameters | No | Supported |
+| `"modal"` | Forms (1–5 params), wizards (6+ params), cascading pickers | Yes | Not supported (Discord forbids modal-from-modal-submit) |
+
+## Scoped Domain `onError` & `formatTreeParamErrorMessage`
+
+- **`onParamError`**: Reuse `formatTreeParamErrorMessage` from `"conducord/command-tree"` instead of matching all 7 `TreeParamError` tags manually:
+
+```ts
+import { formatTreeParamErrorMessage } from "conducord/command-tree";
+
+onParamError: (error) =>
+  Effect.succeed({ content: formatTreeParamErrorMessage(error), ephemeral: true })
+```
+
+- **Branch-scoped domain `onError`**: Pass `onError` directly to `CommandTree.branch` or `CommandTree.defineBranch` to handle domain errors from leaves (works on both standalone root trees and file-based branches, including generated `paramMode: "modal"` action routes). The chain walks inner-to-outer: `branch.onError -> subgroup _group.ts -> root _group.ts -> app onError -> built-in default`.
+
+## Testing a Compiled Branch
+
+`compileCommandTreeBranch(rootName, branchPath, branch)` returns `{ subcommand, actions }`, which plug directly into `TestCommand` and `TestAction` from `"conducord/testing"`:
+
+```ts
+import { Effect } from "effect";
+import { compileCommandTreeBranch } from "conducord/command-tree";
+import { TestAction, TestCommand } from "conducord/testing";
+
+const compiled = compileCommandTreeBranch("genesis", "platform", platformBranch);
+
+const result = await Effect.runPromise(
+  TestCommand.execute(compiled.subcommand, { options: { action: "status" } }),
+);
+
+const choices = await Effect.runPromise(
+  TestCommand.autocomplete(compiled.subcommand, { focusedOptionName: "action" }),
+);
+
+// For paramMode: "modal" branches, exercise menu/select/modal/wizard actions via:
+// TestAction.execute(compiled.actions[0], { values: ["l:0"] })
+```

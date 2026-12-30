@@ -36,14 +36,25 @@ const app = Conducord.make({
 | `environment` | `string` | Emitted as top-level `environment` when provided (v0.4.2+). |
 | `version` | `string` | Emitted as top-level `service_version` when provided (v0.4.2+). |
 | `minLevel` | `LogLevel.LogLevel` | Sets Effect's `References.MinimumLogLevel` (e.g., `"Trace"`, `"Debug"`, `"Info"`, `"Warn"`, `"Error"`). |
-| `verbosity` | `"concise"` \| `"verbose"` | Controls annotation detail in dev console output. |
+| `verbosity` | `"concise"` \| `"verbose"` | Controls annotation detail (`"concise"` omits `annotations` — including `withCorrelation` fields — in both dev console and JSON output). |
 | `colors` | `boolean` | Enable or disable ANSI colors in dev mode. |
 | `redactKeys` | `ReadonlyArray<string>` | Additional annotation keys to redact alongside built-in secret keys (`token`, `authorization`, `cookie`, `secret`, `password`, `api_key`, `bot_token`, `interaction_token`, `discord_token`, etc.). |
 
 ## Correlation & Tracing Helpers
 
+```ts
+import { Effect, Option } from "effect";
+import { currentTraceId, withCorrelation } from "conducord/observability";
+
+const traced = Effect.gen(function* () {
+  const traceId = yield* currentTraceId;
+  yield* Effect.logInfo(`Active trace: ${Option.getOrElse(traceId, () => "none")}`);
+}).pipe(withCorrelation({ guild_id: "123", feature: "raid" }));
+```
+
 - `currentTraceId`: Effect that reads the active span's trace ID (`Option.Option<string>`).
 - `withCorrelation(fields)`: Attaches structured correlation annotations (`string | number | boolean`) to all logs emitted within the wrapped Effect.
+- Annotation redaction recursively sanitizes nested plain objects and arrays (free-form log `message` strings and formatted `cause` traces are not redacted; avoid interpolating raw secrets into log messages).
 
 ## Core Telemetry Port (`TelemetrySink`)
 

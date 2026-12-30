@@ -1,4 +1,13 @@
-import { Context, Effect, Layer, Predicate, type Scope, type Struct } from "effect";
+import {
+  Context,
+  Effect,
+  Layer,
+  type ManagedRuntime,
+  Option,
+  Predicate,
+  type Scope,
+  type Struct,
+} from "effect";
 import {
   HttpRouter,
   type FindMyWay,
@@ -65,6 +74,7 @@ export interface HttpEdgeLayerOptions<Rpcs extends Rpc.Any, RawE = never, RawR =
 }
 
 export interface HttpEdgeWebOptions<R = never, HE = never, HR = never> {
+  readonly basePath?: string;
   readonly disableLogger?: boolean;
   readonly memoMap?: Layer.MemoMap;
   readonly routerConfig?: Partial<FindMyWay.RouterConfig>;
@@ -117,9 +127,19 @@ export interface HttpEdgeFromAppBaseOptions<
 
 export interface HttpEdgeHttpFromAppOptions<HE = never, HR = never> {
   readonly rpcPath?: HttpRouter.PathInput;
+  readonly basePath?: string;
   readonly strict?: boolean;
   readonly disableLogger?: boolean;
   readonly memoMap?: Layer.MemoMap;
+  readonly routerConfig?: Partial<FindMyWay.RouterConfig>;
+  readonly middleware?: HttpEdgeAppMiddleware<HE, NoInfer<HR>>;
+}
+
+export interface HttpEdgeFromRuntimeOptions<HE = never, HR = never> {
+  readonly rpcPath?: HttpRouter.PathInput;
+  readonly basePath?: string;
+  readonly strict?: boolean;
+  readonly disableLogger?: boolean;
   readonly routerConfig?: Partial<FindMyWay.RouterConfig>;
   readonly middleware?: HttpEdgeAppMiddleware<HE, NoInfer<HR>>;
 }
@@ -141,6 +161,55 @@ export interface HttpEdgeAppHandler<Env = unknown> {
 
 const noopExecutionContext: WebFetchExecutionContext = {
   waitUntil: () => undefined,
+};
+
+const normalizeBasePath = (basePath: string | undefined): Option.Option<string> => {
+  if (basePath === undefined) {
+    return Option.none();
+  }
+
+  const trimmed = basePath.trim();
+
+  if (trimmed.length === 0) {
+    return Option.none();
+  }
+
+  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  const withoutTrailing = withLeading.replace(/\/+$/, "");
+
+  return withoutTrailing.length === 0 ? Option.none() : Option.some(withoutTrailing);
+};
+
+const ENCODED_TRAVERSAL_RE = /%2e|%2f|%5c|\\/i;
+
+const stripBasePath = (
+  request: Request,
+  normalizedBasePath: Option.Option<string>,
+): Request | Response => {
+  if (Option.isNone(normalizedBasePath)) {
+    return request;
+  }
+
+  const basePath = normalizedBasePath.value;
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+
+  if (pathname !== basePath && !pathname.startsWith(`${basePath}/`)) {
+    return new Response("Not Found", { status: 404 });
+  }
+
+  if (ENCODED_TRAVERSAL_RE.test(pathname)) {
+    return new Response("Bad Request", { status: 400 });
+  }
+
+  if (request.bodyUsed) {
+    return new Response("Request body already consumed", { status: 400 });
+  }
+
+  const stripped = pathname.slice(basePath.length).replace(/^\/+/, "/");
+  url.pathname = stripped.length === 0 ? "/" : stripped;
+
+  return new Request(url.toString(), request);
 };
 
 const buildRequestContext = <Env>(
@@ -166,8 +235,8 @@ function callWebHandler<Provided = never>(
   return handler(request, context);
 }
 
-const buildAppHttpLayer = <E, RouteR, AppR, AppE, HttpR, HttpE>(
-  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+const buildHttpOnlyLayer = <E, RouteR, AppR, AppE, HttpR, HttpE>(
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
   rpcPath: HttpRouter.PathInput,
   strict: boolean | undefined,
 ) => {
@@ -189,8 +258,14 @@ const buildAppHttpLayer = <E, RouteR, AppR, AppE, HttpR, HttpE>(
 
   const rawLayer = app.rawRoutes.length > 0 ? HttpRouter.addAll(app.rawRoutes) : Layer.empty;
 
-  return Layer.provideMerge(Layer.mergeAll(rpcLayer, rawLayer), app.appLayer);
+  return Layer.mergeAll(rpcLayer, rawLayer);
 };
+
+const buildAppHttpLayer = <E, RouteR, AppR, AppE, HttpR, HttpE>(
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
+  rpcPath: HttpRouter.PathInput,
+  strict: boolean | undefined,
+) => Layer.provideMerge(buildHttpOnlyLayer(app, rpcPath, strict), app.appLayer);
 
 function fromApp<
   Env = unknown,
@@ -205,7 +280,7 @@ function fromApp<
   SchedE = unknown,
   HE = never,
 >(
-  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
   options: HttpEdgeFromAppBaseOptions<
     Env,
     AppR,
@@ -233,7 +308,7 @@ function fromApp<
   SchedE = unknown,
   HE = never,
 >(
-  app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE>,
+  app: ConducordApp<E, AppR, AppR, AppE, HttpR, HttpE, never, unknown>,
   options: HttpEdgeFromAppBaseOptions<
     Env,
     AppR,
@@ -434,11 +509,12 @@ function httpFromApp<
   HttpE = never,
   HE = never,
 >(
-  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
   options: HttpEdgeHttpFromAppOptions<HE, AppR> = {},
 ): HttpEdgeHandler {
   const rpcPath: HttpRouter.PathInput = options.rpcPath ?? "/api/rpc";
   const httpAppLayer = buildAppHttpLayer(app, rpcPath, options.strict);
+  const normalizedBasePath = normalizeBasePath(options.basePath);
 
   const webOptions = {
     disableLogger: options.disableLogger ?? false,
@@ -454,9 +530,158 @@ function httpFromApp<
   );
 
   return {
-    fetch: (request) => callWebHandler(web.handler, request, Context.empty()),
+    fetch: (request) => {
+      const rewritten = stripBasePath(request, normalizedBasePath);
+
+      return rewritten instanceof Response
+        ? Promise.resolve(rewritten)
+        : callWebHandler(web.handler, rewritten, Context.empty());
+    },
     ready: () => web.ready(),
     dispose: () => web.dispose(),
+  };
+}
+
+function fromRuntime<
+  E = never,
+  RouteR = never,
+  AppR = never,
+  AppE = never,
+  RuntimeR = never,
+  RuntimeE = never,
+  HttpR extends RuntimeR = never,
+  HttpE = never,
+  HE = never,
+>(
+  app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, never, unknown>,
+  runtime: ManagedRuntime.ManagedRuntime<RuntimeR, RuntimeE>,
+  options: HttpEdgeFromRuntimeOptions<HE, RuntimeR> = {},
+): HttpEdgeHandler {
+  const rpcPath: HttpRouter.PathInput = options.rpcPath ?? "/api/rpc";
+  const httpOnlyLayer = buildHttpOnlyLayer(app, rpcPath, options.strict);
+  const normalizedBasePath = normalizeBasePath(options.basePath);
+
+  const webOptions = {
+    disableLogger: options.disableLogger ?? false,
+    routerConfig: options.routerConfig,
+  };
+
+  let generation = 0;
+
+  let activeWeb:
+    | {
+        readonly handler: (request: Request) => Promise<Response>;
+        readonly dispose: () => Promise<void>;
+      }
+    | undefined;
+
+  let initPromise:
+    | Promise<{
+        readonly handler: (request: Request) => Promise<Response>;
+        readonly dispose: () => Promise<void>;
+      }>
+    | undefined;
+
+  const getWeb = () => {
+    if (initPromise !== undefined) {
+      return initPromise;
+    }
+
+    const myGeneration = generation;
+
+    const pending = (async () => {
+      let web:
+        | {
+            readonly handler: (
+              request: Request,
+              context?: Context.Context<never>,
+            ) => Promise<Response>;
+            readonly ready: () => Promise<void>;
+            readonly dispose: () => Promise<void>;
+          }
+        | undefined;
+
+      try {
+        const runtimeContext = await runtime.context();
+        const httpLayer = Layer.provideMerge(httpOnlyLayer, Layer.succeedContext(runtimeContext));
+
+        const builtWeb = HttpRouter.toWebHandler(
+          httpLayer,
+          Predicate.isNotUndefined(options.middleware)
+            ? { ...webOptions, middleware: options.middleware }
+            : webOptions,
+        );
+
+        web = {
+          handler: (request) => callWebHandler(builtWeb.handler, request, Context.empty()),
+          ready: () => builtWeb.ready(),
+          dispose: () => builtWeb.dispose(),
+        };
+
+        await web.ready();
+      } catch (error) {
+        if (generation === myGeneration) {
+          initPromise = undefined;
+        }
+
+        if (web !== undefined) {
+          await web.dispose();
+        }
+
+        throw error;
+      }
+
+      if (generation !== myGeneration) {
+        await web.dispose();
+        throw new Error("HttpEdge runtime handler was disposed during initialization");
+      }
+
+      const entry = {
+        handler: web.handler,
+        dispose: web.dispose,
+      };
+
+      activeWeb = entry;
+
+      return entry;
+    })();
+
+    initPromise = pending;
+
+    return pending;
+  };
+
+  return {
+    fetch: async (request) => {
+      const rewritten = stripBasePath(request, normalizedBasePath);
+
+      if (rewritten instanceof Response) {
+        return rewritten;
+      }
+
+      const web = await getWeb();
+
+      return web.handler(rewritten);
+    },
+    ready: async () => {
+      await getWeb();
+    },
+    dispose: async () => {
+      generation += 1;
+      const current = activeWeb;
+      const pending = initPromise;
+      activeWeb = undefined;
+      initPromise = undefined;
+
+      if (current !== undefined) {
+        await current.dispose();
+      } else if (pending !== undefined) {
+        await pending.then(
+          () => undefined,
+          () => undefined,
+        );
+      }
+    },
   };
 }
 
@@ -500,6 +725,8 @@ export const HttpEdge = {
     appLayer: Layer.Layer<A, E, R>,
     options: HttpEdgeWebOptions<R, HE, never> = {},
   ): HttpEdgeHandler => {
+    const normalizedBasePath = normalizeBasePath(options.basePath);
+
     const baseOptions = {
       disableLogger: options.disableLogger ?? false,
       memoMap: options.memoMap,
@@ -514,7 +741,11 @@ export const HttpEdge = {
     );
 
     return {
-      fetch: (request) => web.handler(request),
+      fetch: (request) => {
+        const rewritten = stripBasePath(request, normalizedBasePath);
+
+        return rewritten instanceof Response ? Promise.resolve(rewritten) : web.handler(rewritten);
+      },
       ready: () => web.ready(),
       dispose: () => web.dispose(),
     };
@@ -522,4 +753,5 @@ export const HttpEdge = {
 
   fromApp,
   httpFromApp,
+  fromRuntime,
 } as const;

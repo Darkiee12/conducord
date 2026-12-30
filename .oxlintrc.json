@@ -107,6 +107,12 @@
       "rules": {
         "anti-slop/no-runtime-typeof": "off"
       }
+    },
+    {
+      "files": ["src/cache/drivers/redis-client.ts", "src/rate-limit/redis-client.ts"],
+      "rules": {
+        "anti-slop/no-unknown-returns": "off"
+      }
     }
   ]
 }

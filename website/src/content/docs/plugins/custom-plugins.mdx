@@ -202,4 +202,4 @@ const guild = await scopedApi.getGuild(
 );
 ```
 
-If your frontend already uses Effect, call `effect/rpc`'s `RpcClient.make(group)` directly.
+If your caller already uses Effect, use `conducord/client/effect` (`EffectClient.make`, `EffectClient.fromRequest`, `EffectClient.withOptions`) for typed `Effect.Effect<Success, RpcClientFailure<Error>>` calls with automatic fiber interruption -> `AbortSignal` cancellation (and `HttpEdge.fromRuntime` with `basePath` stripping to mount onto an existing `ManagedRuntime` — see [Runtimes & Deployment](/conducord/getting-started/runtimes/)).

@@ -26,6 +26,7 @@ import type { PermissionBitSet, PermissionFlag } from "effecord/model/permission
 import type { RoleId } from "effecord/model/role";
 import type { User, UserId } from "effecord/model/user";
 import { hasEffectivePermissions } from "effecord/util";
+import { readRouteMeta, type RouteMetaKey, type RouteMetaMap } from "#bot/route-meta";
 
 export type SlashOptionValue = Data.TaggedEnum<{
   readonly String: { readonly value: string };
@@ -48,9 +49,13 @@ export interface InvocationInstallMetadata {
   readonly authorizingIntegrationOwners: Option.Option<AuthorizingIntegrationOwners>;
   readonly locale: Option.Option<string>;
   readonly guildLocale: Option.Option<string>;
+  readonly routeMeta?: RouteMetaMap | undefined;
 }
 
-export const invocationInstallMetadata = (interaction: Interaction): InvocationInstallMetadata => ({
+export const invocationInstallMetadata = (
+  interaction: Interaction,
+  routeMeta?: RouteMetaMap,
+): InvocationInstallMetadata => ({
   context: interactionContext(interaction),
   authorizingIntegrationOwners: Option.fromUndefinedOr(interaction.authorizingIntegrationOwners),
   locale:
@@ -61,6 +66,7 @@ export const invocationInstallMetadata = (interaction: Interaction): InvocationI
     interaction.type === InteractionType.enums.Ping
       ? Option.none()
       : Option.fromUndefinedOr(interaction.guildLocale),
+  routeMeta,
 });
 
 export type Invocation = Data.TaggedEnum<{
@@ -159,6 +165,12 @@ const hasAnyRole = (invocation: Invocation, roleIds: ReadonlyArray<RoleId>): boo
   return roleIds.some((roleId) => roles.includes(roleId));
 };
 
+const meta = <A>(invocation: Invocation, key: RouteMetaKey<A>): Option.Option<A> =>
+  readRouteMeta(invocation.routeMeta, key);
+
+const metaOrElse = <A>(invocation: Invocation, key: RouteMetaKey<A>, defaultValue: A): A =>
+  Option.getOrElse(readRouteMeta(invocation.routeMeta, key), () => defaultValue);
+
 export const Invocation = {
   SlashInvocation: InvocationEnum.SlashInvocation,
   AutocompleteInvocation: InvocationEnum.AutocompleteInvocation,
@@ -177,4 +189,6 @@ export const Invocation = {
   hasPermissions,
   hasRole,
   hasAnyRole,
+  meta,
+  metaOrElse,
 } as const;

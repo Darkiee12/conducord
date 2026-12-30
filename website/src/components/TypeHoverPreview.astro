@@ -4,21 +4,18 @@
 <div class="vscode-preview not-content" aria-label="Editor type inspection preview">
   <div class="vscode-tooltip">
     <div class="vscode-tooltip-bar">
-      <span class="vscode-dot"></span>
-      <span class="vscode-dot"></span>
-      <span class="vscode-dot"></span>
-      <span class="vscode-filename">src/routes/bot/commands/ban.tsx — TypeScript Hover</span>
+      <span class="vscode-filename">src/routes/bot/commands/ban.tsx</span>
     </div>
     <pre class="vscode-sig"><code><span class="tok-kw">const</span> <span class="tok-fn">handler</span><span class="tok-punc">:</span> <span class="tok-type">Effect</span><span class="tok-punc">.</span><span class="tok-type">Effect</span><span class="tok-punc">&lt;</span>
   <span class="tok-ok">void</span><span class="tok-punc">,</span>
   <span class="tok-err">DiscordApiError</span> <span class="tok-punc">|</span> <span class="tok-err">GuardError</span><span class="tok-punc">,</span>
   <span class="tok-req">DeferredResponder</span> <span class="tok-punc">|</span> <span class="tok-req">DiscordRest</span>
 <span class="tok-punc">&gt;</span></code></pre>
-    <div class="vscode-channels">
-      <span class="vscode-pill vscode-pill-ok"><strong>AckPolicy</strong> DeferEphemeral</span>
-      <span class="vscode-pill vscode-pill-err"><strong>Errors</strong> Typed &amp; catchable</span>
-      <span class="vscode-pill vscode-pill-req"><strong>Responder</strong> DeferredResponder</span>
-    </div>
+    <dl class="vscode-channels">
+      <div class="vscode-channel-row"><dt>AckPolicy</dt><dd>DeferEphemeral</dd></div>
+      <div class="vscode-channel-row"><dt>Errors</dt><dd>Typed and catchable</dd></div>
+      <div class="vscode-channel-row"><dt>Responder</dt><dd>DeferredResponder</dd></div>
+    </dl>
   </div>
 
   <div class="vscode-diagnostic">
@@ -58,16 +55,8 @@
     background-color: var(--sl-color-black);
   }
 
-  .vscode-dot {
-    width: 0.55rem;
-    height: 0.55rem;
-    border-radius: 9999px;
-    background-color: var(--sl-color-gray-5);
-  }
-
   .vscode-filename {
-    margin-inline-start: 0.35rem;
-    font-family: var(--sl-font);
+    font-family: var(--sl-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
     font-size: 0.75rem;
     color: var(--sl-color-gray-3);
   }
@@ -138,42 +127,29 @@
   .vscode-channels {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.4rem;
+    gap: 0.75rem 1.25rem;
+    margin: 0;
     padding: 0.65rem 1rem;
     border-top: 1px solid var(--sl-color-hairline-light);
     background-color: var(--sl-color-black);
     font-family: var(--sl-font);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
   }
 
-  .vscode-pill {
+  .vscode-channel-row {
     display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    padding: 0.2rem 0.55rem;
-    border-radius: 9999px;
-    border: 1px solid var(--sl-color-hairline-light);
-    color: var(--sl-color-gray-2);
+    align-items: baseline;
+    gap: 0.35rem;
   }
 
-  .vscode-pill-ok strong {
-    color: #4ade80;
-  }
-  .vscode-pill-err strong {
-    color: #f87171;
-  }
-  .vscode-pill-req strong {
-    color: #38bdf8;
+  .vscode-channel-row dt {
+    font-weight: 600;
+    color: var(--sl-color-gray-3);
   }
 
-  :root[data-theme="light"] .vscode-pill-ok strong {
-    color: #15803d;
-  }
-  :root[data-theme="light"] .vscode-pill-err strong {
-    color: #b91c1c;
-  }
-  :root[data-theme="light"] .vscode-pill-req strong {
-    color: #0369a1;
+  .vscode-channel-row dd {
+    margin: 0;
+    color: var(--sl-color-gray-1);
   }
 
   .vscode-code-line {

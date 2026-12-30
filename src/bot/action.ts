@@ -18,6 +18,11 @@ import type {
 import type { RoleId } from "effecord/model/role";
 import type { Snowflake as SnowflakeSchema } from "effecord/model/snowflake";
 import type { UserId } from "effecord/model/user";
+import {
+  toStoredErrorFormatterChain,
+  type ErrorFormatter,
+  type StoredErrorFormatter,
+} from "#bot/error-formatter";
 import { Invocation } from "#bot/invocation";
 import {
   partitionMiddlewareByPhase,
@@ -38,6 +43,7 @@ import {
   type AllResponders,
   type ResponderRequirementsFor,
 } from "#bot/primitives";
+import { buildRouteMetaMap, type RouteMetaInput, type RouteMetaMap } from "#bot/route-meta";
 import {
   CustomId,
   encodeCustomId,
@@ -52,6 +58,7 @@ import {
   ModalField,
   buildModalFieldHandles,
   extractDeclaredModalFields,
+  type AnyModalFieldDescriptor,
   type ModalFieldDescriptor,
   type ModalFieldHandles,
   type ModalFieldOptions,
@@ -61,7 +68,12 @@ import {
   type ModalFieldsRecord,
 } from "#bot/modal-field";
 import type { ModalFieldHandle, ModalFieldKind } from "#bot/ui-protocol";
-import { CustomIdDecodeError, StaleInteractionError, type CustomIdOverflowError } from "#errors";
+import {
+  CustomIdDecodeError,
+  StaleInteractionError,
+  type CustomIdOverflowError,
+  type ModalFieldDecodeError,
+} from "#errors";
 
 export type ActionParamValue = string | number | boolean;
 
@@ -94,6 +106,7 @@ export type SelectValuesFor<Kind extends SelectKind> = Kind extends "string"
 
 export {
   ModalField,
+  type AnyModalFieldDescriptor,
   type ModalFieldDescriptor,
   type ModalFieldHandle,
   type ModalFieldHandles,
@@ -118,6 +131,9 @@ export interface ButtonActionHandlerContext<
   readonly interaction: MessageComponentInteraction;
   readonly invocation: ComponentInvocationValue;
   readonly params: InferActionParams<Params>;
+  readonly customId: (
+    params: InferActionParams<Params>,
+  ) => Effect.Effect<ButtonCustomId, CustomIdOverflowError | CustomIdDecodeError>;
 }
 
 export interface MenuItemActionHandlerContext<
@@ -126,6 +142,9 @@ export interface MenuItemActionHandlerContext<
   readonly interaction: MessageComponentInteraction;
   readonly invocation: ComponentInvocationValue;
   readonly params: InferActionParams<Params>;
+  readonly customId: (
+    params: InferActionParams<Params>,
+  ) => Effect.Effect<MenuItemCustomId, CustomIdOverflowError | CustomIdDecodeError>;
 }
 
 export interface SelectActionHandlerContext<
@@ -136,6 +155,9 @@ export interface SelectActionHandlerContext<
   readonly invocation: ComponentInvocationValue;
   readonly params: InferActionParams<Params>;
   readonly values: SelectValuesFor<Kind>;
+  readonly customId: (
+    params: InferActionParams<Params>,
+  ) => Effect.Effect<SelectCustomId<Kind>, CustomIdOverflowError | CustomIdDecodeError>;
 }
 
 export interface ModalActionHandlerContext<
@@ -147,6 +169,9 @@ export interface ModalActionHandlerContext<
   readonly params: InferActionParams<Params>;
   readonly modalFields: ModalFields;
   readonly fields: ModalFieldValues<Fields>;
+  readonly customId: (
+    params: InferActionParams<Params>,
+  ) => Effect.Effect<ModalCustomId, CustomIdOverflowError | CustomIdDecodeError>;
 }
 
 export interface ActionRouteDefinition<
@@ -160,6 +185,8 @@ export interface ActionRouteDefinition<
   readonly actionKind: ActionKind;
   readonly id: Option.Option<string>;
   readonly routePath: string;
+  readonly routeMeta: RouteMetaMap;
+  readonly onErrorChain: ReadonlyArray<StoredErrorFormatter<R>>;
   readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
@@ -171,7 +198,11 @@ export interface ActionRouteDefinition<
     invocation: Invocation,
     rawParams: ReadonlyArray<string>,
     responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
-  ) => Effect.Effect<void, E | CustomIdDecodeError | StaleInteractionError, R>;
+  ) => Effect.Effect<
+    void,
+    E | CustomIdDecodeError | StaleInteractionError | ModalFieldDecodeError,
+    R
+  >;
 }
 
 export interface ModalActionRouteDefinition<
@@ -325,12 +356,15 @@ export interface BaseActionMakeOptions<
   MwE,
   MwR,
   Mws extends MiddlewareInput<MwE, MwR>,
+  ErrR = never,
 > {
   readonly id?: string;
   readonly routePath?: string;
   readonly params?: Params;
   readonly ackPolicy?: AckPolicyConfig<Policy, AckE, AckR>;
   readonly middleware?: Mws;
+  readonly routeMeta?: RouteMetaInput | undefined;
+  readonly onError?: ErrorFormatter<unknown, ErrR> | undefined;
 }
 
 export interface ButtonActionMakeOptions<
@@ -343,8 +377,11 @@ export interface ButtonActionMakeOptions<
   Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
-> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
-  readonly handler: (context: ButtonActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
+  ErrR = never,
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
+  readonly handler: (
+    context: ButtonActionHandlerContext<NoInfer<Params>>,
+  ) => Effect.Effect<void, E, R>;
 }
 
 export interface MenuItemActionMakeOptions<
@@ -357,8 +394,11 @@ export interface MenuItemActionMakeOptions<
   Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
-> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
-  readonly handler: (context: MenuItemActionHandlerContext<Params>) => Effect.Effect<void, E, R>;
+  ErrR = never,
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
+  readonly handler: (
+    context: MenuItemActionHandlerContext<NoInfer<Params>>,
+  ) => Effect.Effect<void, E, R>;
 }
 
 export interface SelectActionMakeOptions<
@@ -372,10 +412,11 @@ export interface SelectActionMakeOptions<
   Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
-> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
+  ErrR = never,
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
   readonly kind: Kind;
   readonly handler: (
-    context: SelectActionHandlerContext<Kind, Params>,
+    context: SelectActionHandlerContext<NoInfer<Kind>, NoInfer<Params>>,
   ) => Effect.Effect<void, E, R>;
 }
 
@@ -390,10 +431,11 @@ export interface ModalActionMakeOptions<
   Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
-> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws> {
+  ErrR = never,
+> extends BaseActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, ErrR> {
   readonly fields?: Fields;
   readonly handler: (
-    context: ModalActionHandlerContext<Params, Fields>,
+    context: ModalActionHandlerContext<NoInfer<Params>, NoInfer<Fields>>,
   ) => Effect.Effect<void, E, R>;
 }
 
@@ -515,14 +557,16 @@ function makeButtonAction<
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
+  ErrR = never,
 >(
-  config: ButtonActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: ButtonActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): ActionRouteDefinition<
   E | AckE | MiddlewareInputError<Mws>,
-  Exclude<
-    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-    ResponderRequirementsFor<Policy>
-  >,
+  | Exclude<
+      Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
+      ResponderRequirementsFor<Policy>
+    >
+  | NoInfer<ErrR>,
   InferActionParams<Params>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   ButtonCustomId
@@ -537,11 +581,12 @@ function makeButtonAction<
   const Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
+  ErrR = never,
 >(
-  config: ButtonActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: ButtonActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): ActionRouteDefinition<
   E | AckE | MwE,
-  Exclude<R | MwR, AllResponders>,
+  Exclude<R | MwR, AllResponders> | ErrR,
   InferActionParams<Params>,
   AckR,
   ButtonCustomId
@@ -612,6 +657,7 @@ function makeButtonAction<
         interaction: invocation.interaction,
         invocation,
         params: decoded,
+        customId,
       });
     });
 
@@ -631,7 +677,7 @@ function makeButtonAction<
 
   const route: ActionRouteDefinition<
     E | AckE | MwE,
-    Exclude<R | MwR, AllResponders>,
+    Exclude<R | MwR, AllResponders> | ErrR,
     InferActionParams<Params>,
     AckR,
     ButtonCustomId
@@ -640,6 +686,8 @@ function makeButtonAction<
     actionKind: ActionKind.Button(),
     id,
     routePath,
+    routeMeta: buildRouteMetaMap(config.routeMeta),
+    onErrorChain: toStoredErrorFormatterChain(config.onError),
     resolveAckPolicy,
     preAckMiddleware: partitioned.preAck,
     postAckMiddleware: partitioned.postAck,
@@ -666,14 +714,16 @@ function makeMenuItemAction<
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
+  ErrR = never,
 >(
-  config: MenuItemActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: MenuItemActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): ActionRouteDefinition<
   E | AckE | MiddlewareInputError<Mws>,
-  Exclude<
-    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-    ResponderRequirementsFor<Policy>
-  >,
+  | Exclude<
+      Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
+      ResponderRequirementsFor<Policy>
+    >
+  | NoInfer<ErrR>,
   InferActionParams<Params>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   MenuItemCustomId
@@ -688,11 +738,12 @@ function makeMenuItemAction<
   const Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
+  ErrR = never,
 >(
-  config: MenuItemActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: MenuItemActionMakeOptions<Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): ActionRouteDefinition<
   E | AckE | MwE,
-  Exclude<R | MwR, AllResponders>,
+  Exclude<R | MwR, AllResponders> | ErrR,
   InferActionParams<Params>,
   AckR,
   MenuItemCustomId
@@ -763,6 +814,7 @@ function makeMenuItemAction<
         interaction: invocation.interaction,
         invocation,
         params: decoded,
+        customId,
       });
     });
 
@@ -782,7 +834,7 @@ function makeMenuItemAction<
 
   const route: ActionRouteDefinition<
     E | AckE | MwE,
-    Exclude<R | MwR, AllResponders>,
+    Exclude<R | MwR, AllResponders> | ErrR,
     InferActionParams<Params>,
     AckR,
     MenuItemCustomId
@@ -791,6 +843,8 @@ function makeMenuItemAction<
     actionKind: ActionKind.MenuItem(),
     id,
     routePath,
+    routeMeta: buildRouteMetaMap(config.routeMeta),
+    onErrorChain: toStoredErrorFormatterChain(config.onError),
     resolveAckPolicy,
     preAckMiddleware: partitioned.preAck,
     postAckMiddleware: partitioned.postAck,
@@ -815,14 +869,16 @@ function makeSelectAction<
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
+  ErrR = never,
 >(
-  config: SelectActionMakeOptions<Kind, Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: SelectActionMakeOptions<Kind, Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): ActionRouteDefinition<
   E | AckE | MiddlewareInputError<Mws>,
-  Exclude<
-    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-    ResponderRequirementsFor<Policy>
-  >,
+  | Exclude<
+      Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
+      ResponderRequirementsFor<Policy>
+    >
+  | NoInfer<ErrR>,
   InferActionParams<Params>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   SelectCustomId<Kind>
@@ -838,11 +894,12 @@ function makeSelectAction<
   const Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
+  ErrR = never,
 >(
-  config: SelectActionMakeOptions<Kind, Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: SelectActionMakeOptions<Kind, Params, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): ActionRouteDefinition<
   E | AckE | MwE,
-  Exclude<R | MwR, AllResponders>,
+  Exclude<R | MwR, AllResponders> | ErrR,
   InferActionParams<Params>,
   AckR,
   SelectCustomId<Kind>
@@ -917,6 +974,7 @@ function makeSelectAction<
         invocation,
         params: decoded,
         values,
+        customId,
       });
     });
 
@@ -936,7 +994,7 @@ function makeSelectAction<
 
   const route: ActionRouteDefinition<
     E | AckE | MwE,
-    Exclude<R | MwR, AllResponders>,
+    Exclude<R | MwR, AllResponders> | ErrR,
     InferActionParams<Params>,
     AckR,
     SelectCustomId<Kind>
@@ -945,6 +1003,8 @@ function makeSelectAction<
     actionKind: ActionKind.Select({ kind: config.kind }),
     id,
     routePath,
+    routeMeta: buildRouteMetaMap(config.routeMeta),
+    onErrorChain: toStoredErrorFormatterChain(config.onError),
     resolveAckPolicy,
     preAckMiddleware: partitioned.preAck,
     postAckMiddleware: partitioned.postAck,
@@ -969,14 +1029,16 @@ function makeModalAction<
   const Mws extends MiddlewareInput<MwE, MwR> = readonly [],
   E = never,
   R = never,
+  ErrR = never,
 >(
-  config: ModalActionMakeOptions<Params, Fields, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: ModalActionMakeOptions<Params, Fields, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): ModalActionRouteDefinition<
   E | AckE | MiddlewareInputError<Mws>,
-  Exclude<
-    Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-    ResponderRequirementsFor<Policy>
-  >,
+  | Exclude<
+      Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
+      ResponderRequirementsFor<Policy>
+    >
+  | NoInfer<ErrR>,
   InferActionParams<Params>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
   Fields
@@ -992,11 +1054,12 @@ function makeModalAction<
   const Mws extends MiddlewareInput<MwE, MwR>,
   E,
   R,
+  ErrR = never,
 >(
-  config: ModalActionMakeOptions<Params, Fields, Policy, AckE, AckR, MwE, MwR, Mws, E, R>,
+  config: ModalActionMakeOptions<Params, Fields, Policy, AckE, AckR, MwE, MwR, Mws, E, R, ErrR>,
 ): ModalActionRouteDefinition<
   E | AckE | MwE,
-  Exclude<R | MwR, AllResponders>,
+  Exclude<R | MwR, AllResponders> | ErrR,
   InferActionParams<Params>,
   AckR,
   Fields
@@ -1047,7 +1110,7 @@ function makeModalAction<
     responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ): Effect.Effect<
     void,
-    E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,
+    E | AckE | MwE | CustomIdDecodeError | StaleInteractionError | ModalFieldDecodeError,
     Exclude<R | MwR, AllResponders>
   > => {
     const terminal = Effect.gen(function* () {
@@ -1076,6 +1139,7 @@ function makeModalAction<
         params: decoded,
         modalFields,
         fields,
+        customId,
       });
     });
 
@@ -1086,7 +1150,7 @@ function makeModalAction<
     return provideResponders(
       runMiddlewareChain<
         Invocation,
-        E | AckE | MwE | CustomIdDecodeError | StaleInteractionError,
+        E | AckE | MwE | CustomIdDecodeError | StaleInteractionError | ModalFieldDecodeError,
         R | MwR
       >(partitioned.postAck, invocation, terminal),
       responders,
@@ -1095,7 +1159,7 @@ function makeModalAction<
 
   const route: ModalActionRouteDefinition<
     E | AckE | MwE,
-    Exclude<R | MwR, AllResponders>,
+    Exclude<R | MwR, AllResponders> | ErrR,
     InferActionParams<Params>,
     AckR,
     Fields
@@ -1104,6 +1168,8 @@ function makeModalAction<
     actionKind: ActionKind.Modal(),
     id,
     routePath,
+    routeMeta: buildRouteMetaMap(config.routeMeta),
+    onErrorChain: toStoredErrorFormatterChain(config.onError),
     resolveAckPolicy,
     preAckMiddleware: partitioned.preAck,
     postAckMiddleware: partitioned.postAck,

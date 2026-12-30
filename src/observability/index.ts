@@ -396,14 +396,106 @@ const formatLogMessage = <A>(message: A): string => {
   return formatValue(message);
 };
 
+const MAX_REDACT_DEPTH = 6;
+
+const formatRedactedJsonValue = <A>(
+  value: A,
+  redactedKeys: HashSet.HashSet<string>,
+  depth: number,
+  seen: WeakSet<object>,
+): string => {
+  const isArray = Array.isArray(value);
+
+  if (!isArray && !Predicate.isObject(value)) {
+    if (Predicate.isString(value)) {
+      return JSON.stringify(value);
+    }
+
+    if (Predicate.isNumber(value)) {
+      return Number.isFinite(value) ? String(value) : "null";
+    }
+
+    if (Predicate.isBoolean(value)) {
+      return String(value);
+    }
+
+    if (Predicate.isNull(value) || Predicate.isUndefined(value)) {
+      return "null";
+    }
+
+    return JSON.stringify(String(value));
+  }
+
+  if (Predicate.isError(value)) {
+    return JSON.stringify(value.message);
+  }
+
+  if (value instanceof Date) {
+    return JSON.stringify(value.toISOString());
+  }
+
+  if (depth >= MAX_REDACT_DEPTH) {
+    return JSON.stringify("[MaxDepth]");
+  }
+
+  if (seen.has(value)) {
+    return JSON.stringify("[Circular]");
+  }
+
+  seen.add(value);
+
+  try {
+    if (isArray) {
+      const items: Array<string> = [];
+
+      for (const item of value) {
+        items.push(formatRedactedJsonValue(item, redactedKeys, depth + 1, seen));
+      }
+
+      return `[${items.join(",")}]`;
+    }
+
+    const entries: Array<string> = [];
+
+    for (const [k, v] of Object.entries(value)) {
+      const isRedacted = HashSet.has(redactedKeys, k.toLowerCase());
+
+      if (!isRedacted && Predicate.isUndefined(v)) {
+        continue;
+      }
+
+      const encodedVal = isRedacted
+        ? JSON.stringify(REDACTED_VALUE)
+        : formatRedactedJsonValue(v, redactedKeys, depth + 1, seen);
+
+      entries.push(`${JSON.stringify(k)}:${encodedVal}`);
+    }
+
+    return `{${entries.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
+};
+
 export const redactValue = <A>(
   key: string,
   value: A,
   redactedKeys: HashSet.HashSet<string>,
-): string =>
-  HashSet.size(redactedKeys) > 0 && HashSet.has(redactedKeys, key.toLowerCase())
-    ? REDACTED_VALUE
-    : formatValue(value);
+): string => {
+  if (HashSet.size(redactedKeys) === 0) {
+    return formatValue(value);
+  }
+
+  if (HashSet.has(redactedKeys, key.toLowerCase())) {
+    return REDACTED_VALUE;
+  }
+
+  if ((Array.isArray(value) || Predicate.isObject(value)) && !Predicate.isError(value)) {
+    return formatRedactedJsonValue(value, redactedKeys, 0, new WeakSet<object>());
+  }
+
+  return formatValue(value);
+};
 
 const collectRedactedAnnotations = (
   raw: EffectRecord.ReadonlyRecord<string, unknown>,

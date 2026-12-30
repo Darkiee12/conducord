@@ -1,6 +1,6 @@
 {
   "name": "conducord",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Effect v4-native, full-stack Discord framework for edge Workers and Bun/Node VPS deployments.",
   "keywords": [
     "bun",
@@ -34,7 +34,7 @@
     "llms.txt"
   ],
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": ["./dist/ui/serialize.js"],
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -106,6 +106,14 @@
     "#ui/*": {
       "types": "./dist/ui/*.d.ts",
       "default": "./dist/ui/*.js"
+    },
+    "#command-tree/*": {
+      "types": "./dist/command-tree/*.d.ts",
+      "default": "./dist/command-tree/*.js"
+    },
+    "#internal/*": {
+      "types": "./dist/internal/*.d.ts",
+      "default": "./dist/internal/*.js"
     }
   },
   "exports": {
@@ -134,6 +142,7 @@
       "node": "./dist/lint/index.js",
       "default": "./dist/lint/index.js"
     },
+    "./lint/recommended": "./dist/lint/recommended.json",
     "./lint/recommended.json": "./dist/lint/recommended.json",
     "./http": {
       "types": "./dist/http/index.d.ts",
@@ -147,6 +156,13 @@
       "workerd": "./dist/client/index.js",
       "node": "./dist/client/index.js",
       "default": "./dist/client/index.js"
+    },
+    "./client/effect": {
+      "types": "./dist/client/effect.d.ts",
+      "browser": "./dist/client/effect.js",
+      "workerd": "./dist/client/effect.js",
+      "node": "./dist/client/effect.js",
+      "default": "./dist/client/effect.js"
     },
     "./observability": {
       "types": "./dist/observability/index.d.ts",
@@ -200,6 +216,17 @@
       "workerd": "./dist/testing/index.js",
       "node": "./dist/testing/index.js",
       "default": "./dist/testing/index.js"
+    },
+    "./command-tree": {
+      "types": "./dist/command-tree/index.d.ts",
+      "workerd": "./dist/command-tree/index.js",
+      "node": "./dist/command-tree/index.js",
+      "default": "./dist/command-tree/index.js"
+    },
+    "./config": {
+      "types": "./dist/cli/config.d.ts",
+      "node": "./dist/cli/config.js",
+      "default": "./dist/cli/config.js"
     }
   },
   "scripts": {
@@ -214,12 +241,12 @@
     "fmt": "oxfmt --write src test",
     "fmt:check": "oxfmt --check src test",
     "check": "bun run typecheck && bun run lint && bun run fmt:check",
-    "prepare": "[ -x ./node_modules/.bin/effect-tsgo ] && ./node_modules/.bin/effect-tsgo patch --typescript --oxlint || true",
+    "prepare": "([ -d .git ] && git config core.hooksPath .githooks || true) && ([ -x ./node_modules/.bin/effect-tsgo ] && ./node_modules/.bin/effect-tsgo patch --typescript --oxlint || true)",
     "validate": "bun run build && bun run check && bun test",
     "prepublishOnly": "bun run validate"
   },
   "dependencies": {
-    "effecord": "^0.4.0"
+    "effecord": "^0.4.2"
   },
   "devDependencies": {
     "@effect/tsgo": "^0.76.0",

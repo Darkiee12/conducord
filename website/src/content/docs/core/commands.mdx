@@ -163,6 +163,41 @@ const app = Conducord.make({
 
 Individual commands can override `defaultMemberPermissions: null` to make a specific command public.
 
+## Typed Route Metadata (`RouteMeta` & `routeMeta`)
+
+Attach strongly typed, zero-cast metadata tags to commands, command groups, subcommand groups, and actions with `RouteMeta.key` and `RouteMeta.entry`:
+
+```ts
+import { Command, CommandGroup, Invocation, Middleware, RouteMeta } from "conducord";
+import { Effect } from "effect";
+
+const AuditCategory = RouteMeta.key<"moderation" | "billing">("app/AuditCategory");
+const RateTier = RouteMeta.key<"standard" | "strict">("app/RateTier");
+
+export const modGroup = CommandGroup.meta({
+  description: "Moderation commands",
+  routeMeta: [
+    RouteMeta.entry(AuditCategory, "moderation"),
+    RouteMeta.entry(RateTier, "strict"),
+  ],
+});
+
+export const pingSubcommand = Command.subcommand({
+  description: "Override tier for a single leaf",
+  routeMeta: [RouteMeta.entry(RateTier, "standard")],
+  handler: ({ invocation }) =>
+    Effect.gen(function* () {
+      const category = Invocation.meta(invocation, AuditCategory); // Option.some("moderation")
+      const tier = Invocation.metaOrElse(invocation, RateTier, "standard"); // "standard"
+      yield* Effect.logInfo(`category=${String(category)} tier=${tier}`);
+    }),
+});
+```
+
+`routeMeta` shallow-merges outer-to-inner (`CommandGroup` -> `SubcommandGroup` -> leaf) and is readable in `"pre-ack"` middleware, `"post-ack"` middleware, dynamic `ackPolicy` resolvers, handlers, and `ErrorFormatterContext.invocation`.
+
+For per-group and leaf-level error formatting with fallthrough, see [Per-Group & Leaf `onError`](/conducord/core/events/#per-group--leaf-onerror-with-fallthrough). For command hierarchies deeper than Discord's 3-level limit or multi-modal wizards, see [Command Trees (`conducord/command-tree`)](/conducord/core/command-tree/).
+
 ## Readable `ConducordTypeError<Message>` Diagnostics
 
 Conducord's role-segmented builders (`Command.slash`, `Command.subcommand`, `Command.userMenu`, `Command.messageMenu`, `Command.bindName`, `CommandGroup.make`, `SubcommandGroup.make`, `Conducord.make`, `WorkerHandler.make`, `Middleware.make`) catch invalid configurations directly at the offending field via branded, unconstructable `ConducordTypeError<Message>` diagnostics alongside standard TypeScript assignability and excess-property errors (such as discriminated `RegistrationConfig` mismatches or disallowed fields on `Command.subcommand` and context menus):

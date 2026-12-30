@@ -20,6 +20,7 @@ export {
   type MenuItemActionHandlerContext,
   type ModalActionHandlerContext,
   type ModalActionRouteDefinition,
+  type AnyModalFieldDescriptor,
   type ModalFieldDescriptor,
   type ModalFieldHandle,
   type ModalFieldHandles,
@@ -86,6 +87,7 @@ export { Event, type EventMakeOptions, type EventRouteDefinition } from "#bot/ev
 
 export {
   Guards,
+  isGuardError,
   type GuardDenyOptions,
   type GuardMiddleware,
   type RequireRolesOptions,
@@ -101,13 +103,26 @@ export {
 } from "#bot/invocation";
 
 export {
+  RouteMeta,
+  RouteMetaKeyTypeId,
+  type RouteMetaEntry,
+  type RouteMetaInput,
+  type RouteMetaKey,
+} from "#bot/route-meta";
+
+export {
   ConducordMetrics,
+  ERROR_FORMATTER_FALLBACK,
+  ErrorFormatterFallbackSymbol,
   IngressDecision,
   IngressDenyResponse,
   InteractionDispatcher,
+  isErrorFormatterFallback,
   type DispatcherOptions,
   type ErrorFormatter,
   type ErrorFormatterContext,
+  type ErrorFormatterFallback,
+  type ErrorFormatterResult,
   type FollowupAdapter,
   type IngressInterceptor,
   type IngressLogAnnotations,
@@ -164,6 +179,7 @@ export {
   type MiddlewareScopeOf,
   type MiddlewareStack,
   type MiddlewareTuple,
+  type MiddlewareTupleItem,
   type PartitionedMiddleware,
   type PostAckMiddlewareProvides,
   type PreAckMiddlewareProvides,
@@ -306,6 +322,7 @@ export {
   CustomIdDecodeError,
   CustomIdOverflowError,
   GuardError,
+  ModalFieldDecodeError,
   PluginCollisionError,
   ResponderError,
   ResponderOperation,
@@ -324,3 +341,5 @@ export {
   RuntimeBindings,
   type GatewayCapabilityService,
 } from "#runtime/context";
+
+export { ChannelId, GuildId, MessageId, RoleId, Snowflake, UserId } from "effecord/model";

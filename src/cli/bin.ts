@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { Console, Effect, FileSystem, Layer, Option, Path, Sink, Stdio, Terminal } from "effect";
 import { Argument, Command, Flag, TerminalCapabilities } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
+import { loadProjectConfig } from "./config.ts";
 import { DevRunner } from "./dev.ts";
 import { RouteCodegen } from "./generate.ts";
 import { ProjectInit } from "./init.ts";
@@ -61,14 +62,19 @@ const initCommand = Command.make(
     }),
 ).pipe(Command.withDescription("Scaffold a new Conducord project (vps or worker)"));
 
+const configFlag = Flag.String("config").pipe(
+  Flag.withDescription("Path to conducord.config.ts"),
+  Flag.optional,
+);
+
 const routesFlag = Flag.String("routes").pipe(
   Flag.withDescription("Path to the routes directory containing bot/ and api/"),
-  Flag.withDefault("./src/routes"),
+  Flag.optional,
 );
 
 const outFlag = Flag.String("out").pipe(
   Flag.withDescription("Directory to emit conducord.bot.gen.ts and conducord.api.gen.ts"),
-  Flag.withDefault("./src"),
+  Flag.optional,
 );
 
 const watchFlag = Flag.Boolean("watch").pipe(
@@ -79,30 +85,38 @@ const watchFlag = Flag.Boolean("watch").pipe(
 const generateCommand = Command.make(
   "generate",
   {
+    config: configFlag,
     routes: routesFlag,
     out: outFlag,
     watch: watchFlag,
   },
-  ({ routes, out, watch: shouldWatch }) =>
+  ({ config, routes, out, watch: shouldWatch }) =>
     Effect.gen(function* () {
       const renderer = yield* CliRenderer;
+      const loadedConfig = yield* loadProjectConfig(process.cwd(), config);
+      const cfg = Option.getOrUndefined(loadedConfig)?.config;
+      const resolvedRoutes = Option.getOrElse(routes, () => cfg?.routes ?? "./src/routes");
+      const resolvedOut = Option.getOrElse(out, () => cfg?.out ?? "./src");
+      const plugins = cfg?.codegen?.plugins;
 
       const result = yield* RouteCodegen.emit({
-        routesDir: routes,
-        outDir: out,
+        routesDir: resolvedRoutes,
+        outDir: resolvedOut,
+        plugins: plugins ?? [],
       });
 
       yield* renderer.emit(CliEvent.GenerateCompleted({ result, regenerated: false }));
 
       if (shouldWatch) {
-        yield* renderer.emit(CliEvent.WatchStarted({ routesDir: resolve(routes) }));
+        yield* renderer.emit(CliEvent.WatchStarted({ routesDir: resolve(resolvedRoutes) }));
 
         return yield* Effect.scoped(
           RouteCodegen.watch({
-            routesDir: routes,
-            outDir: out,
+            routesDir: resolvedRoutes,
+            outDir: resolvedOut,
+            plugins: plugins ?? [],
             onGenerated: (updated) =>
-              updated.botChanged || updated.apiChanged
+              updated.botChanged || updated.apiChanged || updated.actionsChanged
                 ? renderer.emit(CliEvent.GenerateCompleted({ result: updated, regenerated: true }))
                 : Effect.void,
             onError: (cause) => renderer.emitError(cause),
@@ -135,6 +149,7 @@ const syncGuildFlag = Flag.String("sync-guild").pipe(
 const devCommand = Command.make(
   "dev",
   {
+    config: configFlag,
     routes: routesFlag,
     out: outFlag,
     entry: entryFlag,
@@ -142,14 +157,22 @@ const devCommand = Command.make(
     hmr: hmrFlag,
     syncGuild: syncGuildFlag,
   },
-  ({ routes, out, entry, target, hmr, syncGuild }) =>
-    DevRunner.run({
-      routesDir: routes,
-      outDir: out,
-      entry,
-      target,
-      hmr,
-      syncGuild,
+  ({ config, routes, out, entry, target, hmr, syncGuild }) =>
+    Effect.gen(function* () {
+      const loadedConfig = yield* loadProjectConfig(process.cwd(), config);
+      const cfg = Option.getOrUndefined(loadedConfig)?.config;
+      const plugins = cfg?.codegen?.plugins;
+
+      return yield* DevRunner.run({
+        routesDir: Option.getOrElse(routes, () => cfg?.routes ?? "./src/routes"),
+        outDir: Option.getOrElse(out, () => cfg?.out ?? "./src"),
+        entry: Option.orElse(entry, () => Option.fromNullishOr(cfg?.entry)),
+        target: Option.orElse(target, () => Option.fromNullishOr(cfg?.target)),
+        hmr,
+        syncGuild: Option.orElse(syncGuild, () => Option.fromNullishOr(cfg?.syncGuild)),
+        plugins: plugins ?? [],
+        configPath: Option.map(loadedConfig, (entry) => entry.path),
+      });
     }),
 ).pipe(Command.withDescription("Run debounced route codegen alongside the local dev server"));
 
@@ -188,6 +211,7 @@ const allowEmptyFlag = Flag.Boolean("allow-empty").pipe(
 const syncCommand = Command.make(
   "sync",
   {
+    config: configFlag,
     manifest: manifestFlag,
     app: appFlag,
     dryRun: dryRunFlag,
@@ -195,9 +219,11 @@ const syncCommand = Command.make(
     guild: guildFlag,
     allowEmpty: allowEmptyFlag,
   },
-  ({ manifest, app, dryRun, global: isGlobal, guild, allowEmpty }) =>
+  ({ config, manifest, app, dryRun, global: isGlobal, guild, allowEmpty }) =>
     Effect.gen(function* () {
       const renderer = yield* CliRenderer;
+      const loadedConfig = yield* loadProjectConfig(process.cwd(), config);
+      const cfg = Option.getOrUndefined(loadedConfig)?.config;
 
       if (Option.isSome(manifest) && Option.isSome(app)) {
         return yield* new CommandSyncCliError({
@@ -205,15 +231,24 @@ const syncCommand = Command.make(
         });
       }
 
+      const defaultManifestPath =
+        cfg?.out !== undefined
+          ? resolve(cfg.out, "conducord.bot.gen.ts")
+          : "./src/conducord.bot.gen.ts";
+
       const sourceOptions = Option.isSome(app)
         ? { appPath: app }
-        : { manifestPath: Option.getOrElse(manifest, () => "./src/conducord.bot.gen.ts") };
+        : { manifestPath: Option.getOrElse(manifest, () => defaultManifestPath) };
+
+      const resolvedGuildId = Option.orElse(guild, () =>
+        isGlobal ? Option.none<string>() : Option.fromNullishOr(cfg?.syncGuild),
+      );
 
       const report = yield* CommandSyncCli.run({
         ...sourceOptions,
         dryRun,
         global: isGlobal,
-        guildId: guild,
+        guildId: resolvedGuildId,
         allowEmpty,
       });
 
@@ -309,7 +344,7 @@ const cliEnvironmentLayer = Layer.mergeAll(
 );
 
 export const runConducordCli = (args: ReadonlyArray<string>) =>
-  Command.runWith(conducordCli, { version: "0.6.0", renderErrors: false })(args).pipe(
+  Command.runWith(conducordCli, { version: "0.7.0", renderErrors: false })(args).pipe(
     Effect.provide(cliEnvironmentLayer),
   );
 

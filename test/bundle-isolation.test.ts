@@ -14,6 +14,14 @@ describe("bundle isolation guardrails", () => {
     expect(source).not.toMatch(/from\s+["']effecord/);
   });
 
+  it("keeps conducord/client/effect free of node:* and effecord imports", async () => {
+    const effectClientPath = join(DIST_DIR, "client", "effect.js");
+    const source = await readFile(effectClientPath, "utf8");
+
+    expect(source).not.toMatch(/from\s+["']node:/);
+    expect(source).not.toMatch(/from\s+["']effecord/);
+  });
+
   it("keeps conducord/lint free of effecord imports", async () => {
     const lintDir = join(DIST_DIR, "lint");
     const files = (await readdir(lintDir)).filter((name) => name.endsWith(".js"));
@@ -52,6 +60,20 @@ describe("bundle isolation guardrails", () => {
       expect(source).not.toMatch(/from\s+["']ioredis/);
       expect(source).not.toMatch(/from\s+["']\.\/prefix/);
       expect(source).not.toMatch(/from\s+["']\.\.\/prefix/);
+    }
+  });
+
+  it("keeps dist/tasks/*.js (excluding drivers/bullmq.js) free of effecord/gateway and node:* imports", async () => {
+    const tasksDir = join(DIST_DIR, "tasks");
+    const files = (await readdir(tasksDir)).filter((name) => name.endsWith(".js"));
+
+    expect(files.length).toBeGreaterThan(0);
+
+    const sources = await Promise.all(files.map((file) => readFile(join(tasksDir, file), "utf8")));
+
+    for (const source of sources) {
+      expect(source).not.toMatch(/from\s+["']effecord\/gateway/);
+      expect(source).not.toMatch(/from\s+["']node:/);
     }
   });
 
@@ -123,5 +145,45 @@ describe("bundle isolation guardrails", () => {
       expect(source).not.toMatch(/from\s+["']zod/);
       expect(source).not.toMatch(/from\s+["']node:/);
     }
+  });
+
+  it("keeps dist/command-tree and dist/internal recursively free of effecord/gateway and node:* imports", async () => {
+    const collectJsFiles = async (dir: string): Promise<Array<string>> => {
+      const entries = await readdir(dir, { withFileTypes: true });
+
+      const nested = await Promise.all(
+        entries.map(async (entry) => {
+          const full = join(dir, entry.name);
+
+          if (entry.isDirectory()) {
+            return collectJsFiles(full);
+          }
+
+          return entry.isFile() && entry.name.endsWith(".js") ? [full] : [];
+        }),
+      );
+
+      return nested.flat();
+    };
+
+    await Promise.all(
+      ["command-tree", "internal"].map(async (sub) => {
+        const dir = join(DIST_DIR, sub);
+        const files = await collectJsFiles(dir);
+
+        expect(files.length).toBeGreaterThan(0);
+
+        if (sub === "command-tree") {
+          expect(files.some((file) => file.endsWith("codegen/index.js"))).toBe(true);
+        }
+
+        const sources = await Promise.all(files.map((file) => readFile(file, "utf8")));
+
+        for (const source of sources) {
+          expect(source).not.toMatch(/from\s+["']effecord\/gateway/);
+          expect(source).not.toMatch(/from\s+["']node:/);
+        }
+      }),
+    );
   });
 });

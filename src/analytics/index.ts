@@ -38,9 +38,11 @@ export {
 export {
   Analytics,
   AnalyticsDisabled,
+  AnalyticsHmacKeyRing,
   AnalyticsHmacSecret,
   AnalyticsPrivacyMode,
   type AnalyticsFilter,
+  type AnalyticsHmacKeyRingConfig,
   type AnalyticsService,
   type AnalyticsTrackOptions,
 } from "#analytics/service";

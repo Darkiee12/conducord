@@ -11,7 +11,7 @@ const pagefindTranslations = {
       .map(([key, value]) => [key.replace("pagefind.", ""), value]),
   ),
   placeholder: searchPlaceholder,
-  zero_results: "Try a different keyword... maybe.",
+  zero_results: "No matching docs. Try another keyword.",
 };
 
 const dataAttributes: DOMStringMap = {
@@ -49,7 +49,7 @@ if (project.trailingSlash === "never") dataAttributes["data-strip-trailing-slash
             <div class="search-container">
               <div id="starlight__search" />
               <div class="search-empty-state" data-search-empty>
-                Type several letters to find...
+                Search commands, APIs, and guides.
               </div>
               <section class="recent-searches" data-recent-searches hidden aria-label="Recent searches">
                 <div class="recent-searches-header">
@@ -624,8 +624,6 @@ if (project.trailingSlash === "never") dataAttributes["data-strip-trailing-slash
     .recent-searches-title {
       font-size: var(--sl-text-xs);
       font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
       color: var(--sl-color-gray-3);
     }
 

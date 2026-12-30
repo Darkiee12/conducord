@@ -1,4 +1,4 @@
-import { Match } from "effect";
+import { Match, Option } from "effect";
 import { extractCauseMessage } from "#cli/output/error";
 import type { CliEvent } from "#cli/output/events";
 
@@ -21,14 +21,22 @@ export const renderAiEvent = (event: CliEvent): string =>
       InitCompleted: ({ result }) =>
         `ok init template=${result.template} name=${result.projectName} dir=${result.targetDir} files=${String(result.filesWritten.length)}`,
       GenerateCompleted: ({ result }) => {
+        const pluginNodes = result.pluginNodes ?? [];
+        const botCount = result.botRoutes.length + pluginNodes.length;
+
         const routes = [
           ...result.botRoutes.map((route) => `bot/${route.normalizedPath}`),
+          ...pluginNodes.map((mounted) =>
+            Option.isSome(mounted.groupSlug)
+              ? `bot/commands/${mounted.rootSlug}/${mounted.groupSlug.value}/${mounted.node.label}`
+              : `bot/commands/${mounted.rootSlug}/${mounted.node.label}`,
+          ),
           ...result.apiRoutes.map((route) => `api/${route.normalizedPath}`),
         ];
 
         const routeSummary = routes.length > 0 ? routes.join(",") : "none";
 
-        return `ok generate bot=${String(result.botRoutes.length)} api=${String(result.apiRoutes.length)} routes=${routeSummary}`;
+        return `ok generate bot=${String(botCount)} api=${String(result.apiRoutes.length)} routes=${routeSummary}`;
       },
       WatchStarted: ({ routesDir }) => `watching routes=${routesDir}`,
       DevStarted: ({ target, mode, detail }) =>

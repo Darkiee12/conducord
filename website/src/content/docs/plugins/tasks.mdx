@@ -108,6 +108,49 @@ const program = Effect.gen(function* () {
 
 On Cloudflare Workers, wire your Worker `scheduled` handler to `scheduler.triggerCron(event.cron)` to run matching static cron tasks without a persistent worker loop.
 
+## Producer / Worker Split (`Task.spec`, `Task.handler`, `TasksPlugin.producer`)
+
+In decoupled topologies (such as a Cloudflare Worker or HTTP API enqueuing jobs onto a Redis/BullMQ queue executed by a separate Gateway/VPS worker), split task definitions into a pure contract (`Task.spec`) and a worker-only implementation (`Task.handler`):
+
+```ts
+import { Effect, Schema } from "effect";
+import { Task, TaskProducer, TasksPlugin } from "conducord/tasks";
+
+// Shared package (edge-safe, zero worker dependencies)
+export const syncGuildSpec = Task.spec({
+  name: "sync-guild",
+  schema: Schema.Struct({ guildId: Schema.String }),
+  retry: { maxAttempts: 3, initialDelay: "5 seconds" },
+});
+
+// Worker package (attaches handler + worker-only services)
+export const syncGuildTask = Task.handler(syncGuildSpec, {
+  execute: ({ data }) =>
+    Effect.gen(function* () {
+      const db = yield* GuildDatabase;
+      yield* db.sync(data.guildId);
+    }),
+});
+```
+
+Register `TasksPlugin.producer` on the producer process so it provides `TaskProducer` (`scheduleOnce`, `scheduleDelay`, `cancel`, `cancelByKey`, `list`) without calling `driver.start()` or leaking worker-only `R` requirements into the producer's `Conducord.make`:
+
+```ts
+// Producer app (only depends on specs + driver)
+const producerPlugin = TasksPlugin.producer({
+  specs: [syncGuildSpec],
+  driver: redisProducerDriverLayer,
+});
+
+// Inside a command or RPC handler
+const enqueue = Effect.gen(function* () {
+  const producer = yield* TaskProducer;
+  yield* producer.scheduleDelay(syncGuildSpec, { delay: "30 seconds" }, { guildId: "123" });
+});
+```
+
+`TasksPlugin.make` also provides both `TaskScheduler` and `TaskProducer` from the same runtime, so handlers that yield `TaskProducer` work unchanged in both monolithic and split deployments.
+
 ## Durable Redis Driver (`conducord/tasks/bullmq`)
 
 For production VPS bots that need persistence across restarts, install `bullmq` (`^5.0.0 || ^6.0.0`) and swap the driver to `BullMQTaskDriver.layer`:

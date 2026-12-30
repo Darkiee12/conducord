@@ -22,7 +22,9 @@ export {
 export {
   RateLimit,
   type RateLimitGuardOptions,
+  type RateLimitGuardPolicyConfig,
   type RateLimitMiddlewareOptions,
+  type RateLimitRefundPredicate,
 } from "./middleware.ts";
 
 export {
@@ -37,6 +39,10 @@ export { RateLimitPolicyEvaluator, type ResolvedRateLimitBudget } from "./policy
 
 export {
   RateLimitStore,
+  peekRateLimit,
+  purgeRateLimitPrefix,
+  refundRateLimit,
+  resetRateLimit,
   type MemoryRateLimitStoreOptions,
   type RateLimitStoreService,
   type RedisRateLimitClient,
@@ -48,6 +54,7 @@ export {
 export {
   DmFallbackPolicy,
   HttpProxyTrust,
+  RateLimitConsumeMode,
   RateLimitDecision,
   RateLimitOverride,
   RateLimitResult,
@@ -55,6 +62,7 @@ export {
   RateLimitTarget,
   StoreFailureMode,
   type RateLimitBypassConfig,
+  type RateLimitConsumeOptions,
   type RateLimitDeniedContext,
   type RateLimitPolicy,
   type RateLimitRouteRule,

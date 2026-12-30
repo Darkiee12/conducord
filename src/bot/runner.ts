@@ -243,14 +243,16 @@ export const BotRunner = {
     AppE = never,
     HttpR = never,
     HttpE = never,
+    RuntimeOut = never,
+    RuntimeE = never,
     ErrR = never,
     IngressR = never,
   >(
-    app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE>,
+    app: ConducordApp<E, RouteR, AppR, AppE, HttpR, HttpE, RuntimeOut, RuntimeE>,
     options: BotRunnerOptions<E, ErrR, IngressR> = {},
   ): BotRunner<
-    Exclude<RouteR | ErrR | IngressR, AppR | GatewayCapability | ReadinessGate>,
-    AppE
+    Exclude<RouteR | ErrR | IngressR, AppR | RuntimeOut | GatewayCapability | ReadinessGate>,
+    AppE | RuntimeE
   > => {
     const eventsOnly = options.eventsOnly ?? false;
     const memoMap = options.memoMap ?? Layer.makeMemoMapUnsafe();
@@ -372,7 +374,7 @@ export const BotRunner = {
 
         const followupSemaphore =
           permits > 0
-            ? Option.some(Semaphore.makeUnsafe(permits))
+            ? Option.some(yield* Semaphore.make(permits))
             : Option.none<Semaphore.Semaphore>();
 
         const interactionsStream = gateway.fromEvent("InteractionCreate").pipe(
@@ -404,7 +406,7 @@ export const BotRunner = {
 
     const scopedStart = makeScopedStart();
 
-    const runnerLayer = Layer.mergeAll(
+    const baseLayer = Layer.mergeAll(
       app.appLayer,
       GatewayCapability.live,
       Layer.fresh(ReadinessGate.live),
@@ -412,13 +414,20 @@ export const BotRunner = {
 
     const start: Effect.Effect<
       void,
-      AppE,
+      AppE | RuntimeE,
       | DiscordGateway
       | DiscordRest
-      | Exclude<RouteR | ErrR | IngressR, AppR | GatewayCapability | ReadinessGate>
+      | Exclude<RouteR | ErrR | IngressR, AppR | RuntimeOut | GatewayCapability | ReadinessGate>
     > = Effect.scoped(
       Effect.gen(function* () {
         const scope = yield* Effect.scope;
+
+        const runnerLayer: Layer.Layer<
+          AppR | RuntimeOut | GatewayCapability | ReadinessGate,
+          AppE | RuntimeE,
+          DiscordRest
+        > = Layer.provideMerge(app.runtimeLayer, baseLayer);
+
         const context = yield* Layer.buildWithMemoMap(runnerLayer, memoMap, scope);
 
         return yield* scopedStart.pipe(Effect.provide(context));

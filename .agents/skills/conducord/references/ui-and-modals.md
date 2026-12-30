@@ -46,7 +46,7 @@ const ItemList = ({ items, limit = 10 }: { readonly items: ReadonlyArray<string>
 
 - `<ActionRow>`: max **5** `<Button>`/`<OverflowMenu>` components combined OR **1** select menu; never mix buttons/overflow menus with selects.
 - `<Button>` (discriminated union):
-  - Interactive: `customId` (`ButtonCustomId`) + (`label` and/or `emoji`), optional `style?: "primary" | "secondary" | "success" | "danger"`, `disabled?`.
+  - Interactive: `customId` (`ButtonCustomId` (imported from `"conducord"`)) + (`label` and/or `emoji`), optional `style?: "primary" | "secondary" | "success" | "danger"`, `disabled?`.
   - Link: `url` + (`label` and/or `emoji`), optional `style?: "link"`, `disabled?`.
   - Premium: `style="premium"` + `skuId` (forbids `customId`, `url`, `label`, `emoji`).
 - Selects (require matching branded `SelectCustomId<Kind>`):
@@ -87,6 +87,11 @@ yield* InitialResponder.modalUi(
 
 All 12 Modal V2 controls (all take `field`):
 `ShortInput`, `ParagraphInput`, `ModalStringSelect`, `ModalUserSelect`, `ModalRoleSelect`, `ModalChannelSelect`, `ModalMentionableSelect`, `FileUpload`, `Checkbox`, `CheckboxGroup` (`<CheckboxGroupOption>`), `RadioGroup` (`<RadioGroupOption>`), `ColorPicker` (`default?: number`, `required?: boolean`, paired with `ModalField.colorPicker()` returning `number` / `Option<number>`).
+
+### Schema-Validated `ModalField.text`
+- `ModalField.text({ schema, required? })` decodes modal text submissions through any Effect v4 `Schema` (e.g. `ModalField.text({ schema: Schema.FiniteFromString.pipe(Schema.check(Schema.isInt(), Schema.isGreaterThan(0))) })` or `ModalField.text({ required: false, schema: Schema.Trim.pipe(Schema.check(Schema.isMinLength(3))) })`; see `website/src/content/docs/core/actions.mdx`).
+  - Required fields fail with `ModalFieldDecodeError` on empty or invalid input (routed through `onError`).
+  - Optional fields (`required: false`) bypass the schema on empty/missing input to `Option.none()`, and fail with `ModalFieldDecodeError` on non-empty invalid input.
 
 ## Rich Text, Embeds & Polls
 

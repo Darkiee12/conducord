@@ -84,7 +84,7 @@ If you want to compose Gateway supervision inside an Effect program (for example
 
 ```ts
 import { Effect, Layer } from "effect";
-import { FetchHttpClient } from "effect/unstable/http";
+import { FetchHttpClient } from "effect/http";
 import { DiscordClient, DiscordConfig } from "effecord";
 
 const gatewayLayer = DiscordClient.layerConfig.pipe(
@@ -98,6 +98,27 @@ const program = DiscordClient.supervise(runner.start).pipe(
 ```
 
 For app background workers and reconciliation loops that need access to `appLayer`, `ReadinessGate`, or graceful shutdown, register them via [`Conducord.make({ daemons })` or `Plugin.make({ daemons })`](../plugins/custom-plugins/#background-daemons--readinessgate) instead of manually building layers with `runner.memoMap`.
+
+### `runtimeLayer` for `DiscordRest`-Dependent Services
+
+Services that depend on Effecord's `DiscordRest` (for example, guild/member lookup repositories or Discord audit helpers) cannot live in `appLayer` if the same `ConducordApp` is also mounted on `HttpEdge.httpFromApp`, `WorkerHandler`, or `CommandSync` where `DiscordRest` is not provided.
+
+Pass those layers via `runtimeLayer` on `Conducord.make`:
+
+```ts
+import { Layer } from "effect";
+import { Conducord } from "conducord";
+
+export const app = Conducord.make({
+  routes: botRoutes,
+  appLayer: DatabaseLive,
+  // May depend on AppR, plugin services, and DiscordRest
+  runtimeLayer: DiscordAuditServiceLive,
+});
+```
+
+- `BotRunner.make` composes `app.runtimeLayer` over `appLayer` + `DiscordRest` using the runner's shared `Layer.MemoMap`, making its provided services available to Gateway commands, actions, events, and daemons.
+- `HttpEdge`, `WorkerHandler`, `CommandSync`, and CLI tools ignore `runtimeLayer` cleanly without requiring `DiscordRest`.
 
 ### `BotRunnerOptions` Reference
 
@@ -118,6 +139,49 @@ For app background workers and reconciliation loops that need access to `appLaye
 - **Hybrid Edge + Gateway**: Serve Discord interactions at the edge with `WorkerHandler` or `HttpEdge.fromApp`, and run `BotRunner.make(builtApp, { eventsOnly: true })` on a VPS for Gateway events, prefix commands, and plugin daemons.
 
 For calling your RPC endpoints from browsers or SSR loaders, see [`conducord/client`](../plugins/custom-plugins/#zero-dependency-browser--ssr-client-conducordclient) (`Client.make`, `Client.fromRequest`, `Client.withOptions`, and `ClientCallOptions`).
+
+### Mounting onto an Existing `ManagedRuntime` (`HttpEdge.fromRuntime`)
+
+When hosting Conducord RPC or raw HTTP routes inside an existing web framework (such as TanStack Start, Hono, or a custom Bun server) that already manages its own `ManagedRuntime`, use `HttpEdge.fromRuntime` to reuse that runtime without rebuilding `appLayer` or disposing the caller's runtime on `dispose()`. Pass `basePath` to strip a mount prefix cleanly on path-segment boundaries:
+
+```ts
+import { ManagedRuntime } from "effect";
+import { HttpEdge } from "conducord/http";
+import { RateLimit } from "conducord/rate-limit";
+
+const runtime = ManagedRuntime.make(AppServicesLive);
+
+const edge = HttpEdge.fromRuntime(builtApp, runtime, {
+  basePath: "/api/bot",
+  rpcPath: "/rpc",
+  middleware: RateLimit.httpMiddleware({
+    window: "1 minute",
+    limit: 60,
+    trustProxy: "cloudflare",
+  }),
+});
+
+export const handleRequest = (request: Request) => edge.fetch(request);
+```
+
+### Effect-Native RPC Client (`conducord/client/effect`)
+
+For Effect v4 callers (SSR loaders, services, or browser apps using Effect), `conducord/client/effect` wraps `conducord/client` in typed `Effect.Effect<Success, RpcClientFailure<Error>>` with automatic fiber interruption wired to `AbortController` / `AbortSignal` (edge-safe, zero `node:*`, zero `effecord`):
+
+```ts
+import { Effect } from "effect";
+import { EffectClient } from "conducord/client/effect";
+import type { ApiContract } from "./conducord.api.gen";
+
+const rpc = EffectClient.make<ApiContract>({
+  url: "https://bot.example.com/api/bot/rpc",
+  timeoutMs: 5_000,
+});
+
+// Interrupting this Effect fiber automatically aborts the underlying HTTP fetch:
+const fetchStats = (guildId: string) =>
+  rpc.getGuildStats({ guildId }).pipe(Effect.timeout("2 seconds"));
+```
 
 ## Compile-Time Runtime Safety
 

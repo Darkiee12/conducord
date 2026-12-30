@@ -211,6 +211,7 @@ export interface FileUploadProps {
   readonly minValues?: number;
   readonly maxValues?: number;
   readonly required?: boolean;
+  readonly fileTypes?: ReadonlyArray<string>;
   readonly disabled?: never;
 }
 
@@ -222,6 +223,7 @@ export const FileUpload = (props: FileUploadProps): SubNode =>
         minValues: Option.fromUndefinedOr(props.minValues),
         maxValues: Option.fromUndefinedOr(props.maxValues),
         required: Option.fromUndefinedOr(props.required),
+        fileTypes: Option.fromUndefinedOr(props.fileTypes),
       }),
     }),
   });

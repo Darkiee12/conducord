@@ -1,4 +1,4 @@
-import { Data, Option, Schema } from "effect";
+import { Data, Option, Predicate, Schema } from "effect";
 
 export const UiValidationErrorCode = Schema.Literals([
   "MAX_ACTION_ROWS",
@@ -77,7 +77,10 @@ export class GuardError extends Data.TaggedError("GuardError")<{
   readonly code: GuardErrorCode;
   readonly message: string;
   readonly retryAfterMs: Option.Option<number>;
-}> {}
+}> {
+  static readonly is = (value: unknown): value is GuardError =>
+    value instanceof GuardError || Predicate.isTagged(value, "GuardError");
+}
 
 export class StaleInteractionError extends Data.TaggedError("StaleInteractionError")<{
   readonly routeKey: string;
@@ -85,6 +88,15 @@ export class StaleInteractionError extends Data.TaggedError("StaleInteractionErr
   readonly actual: string;
   readonly reason: string;
 }> {}
+
+export class ModalFieldDecodeError extends Data.TaggedError("ModalFieldDecodeError")<{
+  readonly field: string;
+  readonly reason: string;
+  readonly routeKey: string;
+}> {
+  static readonly is = (value: unknown): value is ModalFieldDecodeError =>
+    value instanceof ModalFieldDecodeError || Predicate.isTagged(value, "ModalFieldDecodeError");
+}
 
 export class UiValidationError extends Data.TaggedError("UiValidationError")<{
   readonly code: UiValidationErrorCode;

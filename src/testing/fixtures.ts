@@ -1,15 +1,30 @@
-import { Data, HashMap, Option, Predicate, Record as EffectRecord, Schema } from "effect";
+import {
+  type Cause,
+  Data,
+  HashMap,
+  Option,
+  Predicate,
+  Record as EffectRecord,
+  Schema,
+} from "effect";
+import {
+  ERROR_FORMATTER_FALLBACK,
+  type ErrorFormatterContext,
+  type LifecycleError,
+} from "#bot/error-formatter";
+import type { Invocation } from "#bot/invocation";
 import {
   ApplicationCommandAutocompleteInteraction,
   ApplicationCommandInteraction,
   ApplicationCommandType,
+  type Interaction,
   InteractionContextType,
   InteractionType,
   MessageComponentInteraction,
   ModalSubmitInteraction,
 } from "effecord/model/interaction";
 import { Message, MessageId } from "effecord/model/message";
-import { Permission, type PermissionFlag } from "effecord/model/permission";
+import { Permission, PermissionFlag } from "effecord/model/permission";
 import { User, UserId } from "effecord/model/user";
 
 const decodeSlashOrMenuInteraction = Schema.decodeSync(ApplicationCommandInteraction);
@@ -21,8 +36,11 @@ const decodeUser = Schema.decodeSync(User);
 const decodeUserId = Schema.decodeSync(UserId);
 const decodeMessageId = Schema.decodeSync(MessageId);
 
-const PermissionFlagSchema = Schema.declare<PermissionFlag>((input): input is PermissionFlag =>
-  Predicate.isString(input),
+const VALID_PERMISSION_FLAGS: ReadonlySet<string> = new Set(HashMap.keys(PermissionFlag));
+
+const PermissionFlagSchema = Schema.declare<PermissionFlag>(
+  (input): input is PermissionFlag =>
+    Predicate.isString(input) && VALID_PERMISSION_FLAGS.has(input),
 );
 
 export type PermissionsInput = ReadonlyArray<PermissionFlag> | string;
@@ -218,9 +236,11 @@ export const TestFixtures = {
     commandName: string,
     target: ContextMenuTarget,
     base: NormalizedTestInvocationBase,
-  ): ApplicationCommandInteraction =>
-    decodeSlashOrMenuInteraction({
-      ...resolveBaseFields(base),
+  ): ApplicationCommandInteraction => {
+    const resolvedBase = resolveBaseFields(base);
+
+    return decodeSlashOrMenuInteraction({
+      ...resolvedBase,
       type: InteractionType.enums.ApplicationCommand,
       data: ContextMenuTarget.$match(target, {
         User: ({ targetId }) => ({
@@ -228,15 +248,53 @@ export const TestFixtures = {
           name: commandName,
           type: ApplicationCommandType.enums.User,
           target_id: targetId,
+          resolved: {
+            users: {
+              [targetId]: {
+                id: targetId,
+                username: "target",
+                discriminator: "0",
+                global_name: null,
+                avatar: null,
+              },
+            },
+          },
         }),
         Message: ({ targetId }) => ({
           id: defaults.commandId,
           name: commandName,
           type: ApplicationCommandType.enums.Message,
           target_id: targetId,
+          resolved: {
+            messages: {
+              [targetId]: {
+                id: targetId,
+                channel_id: resolvedBase.channel_id,
+                author: {
+                  id: resolvedBase.member?.user.id ?? resolvedBase.user?.id ?? defaults.userId,
+                  username: "author",
+                  discriminator: "0",
+                  global_name: null,
+                  avatar: null,
+                },
+                content: "",
+                timestamp: "2026-01-01T00:00:00.000Z",
+                edited_timestamp: null,
+                tts: false,
+                mention_everyone: false,
+                mentions: [],
+                mention_roles: [],
+                attachments: [],
+                embeds: [],
+                pinned: false,
+                type: 0,
+              },
+            },
+          },
         }),
       }),
-    }),
+    });
+  },
 
   buildAutocompleteInteraction: (
     commandName: string,
@@ -311,3 +369,27 @@ export const TestFixtures = {
 
   parseMessageId: (id: string): MessageId => decodeMessageId(id),
 } as const;
+
+export interface TestErrorFormatterContextOptions<E = never> {
+  readonly cause: Cause.Cause<E | LifecycleError>;
+  readonly traceId?: string | undefined;
+  readonly interaction?: Interaction | undefined;
+  readonly routeKey?: string | undefined;
+  readonly invocation?: Invocation | undefined;
+  readonly locale?: string | undefined;
+  readonly guildLocale?: string | undefined;
+}
+
+export const makeTestErrorFormatterContext = <E = never>(
+  options: TestErrorFormatterContextOptions<E>,
+): ErrorFormatterContext<E> => ({
+  cause: options.cause,
+  traceId: Option.fromUndefinedOr(options.traceId),
+  interaction:
+    options.interaction ?? TestFixtures.buildSlashInteraction("test", TestFixtures.decodeBase()),
+  routeKey: Option.fromUndefinedOr(options.routeKey),
+  invocation: Option.fromUndefinedOr(options.invocation),
+  locale: Option.fromUndefinedOr(options.locale),
+  guildLocale: Option.fromUndefinedOr(options.guildLocale),
+  fallback: () => ERROR_FORMATTER_FALLBACK,
+});

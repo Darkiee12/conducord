@@ -1,9 +1,23 @@
-import { Array as Arr, Effect, Match, Pipeable, Predicate, Result, Schema } from "effect";
+import {
+  Array as Arr,
+  Context,
+  Effect,
+  type Exit,
+  Match,
+  Pipeable,
+  Predicate,
+  Result,
+  Schema,
+} from "effect";
 import type { Invocation } from "#bot/invocation";
 import type { ConducordTypeError } from "#bot/metadata";
 import type { AllResponders } from "#bot/primitives";
 
 export const MiddlewareStackTypeId: unique symbol = Symbol.for("conducord/MiddlewareStack");
+
+export const MiddlewareFilterableTypeId: unique symbol = Symbol.for(
+  "conducord/MiddlewareFilterable",
+);
 
 export const MiddlewarePhase = Schema.Literals(["pre-ack", "post-ack"]);
 
@@ -20,19 +34,26 @@ export interface MiddlewareDefinition<
   R = never,
   Scope extends MiddlewareScope = "all",
   Phase extends MiddlewarePhase = "post-ack",
+  Filterable extends boolean = boolean,
 > {
   readonly kind: "Middleware";
   readonly name: string;
   readonly scope: Scope;
   readonly phase: Phase;
+  readonly filterable?: true;
+  readonly [MiddlewareFilterableTypeId]?: () => Filterable;
   readonly run: <NextE, NextR>(
     context: ContextInput,
     next: Effect.Effect<void, NextE, NextR>,
   ) => Effect.Effect<void, E | NextE, Exclude<NextR, Provides> | R>;
 }
 
+export type MiddlewareTupleItem<MwE = never, MwR = never> =
+  | MiddlewareDefinition<Invocation, never, MwE, MwR, MiddlewareScope, MiddlewarePhase>
+  | AnyMiddlewareStack<Invocation, MwE, MwR>;
+
 export type MiddlewareTuple<MwE = never, MwR = never> = ReadonlyArray<
-  MiddlewareDefinition<Invocation, never, MwE, MwR, MiddlewareScope, MiddlewarePhase>
+  MiddlewareTupleItem<MwE, MwR>
 >;
 
 export interface MiddlewareStackProvidesWitness<
@@ -184,18 +205,202 @@ export type MiddlewareScopeOf<M> = M extends { readonly scope: infer Scope } ? S
 
 export type MiddlewarePhaseOf<M> = M extends { readonly phase: infer Phase } ? Phase : never;
 
+interface MiddlewareFoldState<E, R, PreP, PostP, AutoP, PreR, AutoR> {
+  readonly e: E;
+  readonly r: R;
+  readonly preP: PreP;
+  readonly postP: PostP;
+  readonly autoP: AutoP;
+  readonly preR: PreR;
+  readonly autoR: AutoR;
+}
+
+type InitialMiddlewareFoldState = MiddlewareFoldState<
+  never,
+  never,
+  never,
+  never,
+  never,
+  never,
+  never
+>;
+
+type FoldMiddlewareStep<State, Item> =
+  State extends MiddlewareFoldState<
+    infer E1,
+    infer R1,
+    infer PreP1,
+    infer PostP1,
+    infer AutoP1,
+    infer PreR1,
+    infer AutoR1
+  >
+    ? Item extends MiddlewareDefinition<
+        infer _Ctx,
+        infer Provides2,
+        infer E2,
+        infer R2,
+        infer Scope2,
+        infer Phase2
+      >
+      ? MiddlewareFoldState<
+          E1 | E2,
+          R1 | Exclude<R2, AvailableProvidesFor<PreP1, PostP1, AutoP1, Scope2, Phase2>>,
+          [Phase2] extends ["pre-ack"] ? PreP1 | Provides2 : PreP1,
+          [Phase2] extends ["post-ack"] ? PostP1 | Provides2 : PostP1,
+          [Scope2] extends ["all"] ? AutoP1 | Provides2 : AutoP1,
+          [Phase2] extends ["post-ack"] ? PreR1 : PreR1 | Exclude<R2, PreP1>,
+          [Scope2] extends ["execute"] ? AutoR1 : AutoR1 | Exclude<R2, AutoP1>
+        >
+      : Item extends MiddlewareStack<
+            infer _Ctx,
+            infer E2,
+            infer R2,
+            infer PreP2,
+            infer PostP2,
+            infer AutoP2,
+            infer PreR2,
+            infer AutoR2
+          >
+        ? MiddlewareFoldState<
+            E1 | E2,
+            R1 | Exclude<R2, Extract<PreP1, AutoP1>>,
+            PreP1 | PreP2,
+            PostP1 | PostP2,
+            AutoP1 | AutoP2,
+            PreR1 | Exclude<PreR2, PreP1>,
+            AutoR1 | Exclude<AutoR2, AutoP1>
+          >
+        : Item extends AnyMiddlewareStack<infer _Ctx, infer E2, infer R2>
+          ? MiddlewareFoldState<
+              E1 | E2,
+              R1 | Exclude<R2, Extract<PreP1, AutoP1>>,
+              PreP1,
+              PostP1,
+              AutoP1,
+              PreR1 | Exclude<R2, PreP1>,
+              AutoR1 | Exclude<R2, AutoP1>
+            >
+          : State
+    : State;
+
+type FoldMiddlewareTuple<
+  Tuple extends ReadonlyArray<unknown>,
+  State = InitialMiddlewareFoldState,
+> = Tuple extends readonly [infer Head, ...infer Tail]
+  ? FoldMiddlewareTuple<Tail, FoldMiddlewareStep<State, Head>>
+  : State;
+
+type MiddlewareTupleItemError<Item> =
+  Item extends AnyMiddlewareStack<infer _Ctx, infer E, infer _R> ? E : MiddlewareError<Item>;
+
+type MiddlewareTupleItemRequirements<Item> =
+  Item extends AnyMiddlewareStack<infer _Ctx, infer _E, infer R> ? R : MiddlewareRequirements<Item>;
+
+type MiddlewareTupleItemPreAckRequirements<Item> =
+  Item extends MiddlewareStack<
+    infer _Ctx,
+    infer _E,
+    infer _R,
+    infer _Pre,
+    infer _Post,
+    infer _Auto,
+    infer PreR,
+    infer _AutoR
+  >
+    ? PreR
+    : Item extends AnyMiddlewareStack<infer _Ctx, infer _E, infer R>
+      ? R
+      : PreAckMiddlewareRequirements<Item>;
+
+type MiddlewareTupleItemAutoRequirements<Item> =
+  Item extends MiddlewareStack<
+    infer _Ctx,
+    infer _E,
+    infer _R,
+    infer _Pre,
+    infer _Post,
+    infer _Auto,
+    infer _PreR,
+    infer AutoR
+  >
+    ? AutoR
+    : Item extends AnyMiddlewareStack<infer _Ctx, infer _E, infer R>
+      ? R
+      : AutocompleteMiddlewareRequirements<Item>;
+
+type MiddlewareTupleItemProvides<Item> =
+  Item extends MiddlewareStack<
+    infer _Ctx,
+    infer _E,
+    infer _R,
+    infer Pre,
+    infer Post,
+    infer _Auto,
+    infer _PreR,
+    infer _AutoR
+  >
+    ? Pre | Post
+    : MiddlewareProvides<Item>;
+
+type MiddlewareTupleItemPreAckProvides<Item> =
+  Item extends MiddlewareStack<
+    infer _Ctx,
+    infer _E,
+    infer _R,
+    infer Pre,
+    infer _Post,
+    infer _Auto,
+    infer _PreR,
+    infer _AutoR
+  >
+    ? Pre
+    : PreAckMiddlewareProvides<Item>;
+
+type MiddlewareTupleItemPostAckProvides<Item> =
+  Item extends MiddlewareStack<
+    infer _Ctx,
+    infer _E,
+    infer _R,
+    infer _Pre,
+    infer Post,
+    infer _Auto,
+    infer _PreR,
+    infer _AutoR
+  >
+    ? Post
+    : PostAckMiddlewareProvides<Item>;
+
+type MiddlewareTupleItemAutoProvides<Item> =
+  Item extends MiddlewareStack<
+    infer _Ctx,
+    infer _E,
+    infer _R,
+    infer _Pre,
+    infer _Post,
+    infer Auto,
+    infer _PreR,
+    infer _AutoR
+  >
+    ? Auto
+    : AutocompleteMiddlewareProvides<Item>;
+
 export type MiddlewareInputError<M> =
   M extends AnyMiddlewareStack<infer _Ctx, infer E, infer _R>
     ? E
     : M extends ReadonlyArray<infer Item>
-      ? MiddlewareError<Item>
+      ? number extends M["length"]
+        ? MiddlewareTupleItemError<Item>
+        : FoldMiddlewareTuple<M>["e"]
       : never;
 
 export type MiddlewareInputRequirements<M> =
   M extends AnyMiddlewareStack<infer _Ctx, infer _E, infer R>
     ? R
     : M extends ReadonlyArray<infer Item>
-      ? MiddlewareRequirements<Item>
+      ? number extends M["length"]
+        ? MiddlewareTupleItemRequirements<Item>
+        : FoldMiddlewareTuple<M>["r"]
       : never;
 
 export type MiddlewareInputPreAckRequirements<M> =
@@ -213,7 +418,9 @@ export type MiddlewareInputPreAckRequirements<M> =
     : M extends AnyMiddlewareStack<infer _Ctx, infer _E, infer R>
       ? R
       : M extends ReadonlyArray<infer Item>
-        ? PreAckMiddlewareRequirements<Item>
+        ? number extends M["length"]
+          ? MiddlewareTupleItemPreAckRequirements<Item>
+          : FoldMiddlewareTuple<M>["preR"]
         : never;
 
 export type MiddlewareInputAutoRequirements<M> =
@@ -231,7 +438,9 @@ export type MiddlewareInputAutoRequirements<M> =
     : M extends AnyMiddlewareStack<infer _Ctx, infer _E, infer R>
       ? R
       : M extends ReadonlyArray<infer Item>
-        ? AutocompleteMiddlewareRequirements<Item>
+        ? number extends M["length"]
+          ? MiddlewareTupleItemAutoRequirements<Item>
+          : FoldMiddlewareTuple<M>["autoR"]
         : never;
 
 export type MiddlewareInputProvides<M> =
@@ -247,7 +456,9 @@ export type MiddlewareInputProvides<M> =
   >
     ? Pre | Post
     : M extends ReadonlyArray<infer Item>
-      ? MiddlewareProvides<Item>
+      ? number extends M["length"]
+        ? MiddlewareTupleItemProvides<Item>
+        : FoldMiddlewareTuple<M>["preP"] | FoldMiddlewareTuple<M>["postP"]
       : never;
 
 export type MiddlewareInputPreAckProvides<M> =
@@ -263,7 +474,9 @@ export type MiddlewareInputPreAckProvides<M> =
   >
     ? Pre
     : M extends ReadonlyArray<infer Item>
-      ? PreAckMiddlewareProvides<Item>
+      ? number extends M["length"]
+        ? MiddlewareTupleItemPreAckProvides<Item>
+        : FoldMiddlewareTuple<M>["preP"]
       : never;
 
 export type MiddlewareInputPostAckProvides<M> =
@@ -279,7 +492,9 @@ export type MiddlewareInputPostAckProvides<M> =
   >
     ? Post
     : M extends ReadonlyArray<infer Item>
-      ? PostAckMiddlewareProvides<Item>
+      ? number extends M["length"]
+        ? MiddlewareTupleItemPostAckProvides<Item>
+        : FoldMiddlewareTuple<M>["postP"]
       : never;
 
 export type MiddlewareInputAutoProvides<M> =
@@ -295,7 +510,9 @@ export type MiddlewareInputAutoProvides<M> =
   >
     ? Auto
     : M extends ReadonlyArray<infer Item>
-      ? AutocompleteMiddlewareProvides<Item>
+      ? number extends M["length"]
+        ? MiddlewareTupleItemAutoProvides<Item>
+        : FoldMiddlewareTuple<M>["autoP"]
       : never;
 
 export type DisallowRespondersInMiddleware<Mws> =
@@ -308,6 +525,7 @@ export interface AnyMiddleware<ContextInput = Invocation, E = never, R = never> 
   readonly name: string;
   readonly scope: MiddlewareScope;
   readonly phase: MiddlewarePhase;
+  readonly filterable?: true;
   readonly run: <NextE, NextR>(
     context: ContextInput,
     next: Effect.Effect<void, NextE, NextR>,
@@ -325,6 +543,7 @@ export interface MiddlewareMakeOptions<
   readonly name: string;
   readonly scope?: Scope;
   readonly phase?: Phase;
+  readonly filterable?: true;
   readonly run: <NextE, NextR>(
     context: ContextInput,
     next: Effect.Effect<void, NextE, NextR>,
@@ -338,7 +557,7 @@ export interface PartitionedMiddleware<ContextInput, E, R> {
 
 export const resolveMiddlewareList = <ContextInput, E, R>(
   input:
-    | ReadonlyArray<AnyMiddleware<ContextInput, E, R>>
+    | ReadonlyArray<AnyMiddleware<ContextInput, E, R> | AnyMiddlewareStack<ContextInput, E, R>>
     | AnyMiddlewareStack<ContextInput, E, R>
     | undefined,
 ): ReadonlyArray<AnyMiddleware<ContextInput, E, R>> => {
@@ -350,7 +569,17 @@ export const resolveMiddlewareList = <ContextInput, E, R>(
     return input.middlewares;
   }
 
-  return input;
+  const flattened: Array<AnyMiddleware<ContextInput, E, R>> = [];
+
+  for (const item of input) {
+    if (item.kind === "MiddlewareStack") {
+      flattened.push(...item.middlewares);
+    } else {
+      flattened.push(item);
+    }
+  }
+
+  return flattened;
 };
 
 export const filterAutocompleteMiddleware = <ContextInput, E, R>(
@@ -626,25 +855,78 @@ function makeMiddleware<
   readonly name: string;
   readonly scope?: MiddlewareScope | ConducordTypeError<string>;
   readonly phase?: MiddlewarePhase | ConducordTypeError<string>;
+  readonly filterable?: true;
   readonly run: <NextE, NextR>(
     context: ContextInput,
     next: Effect.Effect<void, NextE, NextR>,
   ) => Effect.Effect<void, E | NextE, Exclude<NextR, Provides> | R>;
 }): MiddlewareDefinition<ContextInput, Provides, E, R, MiddlewareScope, MiddlewarePhase> {
+  const scope = Predicate.isString(options.scope) ? options.scope : "all";
+  const phase = Predicate.isString(options.phase) ? options.phase : "post-ack";
+
+  if (options.filterable === true) {
+    return {
+      kind: "Middleware",
+      name: options.name,
+      scope,
+      phase,
+      filterable: true as const,
+      run: options.run,
+    };
+  }
+
   return {
     kind: "Middleware",
     name: options.name,
-    scope: Predicate.isString(options.scope) ? options.scope : "all",
-    phase: Predicate.isString(options.phase) ? options.phase : "post-ack",
+    scope,
+    phase,
     run: options.run,
   };
 }
+
+const chainMiddleware = <const Mws extends ReadonlyArray<MiddlewareTupleItem<unknown, unknown>>>(
+  ...middlewares: Mws
+): MiddlewareStack<
+  Invocation,
+  FoldMiddlewareTuple<Mws>["e"],
+  FoldMiddlewareTuple<Mws>["r"],
+  FoldMiddlewareTuple<Mws>["preP"],
+  FoldMiddlewareTuple<Mws>["postP"],
+  FoldMiddlewareTuple<Mws>["autoP"],
+  FoldMiddlewareTuple<Mws>["preR"],
+  FoldMiddlewareTuple<Mws>["autoR"]
+> => makeStack(resolveMiddlewareList(middlewares));
 
 export const Middleware = {
   make: makeMiddleware,
   empty: emptyMiddlewareStack,
   from: fromMiddleware,
+  chain: chainMiddleware,
   andThen: andThenMiddleware,
   concat: concatMiddlewareStack,
   runChain: runMiddlewareChain,
 } as const;
+
+export type PreAckRollbackHook = (exit: Exit.Exit<void, unknown>) => Effect.Effect<void>;
+
+export const PreAckRollbackHooks = Context.Reference<ReadonlyArray<PreAckRollbackHook>>(
+  "conducord/PreAckRollbackHooks",
+  { defaultValue: () => [] },
+);
+
+export const runPreAckRollbackHooks = (
+  context: Context.Context<never>,
+  exit: Exit.Exit<void, unknown>,
+): Effect.Effect<void> => {
+  const hooks = Context.get(context, PreAckRollbackHooks);
+
+  if (hooks.length === 0) {
+    return Effect.void;
+  }
+
+  return Effect.forEach(
+    hooks,
+    (hook) => Effect.suspend(() => hook(exit)).pipe(Effect.ignoreCause),
+    { discard: true },
+  );
+};

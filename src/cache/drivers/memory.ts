@@ -1,4 +1,4 @@
-import { Clock, Effect, Layer, Option } from "effect";
+import { Clock, Effect, Layer, Option, Record as EffectRecord } from "effect";
 import { CacheStore, type CacheStoreService, deduplicateStrings } from "#cache/store";
 
 export interface MemoryCacheDriverOptions {
@@ -9,6 +9,7 @@ interface MemoryEntry {
   readonly value: string;
   readonly expiresAt: number;
   readonly tags: ReadonlyArray<string>;
+  readonly version: Option.Option<number>;
 }
 
 const DEFAULT_MAX_ENTRIES = 10_000;
@@ -28,7 +29,26 @@ export const makeMemoryCacheStore = (
     const maxEntries = resolveMaxEntries(options?.maxEntries);
     const entries = new Map<string, MemoryEntry>();
     const tagIndex = new Map<string, Set<string>>();
+    const tagEpochs = new Map<string, number>();
     let lastKey: string | undefined = undefined;
+
+    const getTagEpoch = (tag: string): string => String(tagEpochs.get(tag) ?? 0);
+
+    const matchesExpectedEpochs = (
+      expectedTagEpochs: Readonly<Record<string, string>> | undefined,
+    ): boolean => {
+      if (expectedTagEpochs === undefined) {
+        return true;
+      }
+
+      for (const [tag, expected] of EffectRecord.toEntries(expectedTagEpochs)) {
+        if (getTagEpoch(tag) !== expected) {
+          return false;
+        }
+      }
+
+      return true;
+    };
 
     const unlinkEntryTags = (key: string, entry: MemoryEntry, skipTag?: string): void => {
       const tags = entry.tags;
@@ -91,6 +111,7 @@ export const makeMemoryCacheStore = (
       value: string,
       expiresAt: number,
       tags: ReadonlyArray<string>,
+      version: Option.Option<number>,
     ): void => {
       const uniqueTags = tags.length <= 1 ? tags : deduplicateStrings(tags);
 
@@ -101,6 +122,7 @@ export const makeMemoryCacheStore = (
         value,
         expiresAt,
         tags: uniqueTags,
+        version,
       });
       lastKey = key;
 
@@ -157,8 +179,12 @@ export const makeMemoryCacheStore = (
 
       set: (key, value, setOptions) =>
         Effect.suspend(() => {
+          if (!matchesExpectedEpochs(setOptions.expectedTagEpochs)) {
+            return Effect.void;
+          }
+
           if (Option.isNone(setOptions.ttlMs)) {
-            writeEntry(key, value, Infinity, setOptions.tags);
+            writeEntry(key, value, Infinity, setOptions.tags, Option.none());
 
             return Effect.void;
           }
@@ -172,8 +198,47 @@ export const makeMemoryCacheStore = (
           }
 
           return Effect.map(Clock.currentTimeMillis, (now) => {
-            writeEntry(key, value, now + ttlMs, setOptions.tags);
+            if (!matchesExpectedEpochs(setOptions.expectedTagEpochs)) {
+              return;
+            }
+
+            writeEntry(key, value, now + ttlMs, setOptions.tags, Option.none());
           });
+        }),
+
+      setIfNewer: (key, value, version, setOptions) =>
+        Effect.map(Clock.currentTimeMillis, (now) => {
+          if (!matchesExpectedEpochs(setOptions.expectedTagEpochs)) {
+            return false;
+          }
+
+          const existing = entries.get(key);
+
+          if (existing !== undefined) {
+            if (existing.expiresAt !== Infinity && now >= existing.expiresAt) {
+              removeKey(key);
+            } else if (Option.isSome(existing.version) && version <= existing.version.value) {
+              return false;
+            }
+          }
+
+          if (Option.isNone(setOptions.ttlMs)) {
+            writeEntry(key, value, Infinity, setOptions.tags, Option.some(version));
+
+            return true;
+          }
+
+          const ttlMs = setOptions.ttlMs.value;
+
+          if (ttlMs <= 0) {
+            removeKey(key);
+
+            return true;
+          }
+
+          writeEntry(key, value, now + ttlMs, setOptions.tags, Option.some(version));
+
+          return true;
         }),
 
       delete: (key) =>
@@ -183,6 +248,8 @@ export const makeMemoryCacheStore = (
 
       invalidateTag: (tag) =>
         Effect.sync(() => {
+          tagEpochs.set(tag, (tagEpochs.get(tag) ?? 0) + 1);
+
           const indexedKeys = tagIndex.get(tag);
 
           if (indexedKeys === undefined) {
@@ -194,6 +261,20 @@ export const makeMemoryCacheStore = (
           for (const key of indexedKeys) {
             removeKey(key, tag);
           }
+        }),
+
+      captureFence: (tags) =>
+        Effect.sync(() => {
+          const uniqueTags = deduplicateStrings(tags);
+
+          const tagEpochEntries = uniqueTags.map((tag): readonly [string, string] => [
+            tag,
+            getTagEpoch(tag),
+          ]);
+
+          return {
+            tagEpochs: EffectRecord.fromEntries(tagEpochEntries),
+          };
         }),
     };
 

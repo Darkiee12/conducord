@@ -80,7 +80,7 @@ describe("staffGuard", () => {
         Effect.flip,
       ),
     );
-    expect(denied).toBeInstanceOf(GuardError);
+    expect(GuardError.is(denied)).toBe(true);
   });
 });
 ```
@@ -106,8 +106,95 @@ expect(Option.isSome(result.value)).toBe(true);
 
 `result.value` is an Effect `Option.Option<A>` (`Option.some(value)` when `nextEffect` runs, `Option.none()` when a middleware short-circuits without calling `next`). Both single middlewares and ordered `MiddlewareStack`s propagate their provided services into `nextEffect` at compile time.
 
+## End-to-End Command & Action Harness (`TestCommand` & `TestAction`)
+
+Beyond unit-testing individual middlewares, `TestCommand` and `TestAction` run full Conducord routes end-to-end through `RouteRegistry` and `InteractionDispatcher` — including options decoding, middleware, `ackPolicy`, deferred Phase 2 followups, modal validation, and `onError` — and return a `CapturedInteractionResult`:
+
+```ts
+import { describe, expect, it } from "bun:test";
+import { Effect, Exit } from "effect";
+import { TestAction, TestCommand } from "conducord/testing";
+import { confirmButton, deferredCommand, failingCommand, searchCommand } from "./routes";
+
+describe("end-to-end route tests", () => {
+  it("captures deferred ACK, edits, followups, and deleteReply", async () => {
+    const res = await Effect.runPromise(
+      TestCommand.execute(deferredCommand, {
+        options: { note: "hello" },
+        layer: myServiceTestLayer,
+      }),
+    );
+
+    expect(res.ackPolicy).toBe("DeferEphemeral");
+    expect(res.edits.length).toBe(1);
+    expect(res.followups.length).toBe(1);
+    expect(res.deletedReply).toBe(true);
+    expect(res.outcome).toBe("succeeded");
+  });
+
+  it("propagates raw Cause when propagateErrors: true", async () => {
+    const exit = await Effect.runPromiseExit(
+      TestCommand.execute(failingCommand, { propagateErrors: true }),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+  });
+
+  it("executes autocomplete and returns sanitized choices", async () => {
+    const choices = await Effect.runPromise(
+      TestCommand.autocomplete(searchCommand, {
+        focusedOptionName: "query",
+        focusedOptionValue: "effect",
+      }),
+    );
+    expect(choices[0]?.value).toBe("effect");
+  });
+
+  it("executes Action.button / Action.select / Action.modal via customId", async () => {
+    const res = await Effect.runPromise(
+      TestAction.execute(confirmButton, { params: ["abc123"] }),
+    );
+    expect(res.ackPolicy).toBe("DeferUpdate");
+    expect(res.outcome).toBe("succeeded");
+  });
+});
+```
+
+`CapturedInteractionResult` exposes `{ ack, ackPolicy, edits, followups, deletedReply, modal, outcome }` where `outcome` is `"succeeded" | "guard_denied" | "rate_limited" | "failed"`. By default, handler errors are caught and formatted through `onError` (mirroring production); pass `propagateErrors: true` to re-fail with the raw Effect `Cause`.
+
 ## Low-Level Fixtures (`TestFixtures` & `ContextMenuTarget`)
 
 When you need raw decoded `effecord` interaction models directly, use the `TestFixtures` namespace and the `ContextMenuTarget` `Data.TaggedEnum` (`ContextMenuTarget.User({ targetId })` / `ContextMenuTarget.Message({ targetId })`).
 
 See [Middleware & Guards](/conducord/core/middleware/) for `MiddlewareStack`, `GuardMiddleware`, `Guards.*`, and `Invocation.*` accessors.
+
+## Direct `onError` Formatter Unit Tests
+
+`conducord/testing` exports `makeTestErrorFormatterContext`, `ERROR_FORMATTER_FALLBACK`, and `isErrorFormatterFallback` so you can unit-test scoped or app-level `onError` formatters directly without hand-building all 8 `ErrorFormatterContext` fields:
+
+```ts
+import { Cause, Data, Effect, Option } from "effect";
+import {
+  ERROR_FORMATTER_FALLBACK,
+  isErrorFormatterFallback,
+  makeTestErrorFormatterContext,
+} from "conducord/testing";
+
+class KnownError extends Data.TaggedError("KnownError")<{}> {}
+class UnknownError extends Data.TaggedError("UnknownError")<{}> {}
+
+const onError = ({ cause, fallback }) => {
+  const failure = Cause.findErrorOption(cause);
+  return Option.isSome(failure) && failure.value instanceof KnownError
+    ? { content: "Handled", ephemeral: true }
+    : fallback();
+};
+
+const handled = onError(makeTestErrorFormatterContext({ cause: Cause.fail(new KnownError()) }));
+const unhandled = onError(makeTestErrorFormatterContext({ cause: Cause.fail(new UnknownError()) }));
+expect(isErrorFormatterFallback(unhandled)).toBe(true);
+expect(unhandled).toBe(ERROR_FORMATTER_FALLBACK);
+```
+
+## Testing Compiled `CommandTree` Branches
+
+Compile a branch with `compileCommandTreeBranch(rootName, branchPath, branch)` from `"conducord/command-tree"` and pass `compiled.subcommand` to `TestCommand.execute` / `TestCommand.autocomplete` (and each route in `compiled.actions` to `TestAction.execute`). See [Command Tree](/conducord/core/command-tree/#testing-a-compiled-branch).

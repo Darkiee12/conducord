@@ -27,6 +27,14 @@ export const RateLimitTarget = Schema.Literals(["commands", "all", "slash", "com
 
 export type RateLimitTarget = typeof RateLimitTarget.Type;
 
+export const RateLimitConsumeMode = Schema.Literals(["counter", "refundable"]);
+
+export type RateLimitConsumeMode = typeof RateLimitConsumeMode.Type;
+
+export interface RateLimitConsumeOptions {
+  readonly mode?: RateLimitConsumeMode;
+}
+
 export const HttpProxyTrust = Schema.Literals([
   "none",
   "cloudflare",
@@ -41,6 +49,7 @@ export type RateLimitResult = Data.TaggedEnum<{
     readonly limit: number;
     readonly remaining: number;
     readonly resetAtMs: number;
+    readonly leaseToken?: string;
   };
   readonly Limited: {
     readonly limit: number;

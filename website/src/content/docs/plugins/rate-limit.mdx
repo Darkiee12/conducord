@@ -1,9 +1,11 @@
 ---
 title: Rate Limiting
-description: Enforce scoped interaction cooldowns, Redis-backed distributed limits, and HTTP/RPC rate limiting with conducord/rate-limit.
+description: Enforce scoped fixed-window interaction cooldowns, per-bucket refundable leases on shared Redis stores, and HTTP/RPC rate limiting with conducord/rate-limit.
 ---
 
 `conducord/rate-limit` provides `"pre-ack"` interaction rate limiting and HTTP/RPC rate-limiting middleware backed by a pluggable `RateLimitStore` (`RateLimitStore.memory`, `RateLimitStore.redis`, or any custom store). Denied interactions fail with `GuardError` (`retryAfterMs` included) and default to an ephemeral reply.
+
+> **Fixed-Window Semantics**: `RateLimitStore.memory` and `RateLimitStore.redis` implement **fixed-window** rate limiting (`PEXPIRE` set on the first hit in a window, not sliding-window). Multi-hit buckets (for example, `limit: 10` per `1 minute` for auth or export endpoints) can observe up to a **2× burst** across a window boundary.
 
 ## Global Plugin Setup (`RateLimitPlugin`)
 
@@ -40,7 +42,7 @@ const rateLimitPlugin = RateLimitPlugin.make({
       scope: "user",
       overrides: [
         RateLimitOverride.Role({
-          roleId: "123456789012345678" as never,
+          roleId: RoleId.from("123456789012345678"),
           window: "1 minute",
           limit: 20,
         }),
@@ -61,12 +63,12 @@ const app = Conducord.make({
 
 ### Other `RateLimitPlugin` Constructors
 
-- `RateLimitPlugin.storeOnly({ store? })` — provides `RateLimitStore` without global middleware (for opting in per route with `RateLimit.guard`, `RateLimit.check`, or `RateLimit.httpMiddleware`).
+- `RateLimitPlugin.storeOnly({ store? })` — provides `RateLimitStore` without global middleware (ideal for opting in per route with `RateLimit.guard`, `RateLimit.check`, or `RateLimit.httpMiddleware`).
 - `RateLimitPlugin.withExternalStore(options)` — attaches global middleware when `RateLimitStore` is already provided by your `appLayer`.
 
-## Redis Store (`RateLimitStore.redis`)
+## Redis Store (`RateLimitStore.redis`) & `ioredis` Support
 
-For multi-instance or edge deployments, use `RateLimitStore.redis(client, options?)` with any client matching `RedisRateLimitClient` (`incr`, `pexpire`, `pttl`, `get`, `del`, and optional `eval`):
+For multi-instance or edge deployments, pass any Redis client matching `RedisRateLimitClient` (`incr`, `pexpire`, `pttl`, `get`, `del`, and optional `eval`, `scan(cursor, "MATCH", match, "COUNT", count)`, `unlink`). Because `eval` and `scan` match `ioredis` directly (decoded internally via Effect `Schema`), `ioredis` works without runtime narrowing boilerplate:
 
 ```ts
 import Redis from "ioredis";
@@ -82,38 +84,72 @@ const rateLimitPlugin = RateLimitPlugin.make({
 });
 ```
 
-When `client.eval` is available, `RateLimitStore.redis` runs an atomic fixed-window Lua `EVAL` script (`INCR` + `PEXPIRE` + `PTTL` in one round-trip). If `eval` is omitted (such as on restricted REST Redis clients), it automatically uses a safe `INCR` / `PEXPIRE` / `PTTL` fallback that repairs missing TTLs.
+- When `client.eval` is available, counter buckets run an atomic fixed-window Lua `EVAL` script (`INCR` + `PEXPIRE` + `PTTL` in one round-trip), and refundable buckets run a Cluster-safe single-Hash Lua script.
+- If `eval` is omitted (such as on restricted REST Redis clients), counter buckets automatically fall back to a safe `INCR` / `PEXPIRE` / `PTTL` path that repairs missing TTLs.
 
-## Per-Route Rate Limit Guard (`RateLimit.guard`)
+## Per-Bucket Counter vs. Refundable Mode on a Shared Store
 
-Attach rate limits directly to individual commands, groups, or actions:
+A single shared `RateLimitStore` serves **both** fast plain `INCR` counters and refundable lease buckets without forcing all keys onto the Hash + lease-token Lua path:
+
+- **Counter mode (`mode: "counter"`, default)**: Used automatically by `RateLimit.httpMiddleware`, `RateLimit.check` (when `mode` is omitted), and `RateLimit.guard` / `RateLimit.middleware` without `refundOn`. Stores a plain Redis String integer via `INCR`.
+- **Refundable mode (`mode: "refundable"`)**: Requested automatically by `RateLimit.guard({ ..., refundOn })` and `RateLimit.middleware({ ..., refundOn })`, or explicitly via `RateLimit.check(key, { window, limit, mode: "refundable" })`. Stores a Cluster-safe Redis Hash with per-lease tokens and returns `leaseToken` on `RateLimitResult.Allowed` without resetting or extending window TTL on refund.
+
+Set `enableRefunds: true` on `RateLimitStore.redis` / `RateLimitStore.memory` only if you want bare `store.consume(key, limit, windowMs)` calls with no `mode` argument to default to `"refundable"`. Even then, `RateLimit.httpMiddleware` and non-refund guards remain on the fast `"counter"` path.
+
+## Dynamic `resolvePolicy` & Two-Phase `refundOn`
+
+`RateLimit.guard` accepts either a static policy or an effectful `resolvePolicy: (invocation) => Effect<RateLimitDecision, E, R>`. Adding `refundOn: (exit) => boolean` (such as `Exit.isFailure`) refunds the consumed lease automatically across both `Immediate` and `Defer*` two-phase lifecycles, including if a later pre-ack middleware rejects the interaction:
 
 ```tsx
-import { Command, InitialResponder, Middleware } from "conducord";
-import { RateLimit } from "conducord/rate-limit";
+import { Effect, Exit, Option } from "effect";
+import { Command, DeferredResponder, Invocation } from "conducord";
+import { RateLimit, RateLimitDecision } from "conducord/rate-limit";
 import { Message } from "conducord/ui";
 
 export default Command.slash({
-  description: "Run an expensive query",
-  middleware: Middleware.from(
-    RateLimit.guard({
-      window: "30 seconds",
-      limit: 1,
-      scope: "user",
-    }),
-  ),
+  description: "Run an expensive upstream lookup",
+  ackPolicy: "DeferEphemeral",
+  middleware: RateLimit.guard({
+    name: "lookup-cooldown",
+    resolvePolicy: (inv) =>
+      Effect.gen(function* () {
+        const userId = Option.map(Invocation.user(inv), (u) => u.id);
+
+        if (Option.isNone(userId)) {
+          return RateLimitDecision.Bypass();
+        }
+
+        const tier = yield* SubscriptionService.getTier(userId.value);
+
+        if (tier === "staff") {
+          return RateLimitDecision.Bypass();
+        }
+
+        return RateLimitDecision.Enforce({
+          policy: {
+            window: tier === "pro" ? "5 seconds" : "30 seconds",
+            limit: 1,
+            scope: "user",
+          },
+        });
+      }),
+    refundOn: Exit.isFailure,
+  }),
   handler: () =>
-    InitialResponder.replyUi(<Message content="Query complete!" ephemeral />),
+    Effect.gen(function* () {
+      const data = yield* UpstreamApi.fetchReport();
+      yield* DeferredResponder.editReplyUi(<Message content={data.summary} />);
+    }),
 });
 ```
 
 ## HTTP & Direct Rate Limiting
 
-Use `RateLimit.httpMiddleware`, `RateLimit.check`, `RateLimit.headers`, and `extractHttpClientKey` to enforce limits on `HttpEdge` RPC and raw HTTP routes or inside custom Effect services.
+Use `RateLimit.httpMiddleware`, `RateLimit.check`, `RateLimit.peek`, `RateLimit.reset`, `RateLimit.refund`, `RateLimit.purgePrefix`, `RateLimit.headers`, and `extractHttpClientKey` to enforce limits on `HttpEdge` RPC and raw HTTP routes or inside custom Effect services.
 
 ### HTTP Middleware (`RateLimit.httpMiddleware`)
 
-Pass `RateLimit.httpMiddleware` to `HttpEdge.fromApp` or `HttpEdge.httpFromApp` via `middleware`:
+Pass `RateLimit.httpMiddleware` to `HttpEdge.fromApp`, `HttpEdge.httpFromApp`, or `HttpEdge.fromRuntime` via `middleware`:
 
 ```ts
 import { HttpEdge } from "conducord/http";
@@ -130,7 +166,7 @@ const http = HttpEdge.httpFromApp(builtApp, {
 });
 ```
 
-By default, `RateLimit.httpMiddleware` returns `429 Too Many Requests` with standard rate-limit headers (`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` when limited), attaches remaining quota headers to allowed responses (`includeHeaders: true`), and returns `503` if `onStoreError: "fail-closed"` is set. You can also supply a custom `keyResolver` or `onLimited` response builder.
+By default, `RateLimit.httpMiddleware` returns `429 Too Many Requests` with standard rate-limit headers (`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` when limited), attaches remaining quota headers to allowed responses (`includeHeaders: true`), and returns `503` if `onStoreError: "fail-closed"` is set.
 
 ### Proxy Trust (`HttpProxyTrust` & `extractHttpClientKey`)
 
@@ -143,26 +179,53 @@ Client IP extraction via `extractHttpClientKey(request, options?)` is **secure b
 | `"x-forwarded-for"` | `X-Forwarded-For` (falls back to `remoteAddress`) | Selects the entry `trustedProxyHops` hops from the right (default `1`). |
 | `"x-real-ip"` | `X-Real-IP` (falls back to `remoteAddress`) | Use behind Nginx or a single trusted reverse proxy setting `X-Real-IP`. |
 
-### Direct Checks & Headers (`RateLimit.check` / `RateLimit.headers`)
+### Direct Checks, Refunds & DSAR Prefix Erasure
 
-Check an arbitrary key directly against `RateLimitStore` and format response headers:
+Use the `RateLimit` namespace helpers directly without guarding optional methods on `RateLimitStoreService`:
 
 ```ts
 import { Effect } from "effect";
 import { RateLimit, RateLimitResult } from "conducord/rate-limit";
 
-const result = yield* RateLimit.check(`user:${userId}`, {
-  window: "1 minute",
-  limit: 10,
-  keyPrefix: "api:export",
-});
+const runExportWithRefund = (userId: string) =>
+  Effect.gen(function* () {
+    const key = `export:${userId}`;
 
-const headers = RateLimit.headers(result);
+    // Plain counter check (uses INCR)
+    const burst = yield* RateLimit.check(`auth:${userId}`, {
+      window: "1 minute",
+      limit: 10,
+    });
+    const headers = RateLimit.headers(burst);
 
-if (RateLimitResult.$is("Limited")(result)) {
-  // handle result.retryAfterMs
-}
+    // Refundable check on the exact same shared store (uses Hash + lease token)
+    const lease = yield* RateLimit.check(key, {
+      window: "10 minutes",
+      limit: 1,
+      mode: "refundable",
+    });
+
+    if (RateLimitResult.$is("Limited")(lease)) {
+      return { retryAfterMs: lease.retryAfterMs, headers };
+    }
+
+    // Refund on upstream failure (idempotent; double-refund returns false)
+    if (lease.leaseToken !== undefined) {
+      yield* RateLimit.refund(key, lease.leaseToken);
+    }
+
+    // Inspect remaining quota without consuming
+    const remaining = yield* RateLimit.peek(key, 1, { mode: "refundable" });
+
+    // Clear a single bucket or purge all buckets for a user (e.g. DSAR erasure)
+    yield* RateLimit.reset(key);
+    const deletedCount = yield* RateLimit.purgePrefix(`user:${userId}:`);
+
+    return { remaining, deletedCount, headers };
+  });
 ```
+
+`RateLimit.refund` and `RateLimit.purgePrefix` fail cleanly with a typed `RateLimitStoreError` if a custom `RateLimitStoreService` does not implement them (and `purgePrefix` refuses empty prefixes when `keyPrefix` is empty).
 
 ## Policy Options Reference
 
@@ -173,4 +236,5 @@ if (RateLimitResult.$is("Limited")(result)) {
 | `targets` | `"commands"` \| `"all"` \| `"slash"` \| `"components"` | Which interaction types the middleware inspects. |
 | `onStoreError` | `"fail-open"` \| `"fail-closed"` | Defaults to `"fail-open"` so store hiccups do not lock out users. |
 | `resolvePolicy` | `(invocation) => Effect<RateLimitDecision, E, R>` | Dynamic policy resolution per interaction. |
+| `refundOn` | `(exit: Exit<void, unknown>) => boolean` | Automatically uses `"refundable"` mode and refunds on matching exits across `Immediate` and `Defer*`. |
 | `bypass` | `{ permissions?, roleIds?, userIds?, predicate? }` | Skips rate limiting for matching users/roles/permissions. |

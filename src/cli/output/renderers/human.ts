@@ -4,29 +4,34 @@ import { extractCauseMessage } from "#cli/output/error";
 import type { CliEvent } from "#cli/output/events";
 import type { AnsiStyle } from "#cli/output/style";
 
+const plural = (count: number, singular: string, pluralForm = `${singular}s`): string =>
+  `${String(count)} ${count === 1 ? singular : pluralForm}`;
+
 export const renderHumanEvent = (event: CliEvent, style: AnsiStyle): string =>
   Match.value(event).pipe(
     Match.tagsExhaustive({
       InitCompleted: ({ result }) => {
         const header = `${style.green("✓")} Initialized Conducord (${style.cyan(result.template)}) project ${style.bold(`"${result.projectName}"`)} in ${result.targetDir}`;
-        const detail = `Created ${String(result.filesWritten.length)} file(s) and emitted route manifests.`;
+        const detail = `Created ${plural(result.filesWritten.length, "file")} and emitted route manifests.`;
         const next = style.dim("Next: bun install && bun run dev");
 
         return [header, detail, next].join("\n");
       },
       GenerateCompleted: ({ result, regenerated }) => {
+        const botCount = result.botRoutes.length + (result.pluginNodes?.length ?? 0);
+
         if (regenerated) {
-          const header = `${style.green("✓")} Regenerated ${style.bold(String(result.botRoutes.length))} bot / ${style.bold(String(result.apiRoutes.length))} api route(s)`;
+          const header = `${style.green("✓")} Regenerated ${style.bold(plural(botCount, "bot route"))}, ${style.bold(plural(result.apiRoutes.length, "API route"))}`;
 
           return [header, formatRouteTree(result)].join("\n");
         }
 
-        const botLine = `${style.green("✓")} Generated ${style.bold(String(result.botRoutes.length))} bot route(s) -> ${style.cyan(result.botManifestPath)}`;
-        const apiLine = `${style.green("✓")} Generated ${style.bold(String(result.apiRoutes.length))} api route(s) -> ${style.cyan(result.apiManifestPath)}`;
+        const botLine = `${style.green("✓")} Generated ${style.bold(plural(botCount, "bot route"))} -> ${style.cyan(result.botManifestPath)}`;
+        const apiLine = `${style.green("✓")} Generated ${style.bold(plural(result.apiRoutes.length, "API route"))} -> ${style.cyan(result.apiManifestPath)}`;
 
         return [botLine, apiLine, formatRouteTree(result)].join("\n");
       },
-      WatchStarted: ({ routesDir }) => style.dim(`Watching ${routesDir} for route changes...`),
+      WatchStarted: ({ routesDir }) => style.dim(`Watching ${routesDir} for route changes`),
       DevStarted: ({ target, mode, detail }) => {
         const modeLabel = mode === "hmr" ? `${target}, vite hmr` : target;
 
@@ -34,12 +39,13 @@ export const renderHumanEvent = (event: CliEvent, style: AnsiStyle): string =>
       },
       SyncCompleted: ({ report, context }) => {
         const prefix = context === "startup" ? "Startup sync" : "Sync";
-        const header = `${style.green("✓")} ${prefix} [${style.cyan(report.scope)}] (${style.bold(String(report.commandCount))} command(s), updated=${String(report.updated)}):`;
+        const status = report.updated ? "updated" : "unchanged";
+        const header = `${style.green("✓")} ${prefix} (${style.cyan(report.scope)}): ${style.bold(plural(report.commandCount, "command"))} ${status}`;
 
         return [header, report.summary].join("\n");
       },
       SkillsSynced: ({ result }) => {
-        const header = `${style.green("✓")} Synced ${style.bold(String(result.filesWritten.length))} Conducord skill file(s) -> ${style.cyan(result.targetDir)}`;
+        const header = `${style.green("✓")} Synced ${style.bold(plural(result.filesWritten.length, "Conducord skill file"))} -> ${style.cyan(result.targetDir)}`;
         const list = result.filesWritten.map((file) => style.dim(`  - ${file}`)).join("\n");
 
         return [header, list].join("\n");

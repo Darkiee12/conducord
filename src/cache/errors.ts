@@ -1,6 +1,13 @@
 import { Data, type Option, Schema } from "effect";
 
-export const CacheStoreOperation = Schema.Literals(["get", "set", "delete", "invalidateTag"]);
+export const CacheStoreOperation = Schema.Literals([
+  "get",
+  "set",
+  "setIfNewer",
+  "delete",
+  "invalidateTag",
+  "captureFence",
+]);
 
 export type CacheStoreOperation = typeof CacheStoreOperation.Type;
 

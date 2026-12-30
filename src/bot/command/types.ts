@@ -8,6 +8,7 @@ import type {
 } from "effecord/model/interaction";
 import type { PermissionFlags } from "effecord/model/permission";
 import type { CreateApplicationCommandBody } from "effecord/rest";
+import type { StoredErrorFormatter } from "#bot/error-formatter";
 import type { Invocation } from "#bot/invocation";
 import type { IntegrationTypeInput, InteractionContextInput } from "#bot/metadata";
 import type { AnyMiddleware } from "#bot/middleware";
@@ -21,6 +22,7 @@ import type {
   SlashOptionError,
 } from "#bot/options";
 import type { AckPolicy, AllResponders } from "#bot/primitives";
+import type { RouteMetaMap } from "#bot/route-meta";
 import type { InvocationForTriggers, TriggerTuple } from "./triggers.ts";
 
 export const CommandGroupMetaTypeId: unique symbol = Symbol.for("conducord/CommandGroupMeta");
@@ -171,6 +173,8 @@ export interface CommandRouteDefinition<
   readonly triggers: Triggers;
   readonly hasTopLevelMetadata: boolean;
   readonly registration: CommandRegistration;
+  readonly routeMeta: RouteMetaMap;
+  readonly onErrorChain: ReadonlyArray<StoredErrorFormatter<R>>;
   readonly resolveAckPolicy: (invocation: Invocation) => Effect.Effect<AckPolicy, E, AckR>;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
@@ -252,6 +256,8 @@ export type CommandGroupChildDescriptor = SubcommandLeafDescriptor | SubcommandG
 interface GroupMetaBase<out MwE = never, out MwR = never> {
   readonly description: string;
   readonly metadata: NormalizedCommandMetadata;
+  readonly routeMeta: RouteMetaMap;
+  readonly onErrorChain: ReadonlyArray<StoredErrorFormatter<MwR>>;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, MwE, MwR>>;
@@ -319,6 +325,8 @@ export interface SubcommandGroupDefinition<
   readonly name: string;
   readonly description: string;
   readonly metadata: NormalizedCommandMetadata;
+  readonly routeMeta: RouteMetaMap;
+  readonly onErrorChain: ReadonlyArray<StoredErrorFormatter<R>>;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;
@@ -338,6 +346,8 @@ export interface ResolvedSubcommandLeaf<
   readonly routeKey: string;
   readonly name: string;
   readonly description: string;
+  readonly routeMeta: RouteMetaMap;
+  readonly onErrorChain: ReadonlyArray<StoredErrorFormatter<R>>;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;
@@ -364,6 +374,8 @@ export interface CommandGroupRouteDefinition<
   readonly registration: CommandRegistration;
   readonly description: string;
   readonly metadata: NormalizedCommandMetadata;
+  readonly routeMeta: RouteMetaMap;
+  readonly onErrorChain: ReadonlyArray<StoredErrorFormatter<R>>;
   readonly preAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AckR>>;
   readonly postAckMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R>>;
   readonly autocompleteMiddleware: ReadonlyArray<AnyMiddleware<Invocation, E, R | AutoR>>;

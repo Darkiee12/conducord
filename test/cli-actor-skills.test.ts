@@ -108,7 +108,7 @@ describe("CLI --actor 3-layer output architecture & skills sync", () => {
     const watchEvent = CliEvent.WatchStarted({ routesDir: "/tmp/my-bot/src/routes" });
     expect(renderCliEvent(watchEvent, "ai")).toBe("watching routes=/tmp/my-bot/src/routes");
     expect(renderCliEvent(watchEvent, "human", AnsiStyle.plain)).toBe(
-      "Watching /tmp/my-bot/src/routes for route changes...",
+      "Watching /tmp/my-bot/src/routes for route changes",
     );
 
     const devEvent = CliEvent.DevStarted({
