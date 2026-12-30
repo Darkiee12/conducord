@@ -3,7 +3,6 @@ import {
   Data,
   Effect,
   HashSet,
-  Match,
   Option,
   Predicate,
   Record as EffectRecord,
@@ -341,63 +340,102 @@ export const resolvePurgeSubjectIds = (
     return Array.from(targets);
   });
 
+const ANONYMOUS_IDENTITY_EFFECT: Effect.Effect<AnalyticsIdentity> = Effect.succeed(
+  AnalyticsIdentity.Anonymous(),
+);
+
+const EMPTY_HASHED_IDENTITY_EFFECT: Effect.Effect<AnalyticsIdentity> = Effect.succeed(
+  AnalyticsIdentity.Hashed({
+    distinctHash: Option.none(),
+    guildHash: Option.none(),
+    keyVersion: Option.none(),
+  }),
+);
+
+export type CompiledIdentityResolver = (
+  userId: Option.Option<UserId>,
+  guildId: Option.Option<GuildId>,
+) => Effect.Effect<AnalyticsIdentity>;
+
+export const compileIdentityResolver = (mode: AnalyticsPrivacyMode): CompiledIdentityResolver =>
+  AnalyticsPrivacyMode.$match(mode, {
+    Anonymous: () => () => ANONYMOUS_IDENTITY_EFFECT,
+    Identified:
+      ({ includeDistinctId, includeGuildId }) =>
+      (userId: Option.Option<UserId>, guildId: Option.Option<GuildId>) =>
+        Effect.succeed(
+          AnalyticsIdentity.Raw({
+            userId: includeDistinctId ? userId : Option.none(),
+            guildId: includeGuildId ? guildId : Option.none(),
+          }),
+        ),
+    Hashed: (cfg) => {
+      const { hmacSecret, includeDistinctId, includeGuildId } = cfg;
+
+      if (!includeDistinctId && !includeGuildId) {
+        return () => EMPTY_HASHED_IDENTITY_EFFECT;
+      }
+
+      const configuredKeyRing = Option.fromUndefinedOr(cfg.keyRing);
+      const configuredKeyVersion = Option.fromUndefinedOr(cfg.keyVersion);
+
+      return (userId: Option.Option<UserId>, guildId: Option.Option<GuildId>) => {
+        const targetUserId = includeDistinctId ? userId : Option.none();
+        const targetGuildId = includeGuildId ? guildId : Option.none();
+
+        if (Option.isNone(targetUserId) && Option.isNone(targetGuildId)) {
+          return EMPTY_HASHED_IDENTITY_EFFECT;
+        }
+
+        return Effect.gen(function* () {
+          const keyRingOverride = yield* Effect.serviceOption(AnalyticsHmacKeyRing);
+          const secretOverride = yield* Effect.serviceOption(AnalyticsHmacSecret);
+          const activeRing = Option.orElse(keyRingOverride, () => configuredKeyRing);
+
+          const resolved = Option.isSome(activeRing)
+            ? yield* resolveKeyRingSecret(activeRing.value)
+            : Option.isSome(secretOverride)
+              ? {
+                  secret: secretOverride,
+                  version: Option.none<string>(),
+                }
+              : {
+                  secret: Option.some(hmacSecret),
+                  version: configuredKeyVersion,
+                };
+
+          if (Option.isNone(resolved.secret)) {
+            return AnalyticsIdentity.Hashed({
+              distinctHash: Option.none(),
+              guildHash: Option.none(),
+              keyVersion: Option.none(),
+            });
+          }
+
+          const secret = resolved.secret.value;
+
+          const distinctHash = Option.isSome(targetUserId)
+            ? yield* hmacSha256Hex(secret, String(targetUserId.value))
+            : Option.none();
+
+          const guildHash = Option.isSome(targetGuildId)
+            ? yield* hmacSha256Hex(secret, String(targetGuildId.value))
+            : Option.none();
+
+          const hasAnyHash = Option.isSome(distinctHash) || Option.isSome(guildHash);
+
+          return AnalyticsIdentity.Hashed({
+            distinctHash,
+            guildHash,
+            keyVersion: hasAnyHash ? resolved.version : Option.none(),
+          });
+        });
+      };
+    },
+  });
+
 export const resolveAnalyticsIdentity = (
   mode: AnalyticsPrivacyMode,
   userId: Option.Option<UserId>,
   guildId: Option.Option<GuildId>,
-): Effect.Effect<AnalyticsIdentity> =>
-  Effect.gen(function* () {
-    const keyRingOverride = yield* Effect.serviceOption(AnalyticsHmacKeyRing);
-    const secretOverride = yield* Effect.serviceOption(AnalyticsHmacSecret);
-
-    return yield* Match.value(mode).pipe(
-      Match.tag("Anonymous", () => Effect.succeed(AnalyticsIdentity.Anonymous())),
-      Match.tag("Identified", (cfg) =>
-        Effect.succeed(
-          AnalyticsIdentity.Raw({
-            userId: cfg.includeDistinctId ? userId : Option.none(),
-            guildId: cfg.includeGuildId ? guildId : Option.none(),
-          }),
-        ),
-      ),
-      Match.tag("Hashed", (cfg) =>
-        Effect.gen(function* () {
-          const activeRing = Option.isSome(keyRingOverride) ? keyRingOverride.value : cfg.keyRing;
-
-          const resolved =
-            activeRing !== undefined
-              ? yield* resolveKeyRingSecret(activeRing)
-              : Option.isSome(secretOverride)
-                ? {
-                    secret: secretOverride,
-                    version: Option.none<string>(),
-                  }
-                : {
-                    secret: Option.some(cfg.hmacSecret),
-                    version: Option.fromUndefinedOr(cfg.keyVersion),
-                  };
-
-          const distinctHash =
-            cfg.includeDistinctId && Option.isSome(userId) && Option.isSome(resolved.secret)
-              ? yield* hmacSha256Hex(resolved.secret.value, String(userId.value))
-              : Option.none();
-
-          const guildHash =
-            cfg.includeGuildId && Option.isSome(guildId) && Option.isSome(resolved.secret)
-              ? yield* hmacSha256Hex(resolved.secret.value, String(guildId.value))
-              : Option.none();
-
-          const hasAnyHash = Option.isSome(distinctHash) || Option.isSome(guildHash);
-
-          return Option.isSome(resolved.version) && hasAnyHash
-            ? AnalyticsIdentity.Hashed({
-                distinctHash,
-                guildHash,
-                keyVersion: resolved.version,
-              })
-            : AnalyticsIdentity.Hashed({ distinctHash, guildHash });
-        }),
-      ),
-      Match.exhaustive,
-    );
-  });
+): Effect.Effect<AnalyticsIdentity> => compileIdentityResolver(mode)(userId, guildId);

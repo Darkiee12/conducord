@@ -33,11 +33,12 @@ import {
   Analytics,
   AnalyticsDisabled,
   AnalyticsPrivacyMode,
-  resolveAnalyticsIdentity,
+  compileIdentityResolver,
   resolvePurgeSubjectIds,
   sanitizeAnalyticsMetadata,
   type AnalyticsFilter,
   type AnalyticsService,
+  type CompiledIdentityResolver,
 } from "#analytics/service";
 import { Plugin, type PluginDaemon, type PluginDefinition } from "#bot/plugin";
 import {
@@ -110,6 +111,7 @@ interface BufferedConfig {
 interface ResolvedPluginConfig {
   readonly captureSet: HashSet.HashSet<AnalyticsInvocationKind>;
   readonly privacyMode: AnalyticsPrivacyMode;
+  readonly resolveIdentity: CompiledIdentityResolver;
   readonly buffered: BufferedConfig;
   readonly perRequestTimeoutMs: number;
   readonly shutdownTimeoutMs: number;
@@ -392,11 +394,7 @@ const buildEnvelope = (
 
     const ids = resolveEventIds(event);
 
-    const identity = yield* resolveAnalyticsIdentity(
-      runtime.config.privacyMode,
-      ids.userId,
-      ids.guildId,
-    );
+    const identity = yield* runtime.config.resolveIdentity(ids.userId, ids.guildId);
 
     const traceId = yield* currentTraceId;
 
@@ -679,9 +677,12 @@ const make = <DriverR = never, ErrR = never, FilterR = never>(
   const flushStrategy = options.flush ?? AnalyticsFlushStrategy.Auto();
   const buffered = resolveBufferedConfig(flushStrategy);
 
+  const privacyMode = options.privacy ?? AnalyticsPrivacyMode.Anonymous();
+
   const config: ResolvedPluginConfig = {
     captureSet: HashSet.fromIterable(options.capture ?? DEFAULT_CAPTURE_KINDS),
-    privacyMode: options.privacy ?? AnalyticsPrivacyMode.Anonymous(),
+    privacyMode,
+    resolveIdentity: compileIdentityResolver(privacyMode),
     buffered,
     perRequestTimeoutMs: resolvePerRequestTimeoutMs(flushStrategy),
     shutdownTimeoutMs: options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS,

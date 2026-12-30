@@ -962,7 +962,7 @@ describe("v0.7.0-rc.6 conducord/analytics upgrades", () => {
       expect(firstId?._tag).toBe("Hashed");
 
       if (firstId?._tag === "Hashed") {
-        expect(Option.getOrNull(firstId.keyVersion ?? Option.none())).toBe("v2");
+        expect(Option.getOrNull(firstId.keyVersion)).toBe("v2");
         const hash1 = Option.getOrThrow(firstId.distinctHash);
 
         yield* Ref.update(optedOutRef, (set) => new Set([...set, hash1]));

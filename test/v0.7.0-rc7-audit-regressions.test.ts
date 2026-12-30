@@ -409,9 +409,7 @@ describe("v0.7.0-rc.7 audit regressions", () => {
 
     if (Predicate.isTagged(overridden, "Hashed")) {
       expect(Option.isSome(overridden.distinctHash)).toBe(true);
-      expect(overridden.keyVersion === undefined || Option.isNone(overridden.keyVersion)).toBe(
-        true,
-      );
+      expect(Option.isNone(overridden.keyVersion)).toBe(true);
     }
 
     const modeMissingRing = AnalyticsPrivacyMode.Hashed({
@@ -432,7 +430,7 @@ describe("v0.7.0-rc.7 audit regressions", () => {
 
     if (Predicate.isTagged(missing, "Hashed")) {
       expect(Option.isNone(missing.distinctHash)).toBe(true);
-      expect(missing.keyVersion === undefined || Option.isNone(missing.keyVersion)).toBe(true);
+      expect(Option.isNone(missing.keyVersion)).toBe(true);
     }
   });
 
