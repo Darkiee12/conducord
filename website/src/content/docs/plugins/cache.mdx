@@ -45,6 +45,22 @@ const cachePlugin = CachePlugin.make({
 });
 ```
 
+For `node-redis` (`redis` v4/v5) or Bun's built-in `Bun.RedisClient`, use the zero-dependency structural adapters:
+
+```ts
+import { createClient } from "redis";
+import { RedisClient } from "bun";
+import { CacheDriver } from "conducord/cache";
+
+const nodeRedisDriver = CacheDriver.redis(CacheDriver.fromNodeRedis(createClient()), {
+  keyPrefix: "mybot:cache",
+});
+
+const bunRedisDriver = CacheDriver.redis(CacheDriver.fromBunRedis(new RedisClient()), {
+  keyPrefix: "mybot:cache",
+});
+```
+
 - When `incr` is provided, tag invalidation uses atomic `INCR` tag-epoch counters.
 - When `eval` is provided, `fenceWrites` and `compareVersion` run atomically via server-side Lua scripts.
 

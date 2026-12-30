@@ -12,10 +12,14 @@ import {
   type Scope,
 } from "effect";
 import { RateLimitStoreError, type RateLimitStoreOperation } from "./errors.ts";
-import type {
-  RedisRateLimitClient,
-  RedisRateLimitEvalReply,
-  RedisRateLimitReply,
+import {
+  fromBunRedisRateLimitClient,
+  fromNodeRedisRateLimitClient,
+  type BunRedisRateLimitLike,
+  type NodeRedisRateLimitLike,
+  type RedisRateLimitClient,
+  type RedisRateLimitEvalReply,
+  type RedisRateLimitReply,
 } from "./redis-client.ts";
 import {
   RateLimitResult,
@@ -23,7 +27,13 @@ import {
   type RateLimitConsumeOptions,
 } from "./types.ts";
 
-export type { RedisRateLimitClient, RedisRateLimitEvalReply, RedisRateLimitReply };
+export type {
+  BunRedisRateLimitLike,
+  NodeRedisRateLimitLike,
+  RedisRateLimitClient,
+  RedisRateLimitEvalReply,
+  RedisRateLimitReply,
+};
 
 const DEFAULT_MAX_CAPACITY = 10_000;
 
@@ -941,6 +951,10 @@ export class RateLimitStore extends Context.Service<RateLimitStore, RateLimitSto
     client: RedisRateLimitClient,
     options?: RedisRateLimitStoreOptions,
   ): Layer.Layer<RateLimitStore> => Layer.effect(RateLimitStore, buildRedisStore(client, options));
+
+  static readonly fromNodeRedis = fromNodeRedisRateLimitClient;
+
+  static readonly fromBunRedis = fromBunRedisRateLimitClient;
 }
 
 export const refundRateLimit = (

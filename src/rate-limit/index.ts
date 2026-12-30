@@ -45,6 +45,8 @@ export {
   resetRateLimit,
   type MemoryRateLimitStoreOptions,
   type RateLimitStoreService,
+  type BunRedisRateLimitLike,
+  type NodeRedisRateLimitLike,
   type RedisRateLimitClient,
   type RedisRateLimitEvalReply,
   type RedisRateLimitReply,

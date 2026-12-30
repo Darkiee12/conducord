@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from "node:fs";
 import { readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { posix, relative, resolve, sep } from "node:path";
-import { Cause, Effect, Fiber, HashMap, HashSet, Option, Schema, type Scope } from "effect";
+import { Cause, Data, Effect, Fiber, HashMap, HashSet, Option, Schema, type Scope } from "effect";
 import { CustomId } from "#custom-id/codec";
 import { SlashCommandName } from "#bot/metadata";
 import { CommandHierarchyError, RouteCollisionError } from "#errors";
@@ -19,6 +19,11 @@ import {
 } from "./codegen-plugin.ts";
 
 export { CodegenIoError, CodegenPluginError };
+
+export class CodegenDriftError extends Data.TaggedError("CodegenDriftError")<{
+  readonly driftedPaths: ReadonlyArray<string>;
+  readonly reason: string;
+}> {}
 
 export type RouteCodegenError =
   | CodegenIoError
@@ -61,6 +66,11 @@ export interface RouteCodegenEmitResult extends RouteCodegenResult {
   readonly botChanged: boolean;
   readonly apiChanged: boolean;
   readonly actionsChanged: boolean;
+}
+
+export interface RouteCodegenCheckResult extends RouteCodegenEmitResult {
+  readonly driftedPaths: ReadonlyArray<string>;
+  readonly upToDate: boolean;
 }
 
 export interface RouteCodegenWatchOptions extends RouteCodegenOptions {
@@ -1711,6 +1721,13 @@ const renderApiManifest = (
 
 let atomicWriteSeq = 0;
 
+const isFileDifferent = async (filePath: string, content: string): Promise<boolean> => {
+  const nextBytes = Buffer.from(content, "utf8");
+  const existingBytes = await readFile(filePath).then(Option.some, () => Option.none<Buffer>());
+
+  return Option.isNone(existingBytes) || !existingBytes.value.equals(nextBytes);
+};
+
 const writeFileIfChanged = async (filePath: string, content: string): Promise<boolean> => {
   const nextBytes = Buffer.from(content, "utf8");
   const existingBytes = await readFile(filePath).then(Option.some, () => Option.none<Buffer>());
@@ -1989,6 +2006,60 @@ export const RouteCodegen = {
               botChanged,
               apiChanged,
               actionsChanged,
+            };
+          },
+          catch: (err) =>
+            new CodegenIoError({
+              path: options.outDir,
+              reason: err instanceof Error ? err.message : String(err),
+            }),
+        }),
+      ),
+    ),
+
+  check: (
+    options: RouteCodegenOptions,
+  ): Effect.Effect<RouteCodegenCheckResult, RouteCodegenError> =>
+    RouteCodegen.generate(options).pipe(
+      Effect.flatMap((result) =>
+        Effect.tryPromise({
+          try: async () => {
+            const botChanged = await isFileDifferent(
+              result.botManifestPath,
+              result.botManifestContent,
+            );
+
+            const apiChanged = await isFileDifferent(
+              result.apiManifestPath,
+              result.apiManifestContent,
+            );
+
+            const actionsChanged = await isFileDifferent(
+              result.actionsManifestPath,
+              result.actionsManifestContent,
+            );
+
+            const driftedPaths: Array<string> = [];
+
+            if (botChanged) {
+              driftedPaths.push(result.botManifestPath);
+            }
+
+            if (apiChanged) {
+              driftedPaths.push(result.apiManifestPath);
+            }
+
+            if (actionsChanged) {
+              driftedPaths.push(result.actionsManifestPath);
+            }
+
+            return {
+              ...result,
+              botChanged,
+              apiChanged,
+              actionsChanged,
+              driftedPaths,
+              upToDate: driftedPaths.length === 0,
             };
           },
           catch: (err) =>

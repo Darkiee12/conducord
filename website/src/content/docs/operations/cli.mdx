@@ -93,7 +93,10 @@ bunx conducord dev [--routes ./src/routes] [--out ./src] [--entry ./src/index.ts
 Scan `src/routes/` and emit `conducord.bot.gen.ts`, `conducord.api.gen.ts`, and `conducord.actions.gen.ts`, then print the formatted route tree:
 
 ```bash
-bunx conducord generate [--routes ./src/routes] [--out ./src] [--watch] [--actor human|ai]
+bunx conducord generate [--routes ./src/routes] [--out ./src] [--watch] [--check] [--actor human|ai]
+
+# CI drift check (exits non-zero without modifying files if any *.gen.ts is stale)
+bunx conducord generate --check
 ```
 
 All generated files match `oxfmt` formatting out of the box (empty arrays, `<= 100`-char single-line arrays, and wrapped long `Action.link`/`bindPath`/`bindName` calls).

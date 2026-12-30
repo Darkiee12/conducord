@@ -6,7 +6,7 @@ import { Argument, Command, Flag, TerminalCapabilities } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
 import { loadProjectConfig } from "./config.ts";
 import { DevRunner } from "./dev.ts";
-import { RouteCodegen } from "./generate.ts";
+import { CodegenDriftError, RouteCodegen } from "./generate.ts";
 import { ProjectInit } from "./init.ts";
 import {
   AnsiStyle,
@@ -73,12 +73,21 @@ const routesFlag = Flag.String("routes").pipe(
 );
 
 const outFlag = Flag.String("out").pipe(
-  Flag.withDescription("Directory to emit conducord.bot.gen.ts and conducord.api.gen.ts"),
+  Flag.withDescription(
+    "Directory to emit conducord.bot.gen.ts, conducord.api.gen.ts, and conducord.actions.gen.ts",
+  ),
   Flag.optional,
 );
 
 const watchFlag = Flag.Boolean("watch").pipe(
   Flag.withDescription("Watch routes directory and regenerate manifests on change"),
+  Flag.withDefault(false),
+);
+
+const checkFlag = Flag.Boolean("check").pipe(
+  Flag.withDescription(
+    "Verify generated manifests are up to date without writing files (exits non-zero on drift)",
+  ),
   Flag.withDefault(false),
 );
 
@@ -89,15 +98,43 @@ const generateCommand = Command.make(
     routes: routesFlag,
     out: outFlag,
     watch: watchFlag,
+    check: checkFlag,
   },
-  ({ config, routes, out, watch: shouldWatch }) =>
+  ({ config, routes, out, watch: shouldWatch, check: shouldCheck }) =>
     Effect.gen(function* () {
       const renderer = yield* CliRenderer;
+
+      if (shouldCheck && shouldWatch) {
+        return yield* new CodegenDriftError({
+          driftedPaths: [],
+          reason: "Cannot combine --check with --watch. Choose one mode.",
+        });
+      }
+
       const loadedConfig = yield* loadProjectConfig(process.cwd(), config);
       const cfg = Option.getOrUndefined(loadedConfig)?.config;
       const resolvedRoutes = Option.getOrElse(routes, () => cfg?.routes ?? "./src/routes");
       const resolvedOut = Option.getOrElse(out, () => cfg?.out ?? "./src");
       const plugins = cfg?.codegen?.plugins;
+
+      if (shouldCheck) {
+        const result = yield* RouteCodegen.check({
+          routesDir: resolvedRoutes,
+          outDir: resolvedOut,
+          plugins: plugins ?? [],
+        });
+
+        if (!result.upToDate) {
+          return yield* new CodegenDriftError({
+            driftedPaths: result.driftedPaths,
+            reason: `Generated manifests are out of date (${result.driftedPaths.join(", ")}). Run "conducord generate" to update them.`,
+          });
+        }
+
+        yield* renderer.emit(CliEvent.GenerateChecked({ result }));
+
+        return;
+      }
 
       const result = yield* RouteCodegen.emit({
         routesDir: resolvedRoutes,
