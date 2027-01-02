@@ -84,6 +84,22 @@ const rateLimitPlugin = RateLimitPlugin.make({
 });
 ```
 
+For `node-redis` (`redis` v4/v5) or Bun's built-in `Bun.RedisClient`, use the zero-dependency structural adapters:
+
+```ts
+import { createClient } from "redis";
+import { RedisClient } from "bun";
+import { RateLimitStore } from "conducord/rate-limit";
+
+const nodeRedisStore = RateLimitStore.redis(RateLimitStore.fromNodeRedis(createClient()), {
+  keyPrefix: "mybot:rl",
+});
+
+const bunRedisStore = RateLimitStore.redis(RateLimitStore.fromBunRedis(new RedisClient()), {
+  keyPrefix: "mybot:rl",
+});
+```
+
 - When `client.eval` is available, counter buckets run an atomic fixed-window Lua `EVAL` script (`INCR` + `PEXPIRE` + `PTTL` in one round-trip), and refundable buckets run a Cluster-safe single-Hash Lua script.
 - If `eval` is omitted (such as on restricted REST Redis clients), counter buckets automatically fall back to a safe `INCR` / `PEXPIRE` / `PTTL` path that repairs missing TTLs.
 

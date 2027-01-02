@@ -1,5 +1,10 @@
 import { Plugin } from "effect-oxlint";
 import type { OxlintRuleSeverity } from "./ast.ts";
+import {
+  validAckPolicyResponderRule,
+  validActionLinkRule,
+  validMiddlewareResponderRule,
+} from "./bot.ts";
 import { componentBoundsRule, dynamicComponentBoundsRule } from "./bounds.ts";
 import {
   maxActionRowChildrenRule,
@@ -72,6 +77,9 @@ const rules = {
   "dynamic-component-bounds": dynamicComponentBoundsRule,
   "text-limits": textLimitsRule,
   "prefer-jsx-format": preferJsxFormatRule,
+  "valid-ack-policy-responder": validAckPolicyResponderRule,
+  "valid-action-link": validActionLinkRule,
+  "valid-middleware-responder": validMiddlewareResponderRule,
 } as const;
 
 export type RecommendedRulesConfig = Readonly<
@@ -91,6 +99,9 @@ export const recommendedRules: RecommendedRulesConfig = {
   "conducord/dynamic-component-bounds": "warn",
   "conducord/text-limits": "error",
   "conducord/prefer-jsx-format": "warn",
+  "conducord/valid-ack-policy-responder": "error",
+  "conducord/valid-action-link": "error",
+  "conducord/valid-middleware-responder": "error",
 };
 
 const basePlugin = Plugin.define({

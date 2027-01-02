@@ -31,6 +31,11 @@ export const renderHumanEvent = (event: CliEvent, style: AnsiStyle): string =>
 
         return [botLine, apiLine, formatRouteTree(result)].join("\n");
       },
+      GenerateChecked: ({ result }) => {
+        const botCount = result.botRoutes.length + (result.pluginNodes?.length ?? 0);
+
+        return `${style.green("✓")} Route manifests are up to date (${style.bold(plural(botCount, "bot route"))}, ${style.bold(plural(result.apiRoutes.length, "API route"))})`;
+      },
       WatchStarted: ({ routesDir }) => style.dim(`Watching ${routesDir} for route changes`),
       DevStarted: ({ target, mode, detail }) => {
         const modeLabel = mode === "hmr" ? `${target}, vite hmr` : target;

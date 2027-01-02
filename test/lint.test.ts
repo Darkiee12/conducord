@@ -141,6 +141,9 @@ describe("conducord/lint", () => {
       "no-v2-with-content",
       "prefer-jsx-format",
       "text-limits",
+      "valid-ack-policy-responder",
+      "valid-action-link",
+      "valid-middleware-responder",
       "valid-modal-label",
       "valid-responder-root",
       "valid-text-slot",
@@ -158,6 +161,9 @@ describe("conducord/lint", () => {
       "conducord/dynamic-component-bounds": "warn",
       "conducord/text-limits": "error",
       "conducord/prefer-jsx-format": "warn",
+      "conducord/valid-ack-policy-responder": "error",
+      "conducord/valid-action-link": "error",
+      "conducord/valid-middleware-responder": "error",
     });
     expect(
       conducordLintPlugin.configs.recommended.rules["conducord/dynamic-component-bounds"],

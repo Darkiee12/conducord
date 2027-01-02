@@ -4,7 +4,6 @@ import {
   Effect,
   HashMap,
   type Layer,
-  Match,
   Option,
   Predicate,
   Record as EffectRecord,
@@ -62,7 +61,8 @@ import {
   type AckPolicyConfig,
   type AckPolicyResolver,
   type AllResponders,
-  type ResponderRequirementsFor,
+  type CommandAckPolicy,
+  type CommandResponderRequirementsFor,
 } from "#bot/primitives";
 import {
   buildRouteMetaMap,
@@ -162,7 +162,7 @@ type SlashCommandOptions<
   Name extends string | undefined,
   Desc extends string,
   Opts extends CommandOptionsSchema,
-  Policy extends AckPolicy,
+  Policy extends CommandAckPolicy,
   AckE,
   AckR,
   MwE,
@@ -193,7 +193,7 @@ type SubcommandOptions<
   Name extends string | undefined,
   Desc extends string,
   Opts extends CommandOptionsSchema,
-  Policy extends AckPolicy,
+  Policy extends CommandAckPolicy,
   AckE,
   AckR,
   MwE,
@@ -222,7 +222,7 @@ type SubcommandOptions<
 
 type UserMenuOptions<
   Name extends string,
-  Policy extends AckPolicy,
+  Policy extends CommandAckPolicy,
   AckE,
   AckR,
   MwE,
@@ -244,7 +244,7 @@ type UserMenuOptions<
 
 type MessageMenuOptions<
   Name extends string,
-  Policy extends AckPolicy,
+  Policy extends CommandAckPolicy,
   AckE,
   AckR,
   MwE,
@@ -333,41 +333,42 @@ const buildCommandRoute = <
   const toSubcommandOption = (): ApplicationCommandOption =>
     buildSubcommandOption(name, description, compiledOptions, metadata);
 
+  const hasCompiledOptions = compiledOptions.entries.length > 0;
+
+  const emptyExtractedOptions: InferCommandOptions<Opts> = Effect.runSync(
+    extractCompiledSlashOptions<Opts>(HashMap.empty(), emptyCompiledCommandOptions<Opts>()),
+  );
+
+  const invokeWithNarrowed = (
+    inv: Invocation,
+    options: InferCommandOptions<Opts>,
+  ): Effect.Effect<void, E, R> => {
+    const narrowed = matchInvocationForTriggers(triggers, inv);
+
+    if (Option.isNone(narrowed)) {
+      return Effect.die(
+        new Error(
+          `Command "${name}" received unexpected invocation kind for triggers [${triggers.join(", ")}]`,
+        ),
+      );
+    }
+
+    return handler({
+      invocation: narrowed.value,
+      options,
+    });
+  };
+
   const execute = (
     invocation: Invocation,
     responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ): Effect.Effect<void, E | AutoE | MwE | SlashOptionError, Exclude<R | MwR, AllResponders>> => {
-    const invokeWithNarrowed = (
-      inv: Invocation,
-      options: InferCommandOptions<Opts>,
-    ): Effect.Effect<void, E, R> =>
-      Option.match(matchInvocationForTriggers(triggers, inv), {
-        onNone: () =>
-          Effect.die(
-            new Error(
-              `Command "${name}" received unexpected invocation kind for triggers [${triggers.join(", ")}]`,
-            ),
-          ),
-        onSome: (narrowed) =>
-          handler({
-            invocation: narrowed,
-            options,
-          }),
-      });
-
-    const terminal: Effect.Effect<void, E | SlashOptionError, R> = Match.value(invocation).pipe(
-      Match.tag("SlashInvocation", (slash) =>
-        extractCompiledSlashOptions(slash.options, compiledOptions).pipe(
-          Effect.flatMap((extracted) => invokeWithNarrowed(slash, extracted)),
-        ),
-      ),
-      Match.orElse(() =>
-        extractCompiledSlashOptions<Opts>(
-          HashMap.empty(),
-          emptyCompiledCommandOptions<Opts>(),
-        ).pipe(Effect.flatMap((extracted) => invokeWithNarrowed(invocation, extracted))),
-      ),
-    );
+    const terminal: Effect.Effect<void, E | SlashOptionError, R> =
+      hasCompiledOptions && Predicate.isTagged(invocation, "SlashInvocation")
+        ? extractCompiledSlashOptions(invocation.options, compiledOptions).pipe(
+            Effect.flatMap((extracted) => invokeWithNarrowed(invocation, extracted)),
+          )
+        : invokeWithNarrowed(invocation, emptyExtractedOptions);
 
     if (partitioned.postAck.length === 0) {
       return provideResponders(terminal, responders);
@@ -622,7 +623,7 @@ function makeSlashCommand<
   const Name extends string | undefined = undefined,
   const Desc extends string = string,
   Opts extends CommandOptionsSchema = EmptyCommandOptions,
-  Policy extends AckPolicy = "Immediate",
+  Policy extends CommandAckPolicy = "Immediate",
   AckE = never,
   AckR = never,
   MwE = unknown,
@@ -659,7 +660,7 @@ function makeSlashCommand<
   E | AckE | AutocompleteMapError<AutoMap> | MiddlewareInputError<Mws>,
   | Exclude<
       Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-      ResponderRequirementsFor<Policy>
+      CommandResponderRequirementsFor<Policy>
     >
   | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
@@ -696,7 +697,7 @@ function makeSubcommand<
   const Name extends string | undefined = undefined,
   const Desc extends string = string,
   Opts extends CommandOptionsSchema = EmptyCommandOptions,
-  Policy extends AckPolicy = "Immediate",
+  Policy extends CommandAckPolicy = "Immediate",
   AckE = never,
   AckR = never,
   MwE = unknown,
@@ -733,7 +734,7 @@ function makeSubcommand<
   E | AckE | AutocompleteMapError<AutoMap> | MiddlewareInputError<Mws>,
   | Exclude<
       Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-      ResponderRequirementsFor<Policy>
+      CommandResponderRequirementsFor<Policy>
     >
   | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
@@ -768,7 +769,7 @@ function makeSubcommand<
 
 function makeUserMenuCommand<
   const Name extends string,
-  Policy extends AckPolicy = "Immediate",
+  Policy extends CommandAckPolicy = "Immediate",
   AckE = never,
   AckR = never,
   MwE = unknown,
@@ -783,7 +784,7 @@ function makeUserMenuCommand<
   E | AckE | MiddlewareInputError<Mws>,
   | Exclude<
       Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-      ResponderRequirementsFor<Policy>
+      CommandResponderRequirementsFor<Policy>
     >
   | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,
@@ -804,7 +805,7 @@ function makeUserMenuCommand<Policy extends AckPolicy, AckE, AckR, MwE, MwR, E, 
 
 function makeMessageMenuCommand<
   const Name extends string,
-  Policy extends AckPolicy = "Immediate",
+  Policy extends CommandAckPolicy = "Immediate",
   AckE = never,
   AckR = never,
   MwE = unknown,
@@ -819,7 +820,7 @@ function makeMessageMenuCommand<
   E | AckE | MiddlewareInputError<Mws>,
   | Exclude<
       Exclude<R, MiddlewareInputProvides<Mws>> | MiddlewareInputRequirements<Mws>,
-      ResponderRequirementsFor<Policy>
+      CommandResponderRequirementsFor<Policy>
     >
   | NoInfer<ErrR>,
   Exclude<AckR, MiddlewareInputPreAckProvides<Mws>> | MiddlewareInputPreAckRequirements<Mws>,

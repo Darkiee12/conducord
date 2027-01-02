@@ -1,6 +1,7 @@
 import { withCircuitBreaker } from "./drivers/circuit-breaker.ts";
 import { memoryCacheDriver } from "./drivers/memory.ts";
 import { redisCacheDriver } from "./drivers/redis.ts";
+import { fromBunRedisCacheClient, fromNodeRedisCacheClient } from "./drivers/redis-client.ts";
 
 export {
   Cache,
@@ -29,6 +30,8 @@ export type {
   RedisCommandReply,
 } from "./drivers/redis.ts";
 
+export type { BunRedisCacheLike, NodeRedisCacheLike } from "./drivers/redis-client.ts";
+
 export {
   CacheCodecDirection,
   CacheCodecError,
@@ -51,4 +54,6 @@ export const CacheDriver = {
   memory: memoryCacheDriver,
   redis: redisCacheDriver,
   withCircuitBreaker,
+  fromNodeRedis: fromNodeRedisCacheClient,
+  fromBunRedis: fromBunRedisCacheClient,
 } as const;

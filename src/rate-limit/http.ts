@@ -1,5 +1,5 @@
 import { Array as Arr, Clock, Data, DateTime, Duration, Effect, Match, Option } from "effect";
-import { Observability, type RateLimitTelemetryOutcome, TelemetryEvent } from "#observability";
+import { type RateLimitTelemetryOutcome, TelemetryEvent, TelemetrySink } from "#observability";
 import { Headers, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { RateLimitStoreError } from "./errors.ts";
 import { RateLimitStore } from "./store.ts";
@@ -17,21 +17,23 @@ const emitHttpRateLimitTelemetry = (
   outcome: RateLimitTelemetryOutcome,
   retryAfterMs: Option.Option<number>,
 ): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const timestamp = yield* DateTime.now;
-
-    yield* Observability.emitTelemetry(
-      TelemetryEvent.RateLimitChecked({
-        surface: "http",
-        bucket,
-        outcome,
-        retryAfterMs,
-        guildId: Option.none(),
-        userId: Option.none(),
-        timestamp,
-      }),
-    );
-  });
+  Effect.flatMap(Effect.serviceOption(TelemetrySink), (maybeSink) =>
+    Option.isNone(maybeSink)
+      ? Effect.void
+      : Effect.flatMap(DateTime.now, (timestamp) =>
+          maybeSink.value.emit(
+            TelemetryEvent.RateLimitChecked({
+              surface: "http",
+              bucket,
+              outcome,
+              retryAfterMs,
+              guildId: Option.none(),
+              userId: Option.none(),
+              timestamp,
+            }),
+          ),
+        ),
+  );
 
 export interface RateLimitCheckPolicy {
   readonly window: Duration.Input;

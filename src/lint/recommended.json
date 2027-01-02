@@ -11,6 +11,9 @@
     "conducord/component-bounds": "error",
     "conducord/dynamic-component-bounds": "warn",
     "conducord/text-limits": "error",
-    "conducord/prefer-jsx-format": "warn"
+    "conducord/prefer-jsx-format": "warn",
+    "conducord/valid-ack-policy-responder": "error",
+    "conducord/valid-action-link": "error",
+    "conducord/valid-middleware-responder": "error"
   }
 }

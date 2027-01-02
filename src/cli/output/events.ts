@@ -1,6 +1,6 @@
 import { type Cause, Data, Match } from "effect";
 import type { DevTarget } from "#cli/dev";
-import type { RouteCodegenResult } from "#cli/generate";
+import type { RouteCodegenCheckResult, RouteCodegenResult } from "#cli/generate";
 import type { ProjectInitResult } from "#cli/init";
 import type { SkillsSyncResult } from "#cli/skills";
 import type { CommandSyncReport } from "#cli/sync";
@@ -14,6 +14,9 @@ export type CliEvent = Data.TaggedEnum<{
   readonly GenerateCompleted: {
     readonly result: RouteCodegenResult;
     readonly regenerated: boolean;
+  };
+  readonly GenerateChecked: {
+    readonly result: RouteCodegenCheckResult;
   };
   readonly WatchStarted: {
     readonly routesDir: string;
@@ -48,6 +51,7 @@ export const channelOfEvent = (event: CliEvent): CliStreamChannel =>
     Match.tagsExhaustive({
       InitCompleted: () => "stdout",
       GenerateCompleted: () => "stdout",
+      GenerateChecked: () => "stdout",
       WatchStarted: () => "stdout",
       DevStarted: () => "stdout",
       SyncCompleted: () => "stdout",

@@ -19,6 +19,8 @@ export const AckPolicy = Schema.Literals(["Immediate", "Defer", "DeferEphemeral"
 
 export type AckPolicy = typeof AckPolicy.Type;
 
+export type CommandAckPolicy = Exclude<AckPolicy, "DeferUpdate">;
+
 export type AllResponders =
   | InitialResponder
   | UpdateResponder
@@ -30,6 +32,14 @@ export type ResponderRequirementsFor<Policy extends AckPolicy> = [Policy] extend
   : [Policy] extends [Exclude<AckPolicy, "Immediate">]
     ? DeferredResponder | FollowupResponder
     : InitialResponder | UpdateResponder | DeferredResponder | FollowupResponder;
+
+export type CommandResponderRequirementsFor<Policy extends CommandAckPolicy> = [Policy] extends [
+  "Immediate",
+]
+  ? InitialResponder | FollowupResponder
+  : [Policy] extends [Exclude<CommandAckPolicy, "Immediate">]
+    ? DeferredResponder | FollowupResponder
+    : InitialResponder | DeferredResponder | FollowupResponder;
 
 export type AckPolicyResolver<Policy extends AckPolicy = AckPolicy, AckE = never, AckR = never> = (
   invocation: Invocation,

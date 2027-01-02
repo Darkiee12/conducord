@@ -290,6 +290,7 @@ describe("Phase 2 bot lifecycle", () => {
     const invalidPolicy = Command.slash({
       name: "bad-policy",
       description: "Invalid DeferUpdate on slash",
+      // @ts-expect-error DeferUpdate is disallowed on Command.slash at compile time
       ackPolicy: "DeferUpdate",
       handler: () => Effect.void,
     });

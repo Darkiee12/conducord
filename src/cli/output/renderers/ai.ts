@@ -38,6 +38,12 @@ export const renderAiEvent = (event: CliEvent): string =>
 
         return `ok generate bot=${String(botCount)} api=${String(result.apiRoutes.length)} routes=${routeSummary}`;
       },
+      GenerateChecked: ({ result }) => {
+        const pluginNodes = result.pluginNodes ?? [];
+        const botCount = result.botRoutes.length + pluginNodes.length;
+
+        return `ok generate-check status=up-to-date bot=${String(botCount)} api=${String(result.apiRoutes.length)}`;
+      },
       WatchStarted: ({ routesDir }) => `watching routes=${routesDir}`,
       DevStarted: ({ target, mode, detail }) =>
         `ok dev target=${target} mode=${mode} detail=${compactLines(detail)}`,

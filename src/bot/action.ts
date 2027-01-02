@@ -24,6 +24,7 @@ import {
   type StoredErrorFormatter,
 } from "#bot/error-formatter";
 import { Invocation } from "#bot/invocation";
+import type { ConducordTypeError } from "#bot/metadata";
 import {
   partitionMiddlewareByPhase,
   resolveMiddlewareList,
@@ -476,14 +477,16 @@ export type ActionLinkFn<T> = T extends {
 }
   ? Params extends ReadonlyArray<ActionParamValue>
     ? (...params: Params) => Id
-    : never
-  : never;
+    : ConducordTypeError<"Action.link<T> requires T to be an ActionRouteDefinition with valid ActionParamValue params">
+  : ConducordTypeError<"Action.link<T> requires T to be an ActionRouteDefinition">;
 
 function makeActionLink<T>(normalizedPath: string, hashedKey: string): ActionLinkFn<T>;
 function makeActionLink(
   normalizedPath: string,
   hashedKey: string,
-): (...params: ReadonlyArray<ActionParamValue>) => AnyActionCustomIdBrand {
+):
+  | ((...params: ReadonlyArray<ActionParamValue>) => AnyActionCustomIdBrand)
+  | ConducordTypeError<string> {
   return (...params) => {
     const resolvedKey = explicitActionRouteKeys.get(normalizedPath) ?? hashedKey;
     const encodeParams = boundActionParamEncoders.get(normalizedPath);

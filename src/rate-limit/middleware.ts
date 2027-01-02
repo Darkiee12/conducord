@@ -11,7 +11,7 @@ import {
   type Struct,
 } from "effect";
 import { interactionGuildId, interactionUser } from "effecord/model/interaction";
-import { Observability, type RateLimitTelemetryOutcome, TelemetryEvent } from "#observability";
+import { type RateLimitTelemetryOutcome, TelemetryEvent, TelemetrySink } from "#observability";
 import { Guards } from "#bot/guards";
 import type { Invocation } from "#bot/invocation";
 import {
@@ -67,21 +67,23 @@ const emitDiscordRateLimitTelemetry = (
   outcome: RateLimitTelemetryOutcome,
   retryAfterMs: Option.Option<number>,
 ): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const timestamp = yield* DateTime.now;
-
-    yield* Observability.emitTelemetry(
-      TelemetryEvent.RateLimitChecked({
-        surface: "discord",
-        bucket,
-        outcome,
-        retryAfterMs,
-        guildId: interactionGuildId(invocation.interaction),
-        userId: Option.map(interactionUser(invocation.interaction), (user) => user.id),
-        timestamp,
-      }),
-    );
-  });
+  Effect.flatMap(Effect.serviceOption(TelemetrySink), (maybeSink) =>
+    Option.isNone(maybeSink)
+      ? Effect.void
+      : Effect.flatMap(DateTime.now, (timestamp) =>
+          maybeSink.value.emit(
+            TelemetryEvent.RateLimitChecked({
+              surface: "discord",
+              bucket,
+              outcome,
+              retryAfterMs,
+              guildId: interactionGuildId(invocation.interaction),
+              userId: Option.map(interactionUser(invocation.interaction), (user) => user.id),
+              timestamp,
+            }),
+          ),
+        ),
+  );
 
 const STORE_UNAVAILABLE_MESSAGE = "Rate limit service is temporarily unavailable.";
 
