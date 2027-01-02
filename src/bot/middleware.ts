@@ -605,19 +605,30 @@ export const runMiddlewareChain = <ContextInput, E, R>(
   middlewares: ReadonlyArray<AnyMiddleware<ContextInput, E, R>>,
   context: ContextInput,
   terminal: Effect.Effect<void, E, R>,
-): Effect.Effect<void, E, R> =>
-  Arr.reduceRight(middlewares, terminal, (next, middleware) =>
-    Effect.suspend(() =>
-      middleware.run(context, next).pipe(
-        Effect.withSpan("conducord.middleware", {
-          attributes: {
-            middleware: middleware.name,
-            phase: middleware.phase,
-          },
-        }),
-      ),
-    ),
-  );
+): Effect.Effect<void, E, R> => {
+  let current = terminal;
+
+  for (let i = middlewares.length - 1; i >= 0; i -= 1) {
+    const middleware = middlewares[i];
+
+    if (middleware === undefined) {
+      continue;
+    }
+
+    const next = current;
+
+    current = middleware.run(context, next).pipe(
+      Effect.withSpan("conducord.middleware", {
+        attributes: {
+          middleware: middleware.name,
+          phase: middleware.phase,
+        },
+      }),
+    );
+  }
+
+  return current;
+};
 
 type AvailableProvidesFor<
   PreP,

@@ -4,7 +4,6 @@ import {
   Effect,
   HashMap,
   type Layer,
-  Match,
   Option,
   Predicate,
   Record as EffectRecord,
@@ -334,41 +333,42 @@ const buildCommandRoute = <
   const toSubcommandOption = (): ApplicationCommandOption =>
     buildSubcommandOption(name, description, compiledOptions, metadata);
 
+  const hasCompiledOptions = compiledOptions.entries.length > 0;
+
+  const emptyExtractedOptions: InferCommandOptions<Opts> = Effect.runSync(
+    extractCompiledSlashOptions<Opts>(HashMap.empty(), emptyCompiledCommandOptions<Opts>()),
+  );
+
+  const invokeWithNarrowed = (
+    inv: Invocation,
+    options: InferCommandOptions<Opts>,
+  ): Effect.Effect<void, E, R> => {
+    const narrowed = matchInvocationForTriggers(triggers, inv);
+
+    if (Option.isNone(narrowed)) {
+      return Effect.die(
+        new Error(
+          `Command "${name}" received unexpected invocation kind for triggers [${triggers.join(", ")}]`,
+        ),
+      );
+    }
+
+    return handler({
+      invocation: narrowed.value,
+      options,
+    });
+  };
+
   const execute = (
     invocation: Invocation,
     responders: Layer.Layer<AllResponders> | Context.Context<AllResponders>,
   ): Effect.Effect<void, E | AutoE | MwE | SlashOptionError, Exclude<R | MwR, AllResponders>> => {
-    const invokeWithNarrowed = (
-      inv: Invocation,
-      options: InferCommandOptions<Opts>,
-    ): Effect.Effect<void, E, R> =>
-      Option.match(matchInvocationForTriggers(triggers, inv), {
-        onNone: () =>
-          Effect.die(
-            new Error(
-              `Command "${name}" received unexpected invocation kind for triggers [${triggers.join(", ")}]`,
-            ),
-          ),
-        onSome: (narrowed) =>
-          handler({
-            invocation: narrowed,
-            options,
-          }),
-      });
-
-    const terminal: Effect.Effect<void, E | SlashOptionError, R> = Match.value(invocation).pipe(
-      Match.tag("SlashInvocation", (slash) =>
-        extractCompiledSlashOptions(slash.options, compiledOptions).pipe(
-          Effect.flatMap((extracted) => invokeWithNarrowed(slash, extracted)),
-        ),
-      ),
-      Match.orElse(() =>
-        extractCompiledSlashOptions<Opts>(
-          HashMap.empty(),
-          emptyCompiledCommandOptions<Opts>(),
-        ).pipe(Effect.flatMap((extracted) => invokeWithNarrowed(invocation, extracted))),
-      ),
-    );
+    const terminal: Effect.Effect<void, E | SlashOptionError, R> =
+      hasCompiledOptions && Predicate.isTagged(invocation, "SlashInvocation")
+        ? extractCompiledSlashOptions(invocation.options, compiledOptions).pipe(
+            Effect.flatMap((extracted) => invokeWithNarrowed(invocation, extracted)),
+          )
+        : invokeWithNarrowed(invocation, emptyExtractedOptions);
 
     if (partitioned.postAck.length === 0) {
       return provideResponders(terminal, responders);

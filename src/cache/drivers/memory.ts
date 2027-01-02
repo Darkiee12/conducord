@@ -159,21 +159,15 @@ export const makeMemoryCacheStore = (
           }
 
           return Effect.map(Clock.currentTimeMillis, (now) => {
-            const current = entries.get(key);
-
-            if (current === undefined) {
-              return Option.none();
-            }
-
-            if (now >= current.expiresAt) {
+            if (now >= entry.expiresAt) {
               removeKey(key);
 
               return Option.none();
             }
 
-            promoteLru(key, current);
+            promoteLru(key, entry);
 
-            return Option.some(current.value);
+            return Option.some(entry.value);
           });
         }),
 

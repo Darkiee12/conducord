@@ -14,7 +14,6 @@ import {
   Option,
   Predicate,
   Record as EffectRecord,
-  Ref,
   Result,
   type Struct,
   Tracer,
@@ -112,13 +111,13 @@ import type { UiSerializable } from "#bot/ui-protocol";
 import {
   CurrentTelemetryRun,
   currentTraceId,
-  emitTelemetry,
   makeTelemetryRunHandle,
   TelemetryEvent,
   type TelemetryInvocationKind,
   type TelemetryOutcome,
   type TelemetryRunSnapshot,
   TelemetrySink,
+  type TelemetrySinkService,
   withCorrelation,
   type CorrelationFields,
 } from "#observability";
@@ -1013,61 +1012,131 @@ const makeDeferredResponders = (
         },
       };
     },
-    onNone: () => ({
-      deferred: {
-        editReply: () =>
-          Effect.fail(
-            new ResponderError({
-              operation: "editReply",
-              reason: "Deferred responder requires a DiscordRest-backed adapter.",
-            }),
-          ),
-        deleteReply: Effect.fail(
-          new ResponderError({
-            operation: "deleteReply",
-            reason: "Deferred responder requires a DiscordRest-backed adapter.",
-          }),
-        ),
-        getOriginal: () =>
-          Effect.fail(
-            new ResponderError({
-              operation: "getOriginal",
-              reason: "Deferred responder requires a DiscordRest-backed adapter.",
-            }),
-          ),
-      },
-      followup: {
-        followup: () =>
-          Effect.fail(
-            new ResponderError({
-              operation: "followup",
-              reason: "Followup responder requires a DiscordRest-backed adapter.",
-            }),
-          ),
-        editFollowup: () =>
-          Effect.fail(
-            new ResponderError({
-              operation: "editFollowup",
-              reason: "Followup responder requires a DiscordRest-backed adapter.",
-            }),
-          ),
-        deleteFollowup: () =>
-          Effect.fail(
-            new ResponderError({
-              operation: "deleteFollowup",
-              reason: "Followup responder requires a DiscordRest-backed adapter.",
-            }),
-          ),
-        getFollowup: () =>
-          Effect.fail(
-            new ResponderError({
-              operation: "getFollowup",
-              reason: "Followup responder requires a DiscordRest-backed adapter.",
-            }),
-          ),
-      },
-    }),
+    onNone: () => MISSING_ADAPTER_DEFERRED_RESPONDERS,
   });
+
+const MISSING_ADAPTER_DEFERRED_RESPONDERS: DeferredResponderPair = {
+  deferred: {
+    editReply: () =>
+      Effect.fail(
+        new ResponderError({
+          operation: "editReply",
+          reason: "Deferred responder requires a DiscordRest-backed adapter.",
+        }),
+      ),
+    deleteReply: Effect.fail(
+      new ResponderError({
+        operation: "deleteReply",
+        reason: "Deferred responder requires a DiscordRest-backed adapter.",
+      }),
+    ),
+    getOriginal: () =>
+      Effect.fail(
+        new ResponderError({
+          operation: "getOriginal",
+          reason: "Deferred responder requires a DiscordRest-backed adapter.",
+        }),
+      ),
+  },
+  followup: {
+    followup: () =>
+      Effect.fail(
+        new ResponderError({
+          operation: "followup",
+          reason: "Followup responder requires a DiscordRest-backed adapter.",
+        }),
+      ),
+    editFollowup: () =>
+      Effect.fail(
+        new ResponderError({
+          operation: "editFollowup",
+          reason: "Followup responder requires a DiscordRest-backed adapter.",
+        }),
+      ),
+    deleteFollowup: () =>
+      Effect.fail(
+        new ResponderError({
+          operation: "deleteFollowup",
+          reason: "Followup responder requires a DiscordRest-backed adapter.",
+        }),
+      ),
+    getFollowup: () =>
+      Effect.fail(
+        new ResponderError({
+          operation: "getFollowup",
+          reason: "Followup responder requires a DiscordRest-backed adapter.",
+        }),
+      ),
+  },
+};
+
+const resolveDeferredResponders = (
+  interaction: Interaction,
+  configuredAdapter: Option.Option<(interaction: Interaction) => FollowupAdapter>,
+  defaultAllowedMentions: AllowedMentionsPolicy,
+): Effect.Effect<DeferredResponderPair> => {
+  if (Option.isSome(configuredAdapter)) {
+    return Effect.succeed(
+      makeDeferredResponders(interaction, configuredAdapter, defaultAllowedMentions),
+    );
+  }
+
+  return Effect.map(Effect.serviceOption(DiscordRest), (maybeRest) =>
+    Option.isSome(maybeRest)
+      ? makeDeferredResponders(
+          interaction,
+          Option.some((target: Interaction) => makeRestFollowupAdapter(target, maybeRest.value)),
+          defaultAllowedMentions,
+        )
+      : MISSING_ADAPTER_DEFERRED_RESPONDERS,
+  );
+};
+
+const makeLazyFollowupResponder = (
+  interaction: Interaction,
+  configuredAdapter: Option.Option<(interaction: Interaction) => FollowupAdapter>,
+  defaultAllowedMentions: AllowedMentionsPolicy,
+): FollowupResponderService => {
+  let cached: FollowupResponderService | undefined;
+
+  const getFollowup = (): Effect.Effect<FollowupResponderService> =>
+    cached !== undefined
+      ? Effect.succeed(cached)
+      : Effect.map(
+          resolveDeferredResponders(interaction, configuredAdapter, defaultAllowedMentions),
+          (pair) => {
+            cached = pair.followup;
+
+            return pair.followup;
+          },
+        );
+
+  return {
+    followup: (payload, options) =>
+      Effect.flatMap(getFollowup(), (service) => service.followup(payload, options)),
+    editFollowup: (messageId, payload, options) =>
+      Effect.flatMap(getFollowup(), (service) => service.editFollowup(messageId, payload, options)),
+    deleteFollowup: (messageId, options) =>
+      Effect.flatMap(getFollowup(), (service) => service.deleteFollowup(messageId, options)),
+    getFollowup: (messageId, options) =>
+      Effect.flatMap(getFollowup(), (service) => service.getFollowup(messageId, options)),
+  };
+};
+
+const makeRespondersContext = (
+  initial: InitialResponderService,
+  update: UpdateResponderService,
+  deferred: DeferredResponderService,
+  followup: FollowupResponderService,
+): Context.Context<AllResponders> =>
+  Context.makeUnsafe<AllResponders>(
+    new Map<string, unknown>([
+      [InitialResponder.key, initial],
+      [UpdateResponder.key, update],
+      [DeferredResponder.key, deferred],
+      [FollowupResponder.key, followup],
+    ]),
+  );
 
 const makeRestFollowupAdapter = (
   interaction: Interaction,
@@ -1158,62 +1227,95 @@ const makeRestFollowupAdapter = (
   };
 };
 
-const unsupportedDeferredEdit = (trigger: string): DeferredResponderService => ({
-  editReply: () =>
-    Effect.fail(
-      new ResponderError({
-        operation: "editReply",
-        reason: `Deferred editReply is unavailable during Immediate ${trigger} handling.`,
-      }),
-    ),
-  deleteReply: Effect.fail(
+const unsupportedDeferredEditCache = new Map<string, DeferredResponderService>();
+
+const unsupportedDeferredEdit = (trigger: string): DeferredResponderService => {
+  const cached = unsupportedDeferredEditCache.get(trigger);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const editReplyFailure = Effect.fail(
+    new ResponderError({
+      operation: "editReply",
+      reason: `Deferred editReply is unavailable during Immediate ${trigger} handling.`,
+    }),
+  );
+
+  const deleteReplyFailure = Effect.fail(
     new ResponderError({
       operation: "deleteReply",
       reason: `Deferred deleteReply is unavailable during Immediate ${trigger} handling.`,
     }),
-  ),
-  getOriginal: () =>
-    Effect.fail(
-      new ResponderError({
-        operation: "getOriginal",
-        reason: `Deferred getOriginal is unavailable during Immediate ${trigger} handling.`,
-      }),
-    ),
-});
+  );
 
-const unsupportedInitialResponders = (
-  trigger: string,
-  policy: AckPolicy,
-): InitialResponderPair => ({
-  initial: {
-    reply: () =>
-      Effect.fail(
-        new AckPolicyViolationError({
-          trigger,
-          policy,
-          reason: `Initial reply is unavailable after ${policy} acknowledgement; use DeferredResponder.editReply.`,
-        }),
-      ),
-    modal: () =>
-      Effect.fail(
-        new AckPolicyViolationError({
-          trigger,
-          policy,
-          reason: `Modal response cannot be sent after ${policy} acknowledgement; use ackPolicy: "Immediate".`,
-        }),
-      ),
-  },
-  update: {
-    update: () =>
-      Effect.fail(
-        new AckPolicyViolationError({
-          trigger,
-          policy,
-          reason: `Immediate update is unavailable after ${policy} acknowledgement; use DeferredResponder.editReply.`,
-        }),
-      ),
-  },
-});
+  const getOriginalFailure = Effect.fail(
+    new ResponderError({
+      operation: "getOriginal",
+      reason: `Deferred getOriginal is unavailable during Immediate ${trigger} handling.`,
+    }),
+  );
+
+  const service: DeferredResponderService = {
+    editReply: () => editReplyFailure,
+    deleteReply: deleteReplyFailure,
+    getOriginal: () => getOriginalFailure,
+  };
+
+  unsupportedDeferredEditCache.set(trigger, service);
+
+  return service;
+};
+
+const unsupportedInitialRespondersCache = new Map<string, InitialResponderPair>();
+
+const unsupportedInitialResponders = (trigger: string, policy: AckPolicy): InitialResponderPair => {
+  const cacheKey = `${trigger}:${policy}`;
+  const cached = unsupportedInitialRespondersCache.get(cacheKey);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const replyFailure = Effect.fail(
+    new AckPolicyViolationError({
+      trigger,
+      policy,
+      reason: `Initial reply is unavailable after ${policy} acknowledgement; use DeferredResponder.editReply.`,
+    }),
+  );
+
+  const modalFailure = Effect.fail(
+    new AckPolicyViolationError({
+      trigger,
+      policy,
+      reason: `Modal response cannot be sent after ${policy} acknowledgement; use ackPolicy: "Immediate".`,
+    }),
+  );
+
+  const updateFailure = Effect.fail(
+    new AckPolicyViolationError({
+      trigger,
+      policy,
+      reason: `Immediate update is unavailable after ${policy} acknowledgement; use DeferredResponder.editReply.`,
+    }),
+  );
+
+  const pair: InitialResponderPair = {
+    initial: {
+      reply: () => replyFailure,
+      modal: () => modalFailure,
+    },
+    update: {
+      update: () => updateFailure,
+    },
+  };
+
+  unsupportedInitialRespondersCache.set(cacheKey, pair);
+
+  return pair;
+};
 
 const DEFER_ACK_BODY = InteractionResponse.defer();
 const DEFER_EPHEMERAL_ACK_BODY = InteractionResponse.defer({ ephemeral: true });
@@ -1848,15 +1950,24 @@ const classifyTelemetrySuccess = (snapshot: TelemetryRunSnapshot): TelemetryClas
   };
 };
 
-const emitInteractionTelemetry = (options: {
-  readonly interaction: Interaction;
-  readonly startedAtNanos: bigint;
-  readonly routeKey: Option.Option<string>;
-  readonly outcome: TelemetryOutcome;
-  readonly guardCode: Option.Option<string>;
-  readonly errorTag: Option.Option<string>;
-}): Effect.Effect<void> =>
-  Effect.gen(function* () {
+const emitInteractionTelemetry = (
+  maybeSink: Option.Option<TelemetrySinkService>,
+  options: {
+    readonly interaction: Interaction;
+    readonly startedAtNanos: bigint;
+    readonly routeKey: Option.Option<string>;
+    readonly outcome: TelemetryOutcome;
+    readonly guardCode: Option.Option<string>;
+    readonly errorTag: Option.Option<string>;
+  },
+): Effect.Effect<void> => {
+  if (Option.isNone(maybeSink)) {
+    return Effect.void;
+  }
+
+  const sink = maybeSink.value;
+
+  return Effect.gen(function* () {
     const endedAtNanos = yield* Clock.currentTimeNanos;
     const timestamp = yield* DateTime.now;
     const durationMs = Math.max(0, Number(endedAtNanos - options.startedAtNanos) / 1_000_000);
@@ -1864,7 +1975,7 @@ const emitInteractionTelemetry = (options: {
     const guildId = interactionGuildId(options.interaction);
     const userId = Option.map(interactionUser(options.interaction), (user) => user.id);
 
-    yield* emitTelemetry(
+    yield* sink.emit(
       TelemetryEvent.InteractionCompleted({
         kind: telemetryKindForInteraction(options.interaction),
         routeKey: options.routeKey,
@@ -1880,12 +1991,14 @@ const emitInteractionTelemetry = (options: {
       }),
     );
   });
+};
 
 const dispatchAutocomplete = <E, R>(
   registry: RouteRegistry<E, R>,
   interaction: ApplicationCommandAutocompleteInteraction,
   timeoutMs: number,
   startedAtNanos: bigint,
+  maybeSink: Option.Option<TelemetrySinkService>,
 ): Effect.Effect<InteractionDispatchResult<E | LifecycleError, R>, never, R> =>
   Effect.gen(function* () {
     const startedAt = yield* Clock.currentTimeMillis;
@@ -1895,7 +2008,7 @@ const dispatchAutocomplete = <E, R>(
     const focusedOption = extractFocusedOption(subcommandPath.leafOptions);
 
     if (Option.isNone(matched) || Option.isNone(focusedOption)) {
-      yield* emitInteractionTelemetry({
+      yield* emitInteractionTelemetry(maybeSink, {
         interaction,
         startedAtNanos,
         routeKey: Option.none(),
@@ -1931,10 +2044,12 @@ const dispatchAutocomplete = <E, R>(
       options: slashOptions,
     });
 
-    const choicesRef = yield* Ref.make<ReadonlyArray<ApplicationCommandOptionChoice>>([]);
+    let capturedChoices: ReadonlyArray<ApplicationCommandOptionChoice> = [];
 
     const terminal: Effect.Effect<void, E, R> = route.executeAutocomplete(invocation).pipe(
-      Effect.flatMap((choices) => Ref.set(choicesRef, choices)),
+      Effect.map((choices) => {
+        capturedChoices = choices;
+      }),
       Effect.withSpan("conducord.autocomplete.handler", {
         attributes: {
           route_key: route.routeKey,
@@ -1984,24 +2099,26 @@ const dispatchAutocomplete = <E, R>(
     yield* Metric.update(ConducordMetrics.interactionsTotal, 1);
     yield* Metric.update(ConducordMetrics.interactionDurationMs, endedAt - startedAt);
 
-    const snapshot = yield* readCurrentTelemetrySnapshot();
-
     if (Option.isNone(completed)) {
-      const classified =
-        failedCauseSlot.value !== undefined
-          ? classifyTelemetryCause(failedCauseSlot.value, snapshot)
-          : {
-              outcome: "failed" as const,
-              guardCode: Option.none(),
-              errorTag: Option.some("AutocompleteTimeoutError"),
-            };
+      if (Option.isSome(maybeSink)) {
+        const snapshot = yield* readCurrentTelemetrySnapshot();
 
-      yield* emitInteractionTelemetry({
-        interaction,
-        startedAtNanos,
-        routeKey: Option.some(route.routeKey),
-        ...classified,
-      });
+        const classified =
+          failedCauseSlot.value !== undefined
+            ? classifyTelemetryCause(failedCauseSlot.value, snapshot)
+            : {
+                outcome: "failed" as const,
+                guardCode: Option.none(),
+                errorTag: Option.some("AutocompleteTimeoutError"),
+              };
+
+        yield* emitInteractionTelemetry(maybeSink, {
+          interaction,
+          startedAtNanos,
+          routeKey: Option.some(route.routeKey),
+          ...classified,
+        });
+      }
 
       return {
         body: InteractionResponse.autocomplete([]),
@@ -2009,15 +2126,18 @@ const dispatchAutocomplete = <E, R>(
       };
     }
 
-    const rawChoices = yield* Ref.get(choicesRef);
-    const sanitized = yield* sanitizeAutocompleteChoices(rawChoices, route.routeKey);
+    const sanitized = yield* sanitizeAutocompleteChoices(capturedChoices, route.routeKey);
 
-    yield* emitInteractionTelemetry({
-      interaction,
-      startedAtNanos,
-      routeKey: Option.some(route.routeKey),
-      ...classifyTelemetrySuccess(snapshot),
-    });
+    if (Option.isSome(maybeSink)) {
+      const snapshot = yield* readCurrentTelemetrySnapshot();
+
+      yield* emitInteractionTelemetry(maybeSink, {
+        interaction,
+        startedAtNanos,
+        routeKey: Option.some(route.routeKey),
+        ...classifyTelemetrySuccess(snapshot),
+      });
+    }
 
     return {
       body: InteractionResponse.autocomplete(sanitized),
@@ -2027,12 +2147,21 @@ const dispatchAutocomplete = <E, R>(
 
 interface PreAckOutcome {
   readonly policy: AckPolicy;
-  readonly capturedContext: Context.Context<never>;
+  readonly capturedContext: Context.Context<never> | undefined;
 }
 
 interface PreAckOutcomeSlot {
   value: PreAckOutcome | undefined;
 }
+
+const recordInteractionMetrics = (startedAt: number): Effect.Effect<void> =>
+  Clock.currentTimeMillis.pipe(
+    Effect.flatMap((endedAt) =>
+      Metric.update(ConducordMetrics.interactionsTotal, 1).pipe(
+        Effect.andThen(Metric.update(ConducordMetrics.interactionDurationMs, endedAt - startedAt)),
+      ),
+    ),
+  );
 
 export const InteractionDispatcher = {
   make: <E = never, R = never, ErrR = never, IngressR = never>(
@@ -2053,6 +2182,7 @@ export const InteractionDispatcher = {
       interaction: Interaction,
       ingressAnnotations: IngressLogAnnotations,
       startedAtNanos: bigint,
+      maybeSink: Option.Option<TelemetrySinkService>,
     ): Effect.Effect<
       InteractionDispatchResult<E | LifecycleError, R | ErrR>,
       E | LifecycleError,
@@ -2064,6 +2194,7 @@ export const InteractionDispatcher = {
           interaction,
           autocompleteTimeoutMs,
           startedAtNanos,
+          maybeSink,
         );
 
         return !EffectRecord.isEmptyRecord(ingressAnnotations)
@@ -2075,7 +2206,6 @@ export const InteractionDispatcher = {
         const startedAt = yield* Clock.currentTimeMillis;
 
         const resolvedOrFallback = yield* resolveInteractionRoute(registry, interaction).pipe(
-          Effect.map((route) => ({ _tag: "Resolved" as const, route })),
           Effect.catchTag(["StaleInteractionError", "MissingCommandTargetError"], (err) =>
             Effect.gen(function* () {
               const traceId = yield* currentTraceId;
@@ -2108,6 +2238,10 @@ export const InteractionDispatcher = {
             }),
           ),
           Effect.onError((cause) => {
+            if (Option.isNone(maybeSink)) {
+              return Effect.void;
+            }
+
             const errOption = Cause.findErrorOption(cause);
 
             const routeKey =
@@ -2115,7 +2249,7 @@ export const InteractionDispatcher = {
                 ? Option.some(errOption.value.routeKey)
                 : Option.none();
 
-            return emitInteractionTelemetry({
+            return emitInteractionTelemetry(maybeSink, {
               interaction,
               startedAtNanos,
               routeKey,
@@ -2127,7 +2261,7 @@ export const InteractionDispatcher = {
         );
 
         if (Predicate.isTagged(resolvedOrFallback, "Fallback")) {
-          yield* emitInteractionTelemetry({
+          yield* emitInteractionTelemetry(maybeSink, {
             interaction,
             startedAtNanos,
             routeKey: Option.none(),
@@ -2139,33 +2273,17 @@ export const InteractionDispatcher = {
           return DispatchResult.immediate(resolvedOrFallback.payload);
         }
 
-        const resolved = resolvedOrFallback.route;
+        const resolved = resolvedOrFallback;
         const correlation = correlationFieldsFor(interaction, resolved.routeKey);
-        const maybeRest = yield* Effect.serviceOption(DiscordRest);
-
-        const effectiveAdapter = Option.orElse(configuredAdapter, () =>
-          Option.map(
-            maybeRest,
-            (rest) => (target: Interaction) => makeRestFollowupAdapter(target, rest),
-          ),
-        );
-
-        const deferredResponders = makeDeferredResponders(
-          interaction,
-          effectiveAdapter,
-          defaultAllowedMentions,
-        );
-
         const responseSlot: ResponseSlot = { value: undefined };
         const preAckOutcomeSlot: PreAckOutcomeSlot = { value: undefined };
 
         const phase1Terminal: Effect.Effect<void, E | LifecycleError, R> = Effect.gen(function* () {
-          const capturedContext = yield* Effect.context<never>();
           const policy = yield* resolved.resolveAckPolicy(resolved.invocation);
 
-          preAckOutcomeSlot.value = { policy, capturedContext };
-
           if (policy === "Immediate") {
+            preAckOutcomeSlot.value = { policy, capturedContext: undefined };
+
             const initialResponders = makeInitialResponders(
               responseSlot,
               resolved.trigger,
@@ -2173,13 +2291,11 @@ export const InteractionDispatcher = {
               defaultAllowedMentions,
             );
 
-            const respondersContext = Context.make(
-              InitialResponder,
+            const respondersContext = makeRespondersContext(
               initialResponders.initial,
-            ).pipe(
-              Context.add(UpdateResponder, initialResponders.update),
-              Context.add(DeferredResponder, unsupportedDeferredEdit(resolved.trigger)),
-              Context.add(FollowupResponder, deferredResponders.followup),
+              initialResponders.update,
+              unsupportedDeferredEdit(resolved.trigger),
+              makeLazyFollowupResponder(interaction, configuredAdapter, defaultAllowedMentions),
             );
 
             const immediateExec = resolved.execute(respondersContext).pipe(
@@ -2191,6 +2307,9 @@ export const InteractionDispatcher = {
             yield* validateUi
               ? immediateExec
               : Effect.provideService(immediateExec, ValidateUi, false);
+          } else {
+            const capturedContext = yield* Effect.context<never>();
+            preAckOutcomeSlot.value = { policy, capturedContext };
           }
         });
 
@@ -2249,31 +2368,24 @@ export const InteractionDispatcher = {
           }),
         );
 
-        const recordImmediateMetrics = Clock.currentTimeMillis.pipe(
-          Effect.flatMap((endedAt) =>
-            Metric.update(ConducordMetrics.interactionsTotal, 1).pipe(
-              Effect.andThen(
-                Metric.update(ConducordMetrics.interactionDurationMs, endedAt - startedAt),
-              ),
-            ),
-          ),
-        );
-
         if (Option.isSome(fallbackResponse)) {
-          yield* recordImmediateMetrics;
-          const snapshot = yield* readCurrentTelemetrySnapshot();
+          yield* recordInteractionMetrics(startedAt);
 
-          const classified =
-            preAckCauseSlot.value !== undefined
-              ? classifyTelemetryCause(preAckCauseSlot.value, snapshot)
-              : classifyTelemetrySuccess(snapshot);
+          if (Option.isSome(maybeSink)) {
+            const snapshot = yield* readCurrentTelemetrySnapshot();
 
-          yield* emitInteractionTelemetry({
-            interaction,
-            startedAtNanos,
-            routeKey: Option.some(resolved.routeKey),
-            ...classified,
-          });
+            const classified =
+              preAckCauseSlot.value !== undefined
+                ? classifyTelemetryCause(preAckCauseSlot.value, snapshot)
+                : classifyTelemetrySuccess(snapshot);
+
+            yield* emitInteractionTelemetry(maybeSink, {
+              interaction,
+              startedAtNanos,
+              routeKey: Option.some(resolved.routeKey),
+              ...classified,
+            });
+          }
 
           return DispatchResult.immediate(fallbackResponse.value);
         }
@@ -2281,7 +2393,7 @@ export const InteractionDispatcher = {
         const preAckOutcome = preAckOutcomeSlot.value;
 
         if (preAckOutcome === undefined) {
-          yield* emitInteractionTelemetry({
+          yield* emitInteractionTelemetry(maybeSink, {
             interaction,
             startedAtNanos,
             routeKey: Option.some(resolved.routeKey),
@@ -2301,10 +2413,10 @@ export const InteractionDispatcher = {
         const { policy, capturedContext } = preAckOutcome;
 
         if (policy === "Immediate") {
-          yield* recordImmediateMetrics;
+          yield* recordInteractionMetrics(startedAt);
 
           if (responseSlot.value === undefined) {
-            yield* emitInteractionTelemetry({
+            yield* emitInteractionTelemetry(maybeSink, {
               interaction,
               startedAtNanos,
               routeKey: Option.some(resolved.routeKey),
@@ -2320,35 +2432,48 @@ export const InteractionDispatcher = {
             });
           }
 
-          const snapshot = yield* readCurrentTelemetrySnapshot();
+          if (Option.isSome(maybeSink)) {
+            const snapshot = yield* readCurrentTelemetrySnapshot();
 
-          yield* emitInteractionTelemetry({
-            interaction,
-            startedAtNanos,
-            routeKey: Option.some(resolved.routeKey),
-            ...classifyTelemetrySuccess(snapshot),
-          });
+            yield* emitInteractionTelemetry(maybeSink, {
+              interaction,
+              startedAtNanos,
+              routeKey: Option.some(resolved.routeKey),
+              ...classifyTelemetrySuccess(snapshot),
+            });
+          }
 
           return DispatchResult.immediate(responseSlot.value);
         }
+
+        const resolvedCapturedContext = capturedContext ?? Context.empty();
 
         const ackBody = yield* ackBodyForPolicy(
           policy,
           resolved.trigger,
           resolved.allowUpdate,
         ).pipe(
-          Effect.onError((cause) => runPreAckRollbackHooks(capturedContext, Exit.failCause(cause))),
+          Effect.onError((cause) =>
+            runPreAckRollbackHooks(resolvedCapturedContext, Exit.failCause(cause)),
+          ),
+        );
+
+        const deferredResponders = yield* resolveDeferredResponders(
+          interaction,
+          configuredAdapter,
+          defaultAllowedMentions,
         );
 
         const blockedInitial = unsupportedInitialResponders(resolved.trigger, policy);
 
-        const phase2RespondersContext = Context.make(InitialResponder, blockedInitial.initial).pipe(
-          Context.add(UpdateResponder, blockedInitial.update),
-          Context.add(DeferredResponder, deferredResponders.deferred),
-          Context.add(FollowupResponder, deferredResponders.followup),
+        const phase2RespondersContext = makeRespondersContext(
+          blockedInitial.initial,
+          blockedInitial.update,
+          deferredResponders.deferred,
+          deferredResponders.followup,
         );
 
-        const phase2Context = Context.omit(Tracer.ParentSpan)(capturedContext);
+        const phase2Context = Context.omit(Tracer.ParentSpan)(resolvedCapturedContext);
 
         const phase2Terminal = (): Effect.Effect<void, E | LifecycleError, R> => {
           const exec = resolved.execute(phase2RespondersContext).pipe(
@@ -2414,19 +2539,21 @@ export const InteractionDispatcher = {
           yield* Metric.update(ConducordMetrics.interactionsTotal, 1);
           yield* Metric.update(ConducordMetrics.interactionDurationMs, elapsed);
 
-          const snapshot = yield* readCurrentTelemetrySnapshot();
+          if (Option.isSome(maybeSink)) {
+            const snapshot = yield* readCurrentTelemetrySnapshot();
 
-          const classified =
-            phase2CauseSlot.value !== undefined
-              ? classifyTelemetryCause(phase2CauseSlot.value, snapshot)
-              : classifyTelemetrySuccess(snapshot);
+            const classified =
+              phase2CauseSlot.value !== undefined
+                ? classifyTelemetryCause(phase2CauseSlot.value, snapshot)
+                : classifyTelemetrySuccess(snapshot);
 
-          yield* emitInteractionTelemetry({
-            interaction,
-            startedAtNanos,
-            routeKey: Option.some(resolved.routeKey),
-            ...classified,
-          });
+            yield* emitInteractionTelemetry(maybeSink, {
+              interaction,
+              startedAtNanos,
+              routeKey: Option.some(resolved.routeKey),
+              ...classified,
+            });
+          }
         }).pipe(
           withCorrelation(correlation),
           Effect.withSpan("conducord.interaction", {
@@ -2456,16 +2583,17 @@ export const InteractionDispatcher = {
     const dispatchCore = (
       interaction: Interaction,
       startedAtNanos: bigint,
+      maybeSink: Option.Option<TelemetrySinkService>,
     ): Effect.Effect<
       InteractionDispatchResult<E | LifecycleError, R | ErrR | IngressR>,
       E | LifecycleError,
       R | ErrR | IngressR
-    > =>
-      Effect.gen(function* () {
-        if (ingressInterceptors.length === 0) {
-          return yield* dispatchAllowed(interaction, EMPTY_INGRESS_ANNOTATIONS, startedAtNanos);
-        }
+    > => {
+      if (ingressInterceptors.length === 0) {
+        return dispatchAllowed(interaction, EMPTY_INGRESS_ANNOTATIONS, startedAtNanos, maybeSink);
+      }
 
+      return Effect.gen(function* () {
         const ingressCorrelation = correlationFieldsFor(interaction, "ingress");
 
         const ingressOutcome = yield* runInteractionIngress(ingressInterceptors, interaction).pipe(
@@ -2478,7 +2606,7 @@ export const InteractionDispatcher = {
                 const { locale, guildLocale } = invocationInstallMetadata(interaction);
 
                 yield* Effect.logError("Interaction ingress interceptor failed", cause);
-                yield* emitInteractionTelemetry({
+                yield* emitInteractionTelemetry(maybeSink, {
                   interaction,
                   startedAtNanos,
                   routeKey: Option.none(),
@@ -2534,10 +2662,15 @@ export const InteractionDispatcher = {
         const decision = ingressOutcome.decision;
 
         if (IngressDecision.$is("Allow")(decision)) {
-          return yield* dispatchAllowed(interaction, decision.annotations, startedAtNanos);
+          return yield* dispatchAllowed(
+            interaction,
+            decision.annotations,
+            startedAtNanos,
+            maybeSink,
+          );
         }
 
-        yield* emitInteractionTelemetry({
+        yield* emitInteractionTelemetry(maybeSink, {
           interaction,
           startedAtNanos,
           routeKey: Option.none(),
@@ -2557,6 +2690,7 @@ export const InteractionDispatcher = {
           IngressDenyResponse.toInitialPayload(decision.response, defaultAllowedMentions),
         );
       });
+    };
 
     const dispatchWithFollowup = (
       interaction: Interaction,
@@ -2565,36 +2699,37 @@ export const InteractionDispatcher = {
       E | LifecycleError,
       R | ErrR | IngressR
     > =>
-      Effect.gen(function* () {
-        const startedAtNanos = yield* Clock.currentTimeNanos;
-        const runHandle = yield* makeTelemetryRunHandle;
-        const maybeSink = yield* Effect.serviceOption(TelemetrySink);
-
-        const coreEffect = dispatchCore(interaction, startedAtNanos).pipe(
-          Effect.provideService(CurrentTelemetryRun, Option.some(runHandle)),
-        );
-
+      Effect.flatMap(Effect.serviceOption(TelemetrySink), (maybeSink) => {
         if (Option.isNone(maybeSink)) {
-          return yield* coreEffect;
+          return dispatchCore(interaction, 0n, maybeSink);
         }
 
-        return yield* maybeSink.value.withInvocationBuffer((slot) =>
-          coreEffect.pipe(
-            Effect.map((result) => {
-              if (!slot.hasPendingFlush) {
-                return result;
-              }
+        return Effect.gen(function* () {
+          const startedAtNanos = yield* Clock.currentTimeNanos;
+          const runHandle = yield* makeTelemetryRunHandle;
 
-              return {
-                ...result,
-                followup: Option.match(result.followup, {
-                  onNone: () => Option.some(slot.flush),
-                  onSome: (followup) => Option.some(followup.pipe(Effect.ensuring(slot.flush))),
-                }),
-              };
-            }),
-          ),
-        );
+          const coreEffect = dispatchCore(interaction, startedAtNanos, maybeSink).pipe(
+            Effect.provideService(CurrentTelemetryRun, Option.some(runHandle)),
+          );
+
+          return yield* maybeSink.value.withInvocationBuffer((slot) =>
+            coreEffect.pipe(
+              Effect.map((result) => {
+                if (!slot.hasPendingFlush) {
+                  return result;
+                }
+
+                return {
+                  ...result,
+                  followup: Option.match(result.followup, {
+                    onNone: () => Option.some(slot.flush),
+                    onSome: (followup) => Option.some(followup.pipe(Effect.ensuring(slot.flush))),
+                  }),
+                };
+              }),
+            ),
+          );
+        });
       });
 
     return {

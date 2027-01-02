@@ -1,5 +1,6 @@
 import {
   Clock,
+  Context,
   DateTime,
   Deferred,
   type Duration,
@@ -15,8 +16,9 @@ import {
 import {
   type CacheTelemetryOperation,
   type CacheTelemetryOutcome,
-  Observability,
   TelemetryEvent,
+  TelemetrySink,
+  type TelemetrySinkService,
 } from "#observability";
 import { CacheCodecError, CacheStoreError } from "./errors.ts";
 import {
@@ -90,7 +92,8 @@ interface RevalidatingEntry {
   cancelled: boolean;
 }
 
-const emitCacheTelemetry = (
+const emitCacheTelemetryWithSink = (
+  sink: TelemetrySinkService,
   cacheName: string,
   operation: CacheTelemetryOperation,
   outcome: CacheTelemetryOutcome,
@@ -101,7 +104,7 @@ const emitCacheTelemetry = (
     const timestamp = yield* DateTime.now;
     const durationMs = Number(finishedAtNanos - startedAtNanos) / 1_000_000;
 
-    yield* Observability.emitTelemetry(
+    yield* sink.emit(
       TelemetryEvent.CacheOperation({
         cacheName,
         operation,
@@ -111,6 +114,32 @@ const emitCacheTelemetry = (
       }),
     );
   });
+
+const emitCacheTelemetry = (
+  cacheName: string,
+  operation: CacheTelemetryOperation,
+  outcome: CacheTelemetryOutcome,
+  startedAtNanos: bigint,
+  preResolvedSink?: Option.Option<TelemetrySinkService>,
+): Effect.Effect<void> => {
+  if (preResolvedSink !== undefined) {
+    return Option.isSome(preResolvedSink)
+      ? emitCacheTelemetryWithSink(
+          preResolvedSink.value,
+          cacheName,
+          operation,
+          outcome,
+          startedAtNanos,
+        )
+      : Effect.void;
+  }
+
+  return Effect.flatMap(Effect.serviceOption(TelemetrySink), (maybeSink) =>
+    Option.isSome(maybeSink)
+      ? emitCacheTelemetryWithSink(maybeSink.value, cacheName, operation, outcome, startedAtNanos)
+      : Effect.void,
+  );
+};
 
 export interface ReadCacheDefinition<K, A, I, ReadE, ReadR> {
   readonly name: string;
@@ -267,8 +296,18 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
   strict: boolean,
 ): InternalReadCacheHandle<K, A, ReadE, ReadR, CacheStoreError | CacheCodecError, CacheStoreError> {
   const jsonSchema = Schema.fromJsonString(definition.schema);
-  const decode = Schema.decodeEffect(jsonSchema);
+  const decodeUnknownExit = Schema.decodeUnknownExit(definition.schema);
   const encode = Schema.encodeEffect(jsonSchema);
+
+  const decodeJsonOption = (raw: string): Option.Option<A> => {
+    try {
+      const exit = decodeUnknownExit(JSON.parse(raw));
+
+      return Exit.isSuccess(exit) ? Option.some(exit.value) : Option.none();
+    } catch {
+      return Option.none();
+    }
+  };
 
   const keyPrefix = buildCacheKeyPrefix(
     definition.name,
@@ -831,6 +870,66 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
       return Option.none<A>();
     });
 
+  const recordHitObservability = (
+    debugLogging: boolean,
+    maybeSink: Option.Option<TelemetrySinkService>,
+    storageKey: string,
+    startedAtNanos: bigint,
+  ): Effect.Effect<void> => {
+    if (!debugLogging && Option.isNone(maybeSink)) {
+      return Effect.void;
+    }
+
+    const debugEff = debugLogging
+      ? logCacheDebug("Cache hit", definition.name, storageKey, "hit")
+      : Effect.void;
+
+    if (Option.isNone(maybeSink)) {
+      return debugEff;
+    }
+
+    const telemetryEff = emitCacheTelemetryWithSink(
+      maybeSink.value,
+      definition.name,
+      "get",
+      "hit",
+      startedAtNanos,
+    );
+
+    return debugLogging ? Effect.andThen(debugEff, telemetryEff) : telemetryEff;
+  };
+
+  const readCachedRaw = (
+    store: CacheStoreService,
+    storageKey: string,
+    startedAtNanos: bigint,
+    maybeSink: Option.Option<TelemetrySinkService>,
+    telemetryState: CacheTelemetryState,
+  ): Effect.Effect<Option.Option<string>, CacheStoreError> =>
+    strict
+      ? store
+          .get(storageKey)
+          .pipe(
+            Effect.tapError(() =>
+              emitCacheTelemetry(definition.name, "get", "store-error", startedAtNanos, maybeSink),
+            ),
+          )
+      : store.get(storageKey).pipe(
+          Effect.catchTag("CacheStoreError", (error) => {
+            telemetryState.outcome = "store-error";
+
+            return Effect.logWarning("Cache read failed; falling back to source").pipe(
+              Effect.annotateLogs({
+                "cache.name": definition.name,
+                "cache.key": storageKey,
+                "cache.outcome": "store_error",
+                "cache.reason": error.reason,
+              }),
+              Effect.as(Option.none<string>()),
+            );
+          }),
+        );
+
   const getWithMeta = (
     input: K,
   ): Effect.Effect<
@@ -846,42 +945,55 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
         ).pipe(Effect.annotateLogs({ "cache.name": definition.name }));
       }
 
-      const startedAtNanos = yield* Clock.currentTimeNanos;
-      const store = yield* CacheStore;
+      const ctx = yield* Effect.context<CacheStore>();
+      const maybeSink = Context.getOption(ctx, TelemetrySink);
+      const startedAtNanos = Option.isSome(maybeSink) ? yield* Clock.currentTimeNanos : 0n;
+      const store = Context.get(ctx, CacheStore);
+
+      const debugLogging = LogLevel.isGreaterThanOrEqualTo(
+        "Debug",
+        Context.get(ctx, References.MinimumLogLevel),
+      );
+
       const storageKey = `${keyPrefix}${encodeURIComponent(definition.key(input))}`;
-      const tags = definition.tags !== undefined ? definition.tags(input) : EMPTY_TAGS;
       const telemetryState: CacheTelemetryState = { outcome: "miss" };
 
-      const cachedOption = strict
-        ? yield* store
-            .get(storageKey)
-            .pipe(
-              Effect.tapError(() =>
-                emitCacheTelemetry(definition.name, "get", "store-error", startedAtNanos),
-              ),
-            )
-        : yield* store.get(storageKey).pipe(
-            Effect.catchTag("CacheStoreError", (error) => {
-              telemetryState.outcome = "store-error";
+      const cachedOption = yield* readCachedRaw(
+        store,
+        storageKey,
+        startedAtNanos,
+        maybeSink,
+        telemetryState,
+      );
 
-              return Effect.logWarning("Cache read failed; falling back to source").pipe(
-                Effect.annotateLogs({
-                  "cache.name": definition.name,
-                  "cache.key": storageKey,
-                  "cache.outcome": "store_error",
-                  "cache.reason": error.reason,
-                }),
-                Effect.as(Option.none<string>()),
-              );
-            }),
-          );
+      if (!swrEnabled && Option.isSome(cachedOption)) {
+        const decodedHit = decodeJsonOption(cachedOption.value);
 
+        if (Option.isSome(decodedHit)) {
+          yield* recordHitObservability(debugLogging, maybeSink, storageKey, startedAtNanos);
+
+          return {
+            value: decodedHit.value,
+            source: "hit",
+            stale: false,
+            fromCache: true,
+          };
+        }
+
+        yield* handleDecodeFailure(
+          store,
+          storageKey,
+          "Schema decode failed",
+          startedAtNanos,
+          telemetryState,
+        );
+      }
+
+      const tags = definition.tags !== undefined ? definition.tags(input) : EMPTY_TAGS;
       let staleValueOption: Option.Option<A> = Option.none();
 
-      if (Option.isSome(cachedOption)) {
-        const parsed = swrEnabled
-          ? parseSwrPayload(cachedOption.value)
-          : SwrParseResult.Legacy({ data: cachedOption.value });
+      if (swrEnabled && Option.isSome(cachedOption)) {
+        const parsed = parseSwrPayload(cachedOption.value);
 
         if (SwrParseResult.$is("Malformed")(parsed)) {
           yield* handleDecodeFailure(
@@ -892,22 +1004,20 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
             telemetryState,
           );
         } else {
-          const decodedOption = yield* decode(parsed.data).pipe(
-            Effect.asSome,
-            Effect.catch(() =>
-              handleDecodeFailure(
+          const decodedHit = decodeJsonOption(parsed.data);
+
+          const decodedOption = Option.isSome(decodedHit)
+            ? decodedHit
+            : yield* handleDecodeFailure(
                 store,
                 storageKey,
                 "Schema decode failed",
                 startedAtNanos,
                 telemetryState,
-              ),
-            ),
-          );
+              );
 
           if (Option.isSome(decodedOption) && !SwrParseResult.$is("Envelope")(parsed)) {
-            yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
-            yield* emitCacheTelemetry(definition.name, "get", "hit", startedAtNanos);
+            yield* recordHitObservability(debugLogging, maybeSink, storageKey, startedAtNanos);
 
             return {
               value: decodedOption.value,
@@ -921,8 +1031,7 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
             const now = yield* Clock.currentTimeMillis;
 
             if (now < parsed.freshUntil) {
-              yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
-              yield* emitCacheTelemetry(definition.name, "get", "hit", startedAtNanos);
+              yield* recordHitObservability(debugLogging, maybeSink, storageKey, startedAtNanos);
 
               return {
                 value: decodedOption.value,
@@ -933,8 +1042,7 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
             }
 
             if (staleStrategy === "swr") {
-              yield* logCacheDebug("Cache hit", definition.name, storageKey, "hit");
-              yield* emitCacheTelemetry(definition.name, "get", "hit", startedAtNanos);
+              yield* recordHitObservability(debugLogging, maybeSink, storageKey, startedAtNanos);
               yield* triggerBackgroundRevalidate(store, storageKey, input, tags);
 
               return {
@@ -1092,18 +1200,17 @@ function makeInternalReadCache<A, I, ReadE, ReadR, K = void>(
         return Option.none<A>();
       }
 
-      const decodedOption = yield* decode(parsed.data).pipe(
-        Effect.asSome,
-        Effect.catch(() =>
-          handleDecodeFailure(
+      const decodedHit = decodeJsonOption(parsed.data);
+
+      const decodedOption = Option.isSome(decodedHit)
+        ? decodedHit
+        : yield* handleDecodeFailure(
             store,
             storageKey,
             "Schema decode failed",
             startedAtNanos,
             telemetryState,
-          ),
-        ),
-      );
+          );
 
       yield* emitCacheTelemetry(
         definition.name,
